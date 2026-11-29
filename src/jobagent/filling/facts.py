@@ -171,6 +171,19 @@ def choice(f, values):
             # ambiguous prefix when a lazy picker needs a search string.
             return specific[0] if specific else values[0]
         return None
+    if re.fullmatch(r'(?:phone|telephone|mobile|cellular) (?:device )?type', norm(f.label)):
+        # A personal cellular number is not a landline or a work number. Keep
+        # these aliases local to an explicit phone-type field and require one
+        # offered match; unrelated controls must not inherit this equivalence.
+        cellular = {'mobile', 'mobile phone', 'cell', 'cell phone', 'cellular', 'home cellular'}
+        for value in values:
+            if norm(value) in cellular:
+                exact = forms.strict_option(value, f.options)
+                if exact is not None:
+                    return exact
+                hits = [o for o in f.options if norm(o) in cellular]
+                if hits:
+                    return hits[0] if len(hits) == 1 else None
     if f.kind == 'combobox' and not f.options and f.options_state != 'complete':
         # Keep the known source value as a SEARCH, not a fabricated selection.
         # fill_field re-applies these rules to the real options once they load.
