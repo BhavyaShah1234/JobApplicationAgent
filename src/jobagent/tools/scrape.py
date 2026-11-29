@@ -358,6 +358,115 @@ def apply_labeled(jd: JobDescription, secs: list, labels: dict[int, str]) -> Non
         jd.role_summary = summary[:1500] or None
 
 
+# --- grounding the extracted lists in the posting's own text (step 7 audit, 2026-11-29) ------------------------------------
+
+_BULLET = re.compile(r"^\s*(?:[-\u2013\u2014\u2022*\u00b7\u25aa\u25cf\u25e6]|\(?\d{1,2}[.)])\s+")
+_BOILERPLATE = re.compile(
+    r"(?i)\bequal (?:employment )?opportunity\b|\bdoes not discriminate\b|\baffirmative action\b|\be-?verify\b|"
+    r"\bpay transparency\b|\bwithout regard to\b.{0,60}\b(?:race|colou?r|religion|sex|age|national origin)\b|"
+    r"\bprotected (?:veteran|class)\b.{0,40}\b(?:status|discriminat)|"
+    r"\breasonable accommodations?\b.{0,80}\b(?:application|hiring|interview|recruit)")
+# Wording that makes a sentence a requirement even when the posting lists it among duties.
+_QUAL_CUE = re.compile(
+    r"(?i)\b(?:\d+(?:\.\d+)?\+?\s*(?:years?|yrs)|experience[ds]?|proficien\w*|expertise|knowledge of|familiar\w*|degree|"
+    r"bachelor\w*|master\w*|ph\.?\s?d|certif\w*|must|required|requirement|ability to|skilled|fluen\w*|understanding of)\b")
+_STOP = {"the", "and", "for", "with", "such", "including", "experience", "ability", "strong", "knowledge", "working",
+         "work", "using", "use", "tools", "years", "year", "our", "your", "you", "are", "will", "have", "has", "who",
+         "that", "this", "into", "from", "their", "them", "its", "other", "related", "relevant", "skills", "skill",
+         "establishing", "developing", "building", "excellent", "good", "great", "proven", "solid", "deep", "hands",
+         "practical", "demonstrated", "plus", "preferred", "required", "etc"}
+
+
+def _words(text: str) -> set[str]:
+    """Content words, cut to 7 characters so 'workflows' meets 'workflow' and 'collaborating' meets 'collaboration'."""
+    return {w[:7] for w in re.findall(r"[a-z0-9+#]+", text.lower()) if len(w) > 2 and w not in _STOP}
+
+
+def _support(item: str, source: str) -> float:
+    """Share of the item's content words that the source sentence contains."""
+    words = _words(item)
+    return len(words & _words(source)) / len(words) if words else 0.0
+
+
+def ground_lists(jd: JobDescription, secs: list, labels: dict[int, str], jd_text: str) -> list[str]:
+    """Keep the extracted lists faithful to the posting; returns what was removed or changed, for the portal notes.
+
+    - Literal bullet markers ("- ", "• ", "1. ") are removed from every list item.
+    - Legal/EEO boilerplate never stays in a qualification or duty list.
+    - A qualification the MODEL supplied (no page section was labelled for that list) is dropped when its only real source
+      is a responsibility bullet that reads as work, not as a requirement: a duty is not a qualification.
+    - A value is kept only when one line of the posting supports it; company personality is not inferred.
+    - "Member of Technical Staff" alone is a generic title, not a staff seniority.
+    Page-labelled items, headless/unknown-heading text and duty lines that state a requirement are never removed.
+    """
+    removed: list[str] = []
+    for cat in LIST_CATEGORIES:
+        items = [_BULLET.sub("", t).strip() for t in getattr(jd, cat)]
+        setattr(jd, cat, [t for t in dict.fromkeys(items) if t])
+    for cat in ("basic_qualifications", "preferred_qualifications", "responsibilities"):
+        kept = [t for t in getattr(jd, cat) if not _BOILERPLATE.search(t)]
+        removed += [f"{cat}: boilerplate {t[:60]!r}" for t in getattr(jd, cat) if t not in kept]
+        setattr(jd, cat, kept)
+    page_lists = {labels.get(i) for i, s in enumerate(secs) if s.items}
+    sources = [(labels.get(i), text) for i, s in enumerate(secs) for text in s.items]
+    for cat in ("basic_qualifications", "preferred_qualifications"):
+        if cat in page_lists:
+            continue          # verbatim page bullets: already the posting's own qualifications
+        kept = []
+        for item in getattr(jd, cat):
+            scored = [(_support(item, text), label, text) for label, text in sources]
+            duty = [s for s in scored if s[1] == "responsibilities" and s[0] >= 0.6]
+            other = [s for s in scored if s[1] != "responsibilities" and s[0] >= 0.6]
+            if duty and not other and not any(_QUAL_CUE.search(text) for _, _, text in duty):
+                removed.append(f"{cat}: converted from a duty {item[:60]!r}")
+                continue
+            kept.append(item)
+        setattr(jd, cat, kept)
+    lines = [ln for ln in jd_text.splitlines() if ln.strip()]
+    if lines and jd.values:
+        kept = [v for v in jd.values if _norm_item(v) in _norm_item(jd_text) or
+                max((_support(v, ln) for ln in lines), default=0.0) >= 0.6]
+        removed += [f"values: unsupported {v[:60]!r}" for v in jd.values if v not in kept]
+        jd.values = kept
+    title = re.sub(r"(?i)\bmember of (?:the )?technical staff\b", "", jd.title or "")
+    if (str(jd.seniority or "").strip().lower() == "staff" and title != (jd.title or "")
+            and not re.search(r"(?i)\bstaff\b", title)
+            and not re.search(r"(?i)\bstaff[- ](?:level|engineer|software|scientist)\b", jd_text)):
+        removed.append("seniority: 'staff' was only the generic title Member of Technical Staff")
+        jd.seniority = None
+    return removed
+
+
+def provenance(url: str, posting: dict | None, headings: list[str], header_text: list[str], jd_text: str,
+               selector: str | None) -> dict:
+    """What the structured fields can be checked against besides jd.txt: the page's JSON-LD JobPosting, its visible
+    primary headings and the header/side panes some boards keep outside the description (Ashby's left pane: title,
+    location, compensation). Saved as jd.source.json; jd.txt itself stays exactly the posting text."""
+    import hashlib
+    from datetime import UTC, datetime
+    return {"source_url": url, "captured_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "content_selector": selector, "jd_txt_sha256": hashlib.sha256(jd_text.encode()).hexdigest(),
+            "visible_headings": headings, "header_text": [t[:4000] for t in header_text if t.strip()][:6],
+            "jsonld_jobposting": posting}
+
+
+HEADER_PANES = ['[class*="ashby-job-posting-left-pane"]', ".posting-headline", ".posting-categories",
+                '[data-automation-id="jobPostingHeader"]', '[data-automation-id="locations"]',
+                '[data-automation-id="time"]']
+
+
+def _header_text(page: Page) -> list[str]:
+    """Visible text of known header/side panes that a description-only selector leaves out (best effort)."""
+    out = []
+    for sel in HEADER_PANES:
+        try:
+            text = page.eval_on_selector_all(sel, "es => es.map(e => (e.innerText || '').trim()).filter(Boolean)")
+        except Exception:
+            continue
+        out += [re.sub(r"[ \t]+", " ", t) for t in text]
+    return list(dict.fromkeys(out))
+
+
 def _norm_item(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()[:120]
 
@@ -393,7 +502,7 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or "unknown"
 
 
-def save(jd: JobDescription, url: str, jd_text: str = "") -> tuple[str, Path]:
+def save(jd: JobDescription, url: str, jd_text: str = "", source: dict | None = None) -> tuple[str, Path]:
     s = get_settings()
     job_id = job_id_for(url, jd)
     out = s.outputs_dir / _slug(jd.company) / job_id
@@ -401,6 +510,8 @@ def save(jd: JobDescription, url: str, jd_text: str = "") -> tuple[str, Path]:
     (out / "jd.json").write_text(jd.model_dump_json(indent=2))
     if jd_text:  # the posting text exactly as written: what the ATS step submits
         (out / "jd.txt").write_text(jd_text)
+    if source is not None:  # where the metadata fields came from (JSON-LD, headings, header panes); never merged into jd.txt
+        (out / "jd.source.json").write_text(json.dumps(source, ensure_ascii=False, indent=1, default=str))
     md = [f"# {jd.title} — {jd.company}", "", f"- URL: {url}", f"- Locations: {', '.join(jd.locations) or '—'}",
           f"- Workplace / type / seniority: {jd.workplace_type or '—'} / {jd.employment_type or '—'} / {jd.seniority or '—'}",
           f"- Pay: {jd.pay_range.raw if jd.pay_range and jd.pay_range.raw else '—'}",
@@ -515,6 +626,8 @@ def scrape(page: Page, url: str, hitl: Hitl, log=print) -> ScrapeResult:
     secs = jdtext.sections(blocks)
     labels = jdtext.classify_sections(secs, log) if secs else {}
     apply_labeled(jd, secs, labels)
+    for change in ground_lists(jd, secs, labels, jd_text):
+        memory.note(f"grounding: {change}")
     unlabeled = [s.heading for i, s in enumerate(secs) if labels.get(i) == "other" and s.heading]
     if unlabeled:
         memory.note(f"sections labelled 'other': {', '.join(unlabeled[:5])}")
@@ -525,7 +638,11 @@ def scrape(page: Page, url: str, hitl: Hitl, log=print) -> ScrapeResult:
         memory.note(f"job description lives in `{selector}`")
     memory.record_visit(url, ok=not missing, content_selector=selector if selector not in ("vision",) else None,
                         has_jsonld=posting is not None)
-    job_id, out = save(jd, url, jd_text)
+    try:
+        header = _header_text(document)
+    except Exception:
+        header = []
+    job_id, out = save(jd, url, jd_text, provenance(url, posting, headings, header, jd_text, selector))
     log(f"scrape: {jd.title} @ {jd.company} → {out} ({'complete' if not missing else 'missing ' + ', '.join(missing)})")
     return ScrapeResult(jd, job_id, out, portal, used_memory, selector, len(jd_text), via_vision)
 

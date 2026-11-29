@@ -88,3 +88,26 @@ What happens:
 - Cafe Valley's job site has a `?blackhole=` honeypot link: discovery (step 14) must never crawl every link.
 - A deleted job folder whose posting was still in `jobs` was skipped as "already read", so `tailor` found no
   `jd.json` (2026-11-07, General Mills): a missing folder is now written again from the jobs table.
+
+## Grounding the extracted lists (2026-11-29, step 7 audit follow-up)
+
+An independent read of five saved postings (Lever, Greenhouse, Workday, Ashby, Amazon; `outputs/verification/completion-
+20261129/claude-jd-audit/REPORT.md`) found no omitted requirements but a few unfaithful list items. `scrape.ground_lists()` now runs
+after the section labelling:
+
+- literal bullet markers (`- `, `• `, `1. `) are removed from every list item;
+- legal/EEO boilerplate ("equal opportunity employer", "does not discriminate", E-Verify, pay transparency, …) never stays in a
+  qualification or duty list;
+- a qualification the model supplied for a list no page section was labelled for is dropped when its only real source is a
+  responsibility bullet that reads as work (Everpure's "Assist in Drafting Emergent Architectural Standards …" became "Experience in
+  establishing …"). Page-labelled lists, headless or unknown-heading prose, and duty lines that state a requirement (years,
+  experience, degree, knowledge of, must, required, …) are never removed;
+- a `values` item is kept only when one line of the posting supports it (Amazon's "Entrepreneurial spirit" and "Passion for
+  innovation" had no source line);
+- `seniority = staff` is not derived from the generic title "Member of Technical Staff" alone.
+
+Every change is written to the portal notes ("grounding: …").
+
+`jd.source.json` is saved next to `jd.txt`: the page's JSON-LD JobPosting, its visible primary headings, the text of known header
+or side panes that a description-only selector leaves out (Ashby's left pane with title, location and compensation; Lever and
+Workday headers), the content selector and the SHA-256 of `jd.txt`. `jd.txt` itself stays exactly the posting text.
