@@ -44,6 +44,7 @@ SOURCE_CONTACT_FOLLOWUP = re.compile(
 GENERIC_SOURCE_INFO = re.compile(r'(?i)^\s*if applicable[,;:]?\s*(?:please\s+)?provide\s+(?:info(?:rmation)?|details)\s*[:*?.]*\s*$')
 SOURCE_DETAIL_LABEL = re.compile(r'(?i)^\s*(?:(?:application|candidate|recruitment|referral)\s+)?source\s+(?:details?|information|info)\s*[:*?.]*\s*$')
 SOURCE_CATEGORY_FOLLOWUP = re.compile(r'(?i)^\s*(?:specific|detailed|additional) source\s*[:*?.]*\s*$')
+ADDITIONAL_SOURCE_DETAILS = re.compile(r'(?i)^\s*(?:additional|further) (?:details|information)\s*[:*?.]*\s*$')
 ADJACENT_REFERRER_HINT = 'Employee referrer contact details for the adjacent sourcing question.'
 
 
@@ -72,7 +73,7 @@ def contextualize(fields) -> None:
             parent = field
         elif (parent is not None and field.frame == parent.frame
               and field.section == parent.section
-              and (SOURCE_FOLLOWUP.fullmatch(field.label) or GENERIC_SOURCE_INFO.fullmatch(field.label) or SOURCE_DETAIL_LABEL.fullmatch(field.label) or SOURCE_CATEGORY_FOLLOWUP.fullmatch(field.label) or contact_followup)):
+              and (SOURCE_FOLLOWUP.fullmatch(field.label) or GENERIC_SOURCE_INFO.fullmatch(field.label) or SOURCE_DETAIL_LABEL.fullmatch(field.label) or SOURCE_CATEGORY_FOLLOWUP.fullmatch(field.label) or ADDITIONAL_SOURCE_DETAILS.fullmatch(field.label) or contact_followup)):
             field.source_followup = True
             field.source_parent_value = parent.value
             field.source_other_only = bool(SOURCE_FOLLOWUP.fullmatch(field.label) and re.match(
