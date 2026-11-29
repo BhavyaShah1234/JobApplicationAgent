@@ -312,8 +312,11 @@ def run(job_dir: str | Path, company_slug: str, target: float = TARGET, rounds: 
     result = {"average": avg, "scores": summary["scores"], "history": history, "missing": missing,
               "comparison_history": comparison_history, "average_sites": summary["sites"],
               "average_missing": summary["missing"], "average_complete": summary["complete"],
+              "average_missing_reasons": summary.get('missing_reasons',{}),
+              "gap": max(0.0,round(target-avg,1)) if avg is not None else None,
               "template_advice": list(dict.fromkeys(template)), "reached": avg is not None and avg >= target}
-    outcome = "incomplete; missing " + ", ".join(summary["missing"]) if avg is None else (
+    from jobagent.tools.ats_result import missing_line
+    outcome = "incomplete; missing " + missing_line(summary) if avg is None else (
         "target reached" if result["reached"] else "gap " + str(round(target - avg, 1)))
     log(f"ats: {' -> '.join(map(str, history))} {scores} "
         f"({outcome})")

@@ -10,6 +10,119 @@ from playwright.sync_api import Error as PlaywrightError, TimeoutError as Playwr
 from jobagent.tools.ats_accounts import AutomationBlocked, check_scan_blockers, google_login, human_handoff
 
 
+class ProviderFailure(RuntimeError):
+    """A provider run that produced no result, with a typed `status` (never inferred beyond what was observed), the
+    passive `evidence` captured at the failure (see `capture_diagnostics`) and safe numeric/text `context`."""
+
+    def __init__(self, message: str, status: str = "error", evidence: dict | None = None, **context):
+        super().__init__(message)
+        self.status, self.evidence, self.context = status, evidence, context
+
+
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_URL_QUERY = re.compile(r"(https?://[^\s?#\"'<>]+)[?#][^\s\"'<>]*")
+
+
+def safe_text(text: str, limit: int) -> str:
+    """Visible text or an error message without e-mail addresses or URL query strings/fragments (tokens live there)."""
+    return _URL_QUERY.sub(r"\1", _EMAIL.sub("[email]", str(text)))[:limit]
+
+
+def _diagnostics_root() -> Path:
+    from jobagent.config import get_settings
+    return get_settings().state_dir / "logs" / "ats"
+
+
+def _control_state(control) -> dict:
+    """What an owned control looked like: count, visible, enabled and its label. Each read is optional."""
+    state = {}
+    for key, read in (("count", lambda: control.count()), ("visible", lambda: control.is_visible()),
+                      ("enabled", lambda: control.is_enabled()),
+                      ("label", lambda: safe_text(" ".join(control.inner_text(timeout=2_000).split()), 80))):
+        try:
+            state[key] = read()
+        except Exception as exc:          # a detached or absent control: say so instead of guessing
+            state[key + "_unreadable"] = type(exc).__name__
+    return state
+
+
+def capture_diagnostics(page, site: str, status: str, control=None) -> dict:
+    """Passive evidence for one failed attempt, in its own folder under state_dir/logs/ats: the page origin and path (no
+    query or fragment), visible text with e-mail addresses removed, a screenshot, and the owned control's state. Never raw
+    HTML, input values, cookies, storage or credentials. Capturing never raises: what could not be read is listed in
+    `unavailable`, and `evidence_unavailable` is true when nothing was saved."""
+    import json
+    import uuid
+    from datetime import UTC, datetime
+
+    stamp = datetime.now(UTC)
+    record = {"site": site, "status": status, "observed_at": stamp.isoformat(timespec="seconds")}
+    unavailable = {}
+    try:
+        u = urlsplit(page.url)
+        record["url"] = f"{u.scheme}://{u.hostname}{u.path}" if u.hostname else ""
+    except Exception as exc:
+        unavailable["url"] = type(exc).__name__
+    try:
+        record["visible_text"] = safe_text(page.locator("body").inner_text(timeout=5_000), 6_000)
+    except Exception as exc:
+        unavailable["visible_text"] = type(exc).__name__
+    if control is not None:
+        record["control"] = _control_state(control)
+    folder = None
+    try:
+        name = re.sub(r"[^a-z0-9]+", "-", site.lower()).strip("-") or "site"
+        folder = _diagnostics_root() / f"{name}-{stamp.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+        folder.mkdir(parents=True, exist_ok=False)
+    except Exception as exc:
+        unavailable["folder"] = type(exc).__name__
+        folder = None
+    if folder is not None:
+        try:
+            page.screenshot(path=str(folder / "page.png"), timeout=10_000)
+            record["screenshot"] = "page.png"
+        except Exception as exc:
+            unavailable["screenshot"] = type(exc).__name__
+        try:
+            (folder / "diagnostics.json").write_text(json.dumps({**record, "unavailable": unavailable}, indent=2))
+        except Exception as exc:
+            unavailable["write"] = type(exc).__name__
+            folder = None
+    summary = {k: record[k] for k in ("status", "observed_at", "url") if k in record}
+    if "control" in record:
+        summary["control"] = record["control"]
+    return {**summary, "path": str(folder) if folder else None, "evidence_unavailable": folder is None,
+            "unavailable": unavailable}
+
+
+def fail_with_evidence(page, site: str, message: str, status: str, control=None, **context):
+    """Raise a typed ProviderFailure carrying passive evidence of the page as it was."""
+    raise ProviderFailure(message, status, capture_diagnostics(page, site, status, control), **context)
+
+
+def click_when_enabled(page, control, site: str, settle_s: float = 10, click_timeout_ms: int = 10_000) -> None:
+    """Click an owned start control once it is visible and enabled. The page is checked for an explicit allowance or
+    challenge message while it settles; a control that stays absent or disabled is a typed failure with evidence, not a
+    30-second blind click. Nothing here reads a disabled control as an exhausted allowance."""
+    deadline = time.monotonic() + settle_s
+    while True:
+        check_scan_blockers(_text(page), site)
+        if control.count() and control.is_visible() and control.is_enabled():
+            break
+        if time.monotonic() >= deadline:
+            missing = not control.count() or not control.is_visible()
+            status = "start_missing" if missing else "start_disabled"
+            fail_with_evidence(page, site, f"{site}: the start control stayed {'absent' if missing else 'disabled'} for "
+                               f"{settle_s:g}s; no scan was started", status, control)
+        page.wait_for_timeout(700)
+    try:
+        control.click(timeout=click_timeout_ms)
+    except PlaywrightTimeout as exc:
+        raise ProviderFailure(
+            f"{site}: clicking the enabled start control timed out: {safe_text(exc, 200)}", "start_click_timeout",
+            capture_diagnostics(page, site, "start_click_timeout", control)) from exc
+
+
 def _text(page) -> str:
     return page.locator("body").inner_text(timeout=15_000)
 
@@ -32,7 +145,7 @@ def _result(site: str, score: float, page, missing=(), advice=(), **breakdown) -
     }
 
 
-def _wait_report(page, site: str, ready, timeout_s=120):
+def _wait_report(page, site: str, ready, timeout_s=120, control=None):
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         text = _text(page)
@@ -41,10 +154,12 @@ def _wait_report(page, site: str, ready, timeout_s=120):
             return text
         check_scan_blockers(text, site)
         page.wait_for_timeout(700)
-    raise RuntimeError(f"{site}: no completed report within {timeout_s}s")
+    # Typed and evidenced; a timeout is never reported as an exhausted allowance without the site's own wording.
+    fail_with_evidence(page, site, f"{site}: no completed report within {timeout_s}s", "report_timeout", control,
+                       timeout_s=timeout_s)
 
 
-def _wait_settled_report(page, site, snapshot, timeout_s=120):
+def _wait_settled_report(page, site, snapshot, timeout_s=120, control=None):
     """A completed report must stop changing before its animated score is read."""
     previous=None;unchanged_since=time.monotonic();deadline=unchanged_since+timeout_s
     while time.monotonic()<deadline:
@@ -59,7 +174,8 @@ def _wait_settled_report(page, site, snapshot, timeout_s=120):
             elif time.monotonic()-unchanged_since>=2:return
         else:previous=None;unchanged_since=time.monotonic()
         page.wait_for_timeout(700)
-    raise RuntimeError(f'{site}: no settled personal report within {timeout_s}s')
+    fail_with_evidence(page, site, f'{site}: no settled personal report within {timeout_s}s', 'report_timeout', control,
+                       timeout_s=timeout_s)
 
 
 def resumeatlas_result(page) -> dict:
@@ -367,10 +483,19 @@ def atsalign(page, resume_pdf: Path, jd_text: str, title="", company="") -> dict
     if not page.locator("#start-jd-text").count():
         page.goto("https://www.atsalign.com/start", wait_until="domcontentloaded")
     page.locator("#start-file").set_input_files(str(resume_pdf))
-    page.locator("#start-jd-text").fill(jd_text)
-    check_scan_blockers(_text(page), "ATSAlign")
-    page.get_by_role("button", name="Get my ATS score", exact=True).click(timeout=30_000)
-    _wait_report(page, "ATSAlign", lambda text: bool(re.search(r"Job Match\s+\d+\s*/\s*100", text)))
+    box = page.locator("#start-jd-text")
+    box.fill(jd_text)
+    from jobagent.tools import ats_sites
+    try:                                    # what the owned box accepted, not what was meant to be sent
+        actual = box.input_value()
+    except Exception:
+        actual = None
+    ats_sites._payload.last = {**ats_sites.payload_record("atsalign", jd_text, jd_text if actual is None else actual),
+                               "readback": actual is not None}
+    check_scan_blockers(_text(page), "ATSAlign")        # an explicit allowance/challenge message stops before the click
+    submit = page.get_by_role("button", name="Get my ATS score", exact=True)
+    submit.click(timeout=30_000)
+    _wait_report(page, "ATSAlign", lambda text: bool(re.search(r"Job Match\s+\d+\s*/\s*100", text)), control=submit)
     return atsalign_result(page)
 
 

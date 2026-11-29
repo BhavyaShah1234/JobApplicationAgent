@@ -39,11 +39,11 @@ from pathlib import Path
 
 from jobagent.tools.browser import persistent_context, screenshot
 from jobagent.tools import ats_providers
-from jobagent.tools.ats_accounts import check_scan_blockers, google_login
+from jobagent.tools.ats_accounts import AutomationBlocked, check_scan_blockers, google_login
 
 
-class SiteError(RuntimeError):
-    pass
+class SiteError(ats_providers.ProviderFailure):
+    """A provider failure; `status` stays "error" unless the adapter observed something more specific."""
 
 
 @dataclass
@@ -245,7 +245,8 @@ _ATSF_SECTIONS = r"""() => {
 
 def atsfriendly(pg, resume_pdf: Path, jd_text: str, title: str = "", company: str = "") -> SiteScore:
     """ATS Friendly scan (agent account): 0-100 score; missing hard skills, soft skills and other keywords by section.
-    The free plan allows 2 scans a week; a SiteError is raised before scanning when none is left."""
+    The free plan allows 2 scans a week: the site's "You have 0 free scans" (or another explicit allowance message) is
+    quota_exhausted before any click; a start control that stays disabled is start_disabled with evidence, not a quota."""
     pg.goto("https://www.atsfriendly.com/dashboard", wait_until="domcontentloaded")
     pg.wait_for_timeout(4000)
     google_login(
@@ -276,17 +277,22 @@ def atsfriendly(pg, resume_pdf: Path, jd_text: str, title: str = "", company: st
     pg.locator("textarea:visible").first.fill(jd_payload("atsfriendly", jd_text))
     pg.get_by_role("button", name=re.compile("^next step$", re.I)).first.click()
     pg.wait_for_timeout(2000)
-    if (left := re.search(r"You have (\d+) free scan", _body(pg))) and left.group(1) == "0":
-        raise SiteError("ATS Friendly: no free scans left this week (2 a week)")
-    pg.get_by_role("button", name=re.compile("start scan", re.I)).first.click()
+    body = _body(pg)
+    if (left := re.search(r"You have (\d+) free scan", body)) and left.group(1) == "0":
+        # The site's own wording: an exhausted allowance, never clicked
+        raise AutomationBlocked("ATS Friendly: no free scans left this week (2 a week)", "quota_exhausted")
+    check_scan_blockers(body, "ATS Friendly")
+    start = pg.get_by_role("button", name=re.compile("start scan", re.I)).first
+    # A briefly disabled control may enable as the wizard settles; one that stays disabled is a typed start_disabled
+    ats_providers.click_when_enabled(pg, start, "ATS Friendly", settle_s=10)
     for _ in range(45):
         pg.wait_for_timeout(4000)
         if re.search(r"/dashboard/[0-9a-f]{12,}", pg.url) and pg.locator(".progress-text").count():
             pg.wait_for_timeout(2000)
             break
     else:
-        screenshot(pg, "/app/state/logs/ats-atsfriendly-fail.png")
-        raise SiteError("ATS Friendly: no result page")
+        ats_providers.fail_with_evidence(pg, "ATS Friendly", "ATS Friendly: no result page", "report_timeout",
+                                         timeout_s=180)
     return atsfriendly_result(pg)
 
 
@@ -318,6 +324,13 @@ SKILLSFIRST_URL = (
     "https://skillsfirst.com/organizations/asu-engineering"
 )
 FEEDBACK_ONLY_SITES = {"skillsfirst"}
+SKILLSFIRST_LIMIT = 7000
+
+
+def _rejected_input(site: str, jd_text: str, attempted: str, limit: int, reason: str) -> dict:
+    """The payload record for job details refused BEFORE anything was typed: nothing was sent."""
+    return {**payload_record(site, jd_text, ""), "sent": False, "rejected_before_fill": reason,
+            "attempted_chars": len(attempted), "limit": limit, "jd_chars_sent": 0, "truncated": False}
 
 
 def skillsfirst(pg, resume_pdf: Path, jd_text: str, title: str = "", company: str = "") -> SiteScore:
@@ -338,13 +351,19 @@ def skillsfirst(pg, resume_pdf: Path, jd_text: str, title: str = "", company: st
             job_details = job_details[overview.start():].strip()
 
     if not job_details:
-        raise SiteError("SkillsFirst: the job description is empty")
+        _payload.last = _rejected_input("skillsfirst", jd_text, job_details, SKILLSFIRST_LIMIT, "invalid_input")
+        raise SiteError("SkillsFirst: the job description is empty", "invalid_input",
+                        jd_original_chars=original_chars, attempted_chars=0)
 
-    if len(job_details) > 7000:
+    if len(job_details) > SKILLSFIRST_LIMIT:
+        _payload.last = _rejected_input("skillsfirst", jd_text, job_details, SKILLSFIRST_LIMIT, "input_too_long")
         raise SiteError(
             "SkillsFirst accepts at most 7,000 JD characters. "
             "The job details still exceed that limit after removing "
-            "the company introduction; provide a shorter JD."
+            "the company introduction; provide a shorter JD. "
+            f"({len(job_details)} of {original_chars} characters attempted; nothing was sent)",
+            "input_too_long", jd_original_chars=original_chars, attempted_chars=len(job_details),
+            limit=SKILLSFIRST_LIMIT,
         )
 
     pg.goto(SKILLSFIRST_URL, wait_until="domcontentloaded")
@@ -404,6 +423,15 @@ def skillsfirst(pg, resume_pdf: Path, jd_text: str, title: str = "", company: st
     job_field = modal.locator("#analyze_text_field")
     job_field.wait_for(state="visible", timeout=20_000)
     job_field.fill(job_details)
+    try:                                    # record what the owned field accepted, not only what was meant
+        accepted = job_field.input_value()
+    except Exception:
+        accepted = None
+    _payload.last = {**payload_record("skillsfirst", jd_text, job_details if accepted is None else accepted),
+                     "limit": SKILLSFIRST_LIMIT, "readback": accepted is not None,
+                     "readback_matches": None if accepted is None
+                     else accepted.replace("\r\n", "\n") == job_details,
+                     "intro_removed": len(job_details) < len(jd_text.strip())}
 
     modal.locator(
         "#form-gpt-prompt-analyze"
@@ -579,7 +607,14 @@ def score_all(resume_pdf: Path, jd_text: str, sites=DEFAULT_SITES, title: str = 
 
 
 # a failure that more attempts cannot fix this run: stop at once instead of repeating it
-NO_RETRY_STATUS = {"quota_exhausted", "blocked", "challenge", "sign_in_required", "captcha"}
+NO_RETRY_STATUS = {"quota_exhausted", "blocked", "challenge", "sign_in_required", "captcha", "human_required",
+                   "authentication_required", "input_too_long", "invalid_input", "start_disabled", "start_missing",
+                   "start_click_timeout", "report_timeout"}
+
+
+def unsent_record(jd_text: str) -> dict:
+    """A failed run whose adapter recorded no payload: what was sent is unknown, never assumed to be the full text."""
+    return {"jd_chars_total": len(jd_text), "jd_sha256": hashlib.sha256(jd_text.encode()).hexdigest(), "sent": None}
 
 
 def observe(name: str, pg, named, jd_text: str, title: str, company: str, fingerprint: str, log=print) -> SiteScore:
@@ -611,14 +646,25 @@ def observe(name: str, pg, named, jd_text: str, title: str, company: str, finger
             observations.append({"run": i + 1, "started_at": started, "seconds": round(time.monotonic() - t0, 1), "ok": bool(complete),
                                  "payload": payload, "result": copy.deepcopy(r.to_dict())})
         except Exception as e:
-            status = getattr(e, "status", "error")
-            log(f"ats site {name}: run {i + 1}/{need}: {type(e).__name__}: {str(e)[:160]}")
-            observations.append({"run": i + 1, "started_at": started, "seconds": round(time.monotonic() - t0, 1), "ok": False,
-                                 "status": status, "error": str(e)[:300], "payload": getattr(_payload, "last", None)})
+            status = getattr(e, "status", None) or "error"
+            message = ats_providers.safe_text(e, 600)
+            evidence = getattr(e, "evidence", None)
+            log(f"ats site {name}: run {i + 1}/{need}: {type(e).__name__} [{status}]: {message[:300]}"
+                + (f" (evidence {evidence['path']})" if isinstance(evidence, dict) and evidence.get("path") else ""))
+            observation = {"run": i + 1, "started_at": started, "seconds": round(time.monotonic() - t0, 1), "ok": False,
+                           "observed_at": datetime.now(UTC).isoformat(timespec="seconds"), "status": status,
+                           "error_type": type(e).__name__, "error": message, "payload": getattr(_payload, "last", None)}
+            if isinstance(evidence, dict):
+                observation["evidence"] = evidence
+            if context := {k: v for k, v in (getattr(e, "context", None) or {}).items()
+                           if isinstance(v, (int, float, bool)) or (isinstance(v, str) and len(v) <= 200)}:
+                observation["context"] = context
+            observations.append(observation)
             if status in NO_RETRY_STATUS or need > 1:
                 break                                           # more runs cannot rescue this measurement
     scored = [r for r in results if r.score is not None]
-    payload = next((o["payload"] for o in observations if o.get("payload")), None) or payload_record(name, jd_text, jd_text)
+    payload = next((o["payload"] for o in observations if o.get("payload")), None) or (
+        payload_record(name, jd_text, jd_text) if scored else unsent_record(jd_text))
     meta = {"job_fingerprint": fingerprint, "provider_version": provider_version(name), "payload": payload,
             "observations": observations}
     if len(scored) == need or (name in FEEDBACK_ONLY_SITES and len(results) == need
@@ -637,6 +683,7 @@ def observe(name: str, pg, named, jd_text: str, title: str, company: str, finger
     return SiteScore(name, None, name != "jobalytics", [], {
         **meta, "error": why, "status": failed.get("status", "incomplete"),
         "incomplete": f"{len(scored)} of {need} required run(s) produced a score",
+        **{k: failed[k] for k in ("error_type", "observed_at", "evidence", "context") if k in failed},
     })
 
 

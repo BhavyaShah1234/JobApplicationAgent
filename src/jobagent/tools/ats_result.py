@@ -42,7 +42,9 @@ def _keys(job_dir: Path) -> tuple[str, ...]:
 
 def row_fingerprint(raw: dict) -> str | None:
     """The job identity a recorded row names: top level (every row since F06, manual ones too) or an adapter's breakdown."""
-    return raw.get("job_fingerprint") or (raw.get("breakdown") or {}).get("job_fingerprint")
+    if not isinstance(raw,dict):return None
+    bd=raw.get('breakdown')
+    return raw.get("job_fingerprint") or (bd.get("job_fingerprint") if isinstance(bd,dict) else None)
 
 
 def gather(job_dir: Path | None, sites=ats_sites.AVERAGE_SITES, conn=None, fresh: dict | None = None,
@@ -62,11 +64,12 @@ def gather(job_dir: Path | None, sites=ats_sites.AVERAGE_SITES, conn=None, fresh
     required = ats_sites.numeric_sites(sites)
     scores: dict[str, float] = {}
     provenance: dict[str, dict] = {}
+    failures: dict[str, dict] = {}
     excluded, unidentified = 0, []
     if sha is not None and job_dir is not None:
         marks = ",".join("?" * len(_keys(job_dir)))
         rows = conn.execute(f"SELECT id, site, round, score, raw, resume_sha FROM ats_runs WHERE job_dir IN ({marks}) "
-                            "AND score IS NOT NULL ORDER BY id", _keys(job_dir)).fetchall()
+                            "ORDER BY id", _keys(job_dir)).fetchall()
         for r in rows:
             if r["site"] not in required or r["resume_sha"] != sha:
                 if r["site"] in required:
@@ -76,6 +79,7 @@ def gather(job_dir: Path | None, sites=ats_sites.AVERAGE_SITES, conn=None, fresh
                 raw = json.loads(r["raw"] or "{}")
             except ValueError:
                 raw = {}
+            if not isinstance(raw,dict):raw={}
             row_fp = row_fingerprint(raw)
             if row_fp is None:
                 if raw.get("manual"):
@@ -85,8 +89,20 @@ def gather(job_dir: Path | None, sites=ats_sites.AVERAGE_SITES, conn=None, fresh
             if row_fp != fingerprint:
                 excluded += 1
                 continue
+            if r['score'] is None:
+                bd=raw.get('breakdown');bd=bd if isinstance(bd,dict) else {}
+                status=str(bd.get('status') or raw.get('status') or 'unavailable')
+                failures[r['site']]={'status':status if re.fullmatch(r'[a-z][a-z0-9_]{0,49}',status) else 'unavailable',
+                                     'row':r['id'],'round':r['round']}
+                if bd.get('observed_at'):failures[r['site']]['observed_at']=str(bd['observed_at'])
+                if isinstance(bd.get('evidence'),dict) and bd['evidence'].get('path'):
+                    failures[r['site']]['evidence']=str(bd['evidence']['path'])
+                if bd.get('error'):
+                    from jobagent.tools.ats_providers import safe_text
+                    failures[r['site']]['error']=safe_text(bd['error'],160)
+                continue
             scores[r["site"]] = r["score"]                      # ordered by id: the latest matching row wins
-            bd = raw.get("breakdown") or {}
+            bd = raw.get("breakdown");bd=bd if isinstance(bd,dict) else {}
             provenance[r["site"]] = {"row": r["id"], "round": r["round"], "manual": bool(raw.get("manual"))}
             for key, value in (("payload", bd.get("payload")), ("provider_version", bd.get("provider_version", bd.get("parser_version"))),
                                ("observations", len(bd.get("observations") or []))):
@@ -99,11 +115,18 @@ def gather(job_dir: Path | None, sites=ats_sites.AVERAGE_SITES, conn=None, fresh
             if (provenance_prev.get(site) or {}).get("payload"):
                 provenance[site]["payload"] = provenance_prev[site]["payload"]
     summary = ats_sites.score_summary(scores, sites)
+    summary['missing_reasons']={site:failures.get(site,{'status':'not_scored'}) for site in summary['missing']}
     truncated = {s: p["payload"] for s, p in provenance.items() if (p.get("payload") or {}).get("truncated")}
     summary.update({"resume_sha256": sha, "job_fingerprint": fingerprint, "provenance": provenance, "excluded": excluded,
                     "truncated_posting": truncated,          # F20: sites that scored only part of a long posting (what they got)
                     "unidentified": sorted(set(unidentified) - set(scores))})
     return summary
+
+
+def missing_line(summary: dict) -> str:
+    """Name missing providers and their exact-version recorded failure statuses."""
+    return ', '.join(site+' ('+summary.get('missing_reasons',{}).get(site,{}).get('status','not_scored')+')'
+                     for site in summary.get('missing',[]))
 
 
 def scope_note(summary: dict) -> str:
@@ -121,13 +144,15 @@ def line(job_dir: Path, conn=None) -> str:
     """The review packet's ATS line, from the authoritative result."""
     g = gather(job_dir, conn=conn)
     if not g["scores"]:
-        return "no ATS scores recorded for this resume version"
+        reason='; missing '+missing_line(g) if any(
+            r.get('status')!='not_scored' for r in g.get('missing_reasons',{}).values()) else ''
+        return "no ATS scores recorded for this resume version"+reason
     shown = json.dumps(g["scores"])
     scope = '; ' + scope_note(g) if g.get('truncated_posting') else ''
     if g["complete"]:
         return f"average {g['average']:.1f} over {len(g['sites'])} required sites {shown}" + scope
     return (f"average unavailable (null): {len(g['scores'])} of {len(g['sites'])} required sites scored this resume version "
-            f"{shown}; missing {', '.join(g['missing'])}"
+            f"{shown}; missing {missing_line(g)}"
             + (f"; manual score(s) for {', '.join(g['unidentified'])} have no job identity: record again with `jobagent ats-record`"
                if g.get("unidentified") else "") + scope)
 

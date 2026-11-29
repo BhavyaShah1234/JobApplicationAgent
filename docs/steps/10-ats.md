@@ -326,3 +326,12 @@ about ±4 on an unchanged resume. Jobalytics stops at 90 (a general score with a
 AutoApplyMax reaches 85-95. Ideas not yet tried: making HireFlow's exact phrases mandatory insertions, or adding a
 hand-scanned checker (`jobagent ats-record`) so HireFlow weighs less in the average.
 
+
+
+## Exact-version failure reporting (2026-11-29)
+
+The original target is 90, with the remaining numeric gap reported when the bounded loop ends below it. A missing required provider is a different outcome: the average stays null, the full required denominator remains, and ats_summary.json records each missing provider’s exact-resume/JD reason, attempt row, observation time and available diagnostic reference. An old quota failure for another PDF or JD cannot supply the current reason. A valid earlier measurement of the exact same version remains reusable after a later quota failure.
+
+ATSFriendly distinguishes explicit zero allowance from an absent/disabled start control. Report timeouts carry their own status and passive diagnostics; neither timeout nor disabled controls imply exhausted quota. Human verification and other terminal conditions stop provider repeats. SkillsFirst records accepted JD text and whether readback succeeded; input rejected before filling records that nothing was sent. It remains written feedback outside the numeric panel.
+
+Diagnostics are private under state/logs/ats, with visible text, screenshot and owned control state rather than raw HTML, credentials or query-bearing URLs. Integration tests do not establish three consecutive live successes for the quota-limited providers. That stability gate remains separate; no accounts are created to evade allowances.

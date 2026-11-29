@@ -109,6 +109,7 @@ def test_single_writer_final_average_requires_every_selected_site(job, monkeypat
     assert result["reached"] == (failed is None)
     assert "jobalytics" not in result["scores"]
     assert result["average_missing"] == ([] if failed is None else [failed])
+    assert result['gap']==(0.0 if failed is None else None)
 
 
 @pytest.mark.parametrize("failed", [None, "skillsyncer"])
