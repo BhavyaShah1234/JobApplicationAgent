@@ -46,6 +46,7 @@ def supported(value,bound,field=None):
     if len(_currency(value))>1:return False
     expected=_period(field.label+' '+field.help) if field else ''
     def compatible(fact):
+        """Check declared currency and pay period against the requested field."""
         currency=_currency(fact.value);period=_period(fact.value)
         if currency and _currency(value) and currency!=_currency(value):return False
         if expected and period and expected!=period:return False
