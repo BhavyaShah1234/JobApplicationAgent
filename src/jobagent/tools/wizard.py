@@ -36,7 +36,7 @@ ICIMS_STEP_JS = r"""() => {
   const current=steps.find(s=>s.active),last=steps.find(s=>s.current===total);
   return {...current,final_label:last.label,
     profile_continuation:/^candidate profile$/i.test(current.label)&&steps.some(s=>
-      s.current>current.current&&/^(?:candidate|job specific|application) questions$/i.test(s.label)),
+      s.current>current.current&&/^(?:(?:candidate|job specific|application) questions|eeo)$/i.test(s.label)),
     early_questions:/^(?:candidate questions|eeo)$/i.test(current.label)&&steps.some(s=>
       s.current>current.current&&/^job specific questions$/i.test(s.label)),
     final_confirmation:/^(?:confirm|review)(?: your| my| the)? application$/i.test(last.label)};
@@ -92,7 +92,7 @@ def advance_icims_intermediate(page, view):
     """Save an explicitly nonterminal iCIMS step; never click the final confirmation action.
 
     Generic Submit requires a later Confirm/Review Application or job-specific
-    questionnaire. A narrowly named profile save can precede candidate questions.
+    questionnaire. A narrowly named profile save can precede candidate questions or EEO.
     Disclosure forms alone do not prove that Submit is an intermediate save.
     The control must post to this same job document, without overrides.
     """

@@ -60,13 +60,13 @@ def test_only_proven_intermediate_saves_are_clicked(chrome,case,expected):
 @pytest.mark.parametrize('case,expected',[
     ('submit_profile',True),('update_profile',True),('input_profile',True),
     ('generic_submit',False),('submit_application',False),
-    ('no_questions',False),('wrong_current_label',False),('questions_current',False),
+    ('no_questions_or_eeo',False),('wrong_current_label',False),('questions_current',False),
     ('different_job',False),('external_action',False),('get',False),('override',False),
 ])
 def test_profile_save_can_precede_questions_without_a_named_confirmation(chrome,case,expected):
     # SAS's real tracker ends in EEO/disclosure rather than Confirm Application.
     labels=['Candidate Profile','Candidate Questions','EEO','Voluntary Disclosure Forms']
-    if case=='no_questions':labels[1]='Email Preferences'
+    if case=='no_questions_or_eeo':labels[1:3]=['Email Preferences','Privacy Summary']
     if case=='wrong_current_label':labels[0]='Application Certification'
     current=2 if case=='questions_current' else 1
     steps=''.join(f'<li id="Step_{i}" class="iCIMS_Steps_{"Current" if i==current else "NotCurrent"}">'
@@ -87,6 +87,36 @@ def test_profile_save_can_precede_questions_without_a_named_confirmation(chrome,
         assert bool(forms.advance(page,forms.read_page(page))) is expected
         assert page.evaluate('window.sent===true') is expected
     finally:page.close()
+
+
+def test_explicit_profile_registration_can_precede_the_final_eeo_page(chrome):
+    labels = ['Candidate Profile', 'EEO']
+    tracker = ''.join(f'<li id="Step_{i}" class="iCIMS_Steps_{"Current" if i==1 else "NotCurrent"}">'
+        f'Step {i} of 2. {label}({"Current" if i==1 else "Incomplete"} Step)</li>' for i,label in enumerate(labels,1))
+    html = tracker + '<form method=post><label>Email<input type=email value=owner@example.test></label><button>Submit Profile</button></form>'
+    html += '<script>document.querySelector("form").onsubmit=e=>{e.preventDefault();window.sent=true}</script>'
+    page = chrome.new_page()
+    try:
+        page.route('**/*', lambda r: r.fulfill(content_type='text/html', body=html))
+        page.goto(URL)
+        assert forms.advance(page, forms.read_page(page)) == 'Submit Profile'
+        assert page.evaluate('window.sent===true')
+    finally:
+        page.close()
+
+
+def test_a_single_final_profile_is_held_without_an_explicit_later_step(chrome):
+    html = '<li id="Step_1" class="iCIMS_Steps_Current">Step 1 of 1. Candidate Profile(Current Step)</li>'
+    html += '<form method=post><label>Email<input type=email value=owner@example.test></label><button>Submit Profile</button></form>'
+    html += '<script>document.querySelector("form").onsubmit=e=>{e.preventDefault();window.sent=true}</script>'
+    page = chrome.new_page()
+    try:
+        page.route('**/*', lambda r: r.fulfill(content_type='text/html', body=html))
+        page.goto(URL)
+        assert forms.advance(page, forms.read_page(page)) is None
+        assert page.evaluate('window.sent===true') is False
+    finally:
+        page.close()
 
 
 @pytest.mark.parametrize('native_filler',[False,True])
