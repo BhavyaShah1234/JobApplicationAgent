@@ -1958,7 +1958,7 @@ def recover_desktop_form(page, log=print):
 def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, log=print, model=None,
         hitl=None, ask_s: float = 1800, model_name: str | None = None, at_review=None,
         already_open: bool = False, observe_s: float = 0, filling_strategy: str | None = None,
-        _filling_metrics=None, documents_from: str | Path | None = None, registration_credentials=None) -> dict:
+        _filling_metrics=None, documents_from: str | Path | None = None, registration_credentials=None, account_observer=None) -> dict:
     """Fill the application to its review screen. Never clicks Submit itself: `at_review(page, view, result)` (step 13's
     approval and submission) is called there, in the same browser session, when given."""
     job_dir = Path(job_dir)
@@ -2029,6 +2029,7 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
                 break
             view = forms.read_page(page)
         _require_application_page(view)
+        if account_observer is not None:account_observer()
         if known is None:  # a new page (not a retry of a refused one)
             page_no += 1
             start = len(record)

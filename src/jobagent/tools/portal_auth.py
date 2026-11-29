@@ -298,6 +298,57 @@ def fill_new_account_passwords(page, view, vault, email: str, account_url: str, 
     return True
 
 
+def observe_account(page, vault, email: str, account_url: str, log=print) -> bool:
+    """Record an employer-hosted iCIMS account from immutable authenticated identity.
+
+    Only an exact employer origin, matching vault identity, server-owned email
+    control and account navigation qualify. Guest input, a name, a generic 2xx,
+    another iCIMS tenant and a sign-out link alone do not establish an account.
+    """
+    try:
+        expected=urlparse(account_url);current=urlparse(page.url)
+        if (expected.scheme!='https' or current.scheme!='https' or not expected.hostname
+                or expected.hostname!=current.hostname or expected.port not in (None,443)
+                or current.port not in (None,443) or expected.username or expected.password
+                or current.username or current.password):return False
+        host=expected.hostname.lower()
+        # Shared identity services and path/query-tenanted providers need their
+        # own tenant proof; do not generalize an iCIMS employer-host observation.
+        if platform_of(account_url)!='icims' or host in ICIMS_IDENTITY_HOSTS:return False
+        key=f'portal:{host}';old=vault.get(key) or {}
+        if old.get('account') or not old.get('password') or str(old.get('email','')).casefold()!=email.casefold():return False
+        seen=False
+        for frame in page.frames:
+            origin=urlparse(frame.url)
+            if (origin.scheme,origin.hostname,origin.port)!=(current.scheme,current.hostname,current.port):continue
+            seen=bool(frame.evaluate(r'''email=>{
+                const visible=e=>!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&
+                    getComputedStyle(e).display!=='none'&&getComputedStyle(e).opacity!=='0'&&!e.closest('[hidden],[aria-hidden="true"]');
+                const shown=s=>[...document.querySelectorAll(s)].filter(visible);
+                if(document.querySelector('input[type=password]'))return false;
+                const identity=shown('input[type=email],input[name*=email i],input[id*=email i]').some(e=>
+                    e.type!=='hidden'&&(e.readOnly||e.disabled)&&e.value.trim().toLowerCase()===email.toLowerCase());
+                const heading=shown('h1,h2,h3,[role=heading]').some(e=>
+                    /^(?:(?:my|candidate|applicant)\s+(?:profile|questions)|profile\s+information|personal\s+information|contact(?:\s+information|\s+details)?)$/i.test(e.innerText.trim()));
+                const actions=shown('a,button,[role=button]');
+                const signout=actions.some(e=>/^(?:sign|log)\s*out$/i.test(e.innerText.trim()));
+                const nav=shown('a[href]').filter(e=>{try{return new URL(e.href,location.href).origin===location.origin}catch{return false}});
+                const profile=nav.some(e=>/^(?:(?:my|candidate|applicant)\s+)?profile$/i.test(e.innerText.trim())&&/profile|my-?account/i.test(new URL(e.href).pathname));
+                const applications=nav.some(e=>/^(?:(?:my|job)\s+)?applications$|^dashboard$|^candidate home$/i.test(e.innerText.trim())&&/applications|dashboard|candidate/i.test(new URL(e.href).pathname));
+                return identity&&heading&&signout&&profile&&applications;
+            }''',email))
+            if seen:break
+        if not seen:return False
+        vault.set(key,**{**old,'account':True,'account_evidence':{
+            'kind':'readonly_authenticated_profile','host':host,'path':current.path,
+            'at':datetime.now(UTC).isoformat()}})
+        log(f'portal {host}: observed the saved identity on an authenticated page; password verification unchanged')
+        return True
+    except Exception as exc:
+        log(f'portal: account observation unavailable ({type(exc).__name__}); account metadata unchanged')
+        return False
+
+
 def ensure_with_agent(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, email: str, log=print,
                       fresh: bool = False, already_open: bool = False, register_only: bool = False,
                       account_url: str | None = None) -> PortalLogin:

@@ -120,3 +120,10 @@ trying sign-in, without accepting optional tracking cookies or treating intercep
 This close-first rule is limited to cookie notices. A required account privacy/terms dialog must instead be read
 and acknowledged with its own control; repeatedly closing it does not satisfy the account's required agreement.
 
+
+
+## Combined iCIMS account observation (2026-11-29)
+
+The normal apply/submit harness can observe an already authenticated identity after combined profile creation. This observer is deliberately restricted to employer-hosted iCIMS origins. It requires the exact employer origin, prepared vault credentials for the same email, a visible read-only/disabled matching email, candidate/profile/contact context, same-origin profile and dashboard/application navigation, a sign-out control, and no password form. Editable or hidden email, a name alone, a generic successful HTTP response and another tenant do not qualify.
+
+Observation sets account existence and its evidence only. It does not verify the password, set a creation timestamp, reset rejection counters, clear a hold or change credentials. Sites exposing only editable identity remain unobserved until stronger proof appears. Real Chrome fixture coverage establishes these guards; a current real iCIMS observation and end-to-end acceptance remain separate pending live checks.

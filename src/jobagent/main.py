@@ -986,12 +986,13 @@ def apply_cmd(
                 sign_in = lambda url: ensure_account(page, url, vault, inbox, open_hitl(log), email, log=log, already_open=True,
                                                      register_only=register_account, account_url=account_url)
                 from jobagent.steps.apply import registration_profile
-                from jobagent.tools.portal_auth import fill_new_account_passwords
+                from jobagent.tools.portal_auth import fill_new_account_passwords, observe_account
                 from jobagent.tools import portal_agent
                 portal_agent.set_registration_profile(registration_profile(Path(job_dir), company, model, log))
                 res = run(page, job_dir, company, ensure_signed_in=sign_in, log=log, hitl=open_hitl(log),
                           ask_s=ask_minutes * 60, model_name=model, filling_strategy=strategy, documents_from=documents_from,
                           registration_credentials=lambda view: fill_new_account_passwords(page, view, vault, email, account_url, log),
+                          account_observer=lambda: observe_account(page,vault,email,account_url,log),
                           **sess.run_options(observe_s=30, auto_fallback=browser_mode == 'auto'))
             if not (res.get('state')=='blocked' and res.get('blocked_by')=='challenge'
                     and res.get('resumable') and mode=='docker' and browser_mode=='auto'):
@@ -1098,13 +1099,14 @@ def submit_cmd(
                                                  already_open=True, account_url=account_url)  # noqa: E731
             from jobagent.steps.apply import registration_profile
             from jobagent.tools import portal_agent
-            from jobagent.tools.portal_auth import fill_new_account_passwords
+            from jobagent.tools.portal_auth import fill_new_account_passwords, observe_account
             portal_agent.set_registration_profile(registration_profile(Path(job_dir), company, None, log))
             hook = make_at_review(Path(job_dir), jd, open_hitl(log), inbox, conn, log, ask_s=review_minutes * 60,
                                   mail_s=mail_minutes * 60)
             res = run(page, job_dir, company, ensure_signed_in=sign_in, log=log, hitl=open_hitl(log),
                       ask_s=ask_minutes * 60, at_review=hook, filling_strategy=strategy,
                       registration_credentials=lambda view: fill_new_account_passwords(page, view, vault, email, account_url, log),
+                      account_observer=lambda: observe_account(page,vault,email,account_url,log),
                       **sess.run_options())
     except Unavailable as gone:
         wf.mark("submit", "failed", error=f"unavailable: {gone.kind}")
