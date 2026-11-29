@@ -49,6 +49,35 @@ def test_compensation_domain_experience_and_actual_duties_are_preserved(qualific
     assert jd.basic_qualifications==jd.responsibilities==[qualification]
 
 
+@pytest.mark.parametrize('model_category',['technical_skills','responsibilities','other'])
+@pytest.mark.parametrize('heading',[
+    'Your experience described above must be in the following',
+    'Experience must include',
+    'Experience outlined above must involve',
+])
+def test_explicit_mandatory_experience_headings_keep_required_technology_bullets(heading,model_category):
+    required=['Software development using C, C++, or Python.',
+              'Experience with AI validation workloads such as LLM inference evaluation, and agentic framework integration.',
+              'Hands-on experience with machine learning frameworks and runtimes such as PyTorch, OpenVINO, ONNX Runtime, or TensorFlow.',
+              'Experience with industry-standard APIs and frameworks such as DirectX, OpenGL, OpenCL, or Vulkan.']
+    jd=JobDescription(title='GPU Software Engineer',company='Intel',technical_skills=['C++','PyTorch','Vulkan'])
+    sections=[jdtext.Section(heading,bullets=required)];labels={0:model_category}
+    scrape.apply_labeled(jd,sections,labels)
+    scrape.ground_lists(jd,sections,labels,'\n'.join([heading,*required]))
+    assert all(item in jd.basic_qualifications for item in required)
+    assert labels[0]=='basic_qualifications'
+    assert jd.technical_skills==['C++','PyTorch','Vulkan']
+
+
+def test_preferred_scope_and_negative_experience_wording_do_not_become_minimums():
+    jd=JobDescription(title='E',company='X')
+    labels={0:'technical_skills'}
+    scrape.apply_labeled(jd,[jdtext.Section('Preferred experience must include',bullets=['Rust'])],labels)
+    assert jd.preferred_qualifications==['Preferred experience must include','Rust']
+    assert not jd.basic_qualifications and labels[0]=='preferred_qualifications'
+    assert scrape.classify_heading('Your experience must not include unrelated records')!='basic_qualifications'
+
+
 @pytest.fixture
 def page():
     if not shutil.which('google-chrome'):pytest.skip('Chrome required')

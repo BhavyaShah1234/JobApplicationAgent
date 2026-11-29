@@ -225,11 +225,16 @@ def _best_text(page: Page, remembered: str | None) -> tuple[str | None, str]:
     return best
 
 
+# A mandatory experience heading establishes requirement strength even when its
+# following bullets are technology names and a model calls the section a stack.
+EXPERIENCE_SCOPE = (r'\bexperience(?:\s+(?:described|outlined|listed|mentioned)\s+above)?\s+'
+                    r'must\s+(?:be\s+in|include|involve)\b')
+
 # Heading → JD list. First match wins; order matters ("preferred qualifications" before "qualifications").
 SECTION_RULES = [
     ("preferred_qualifications", re.compile(r"(?i)prefer|nice[- ]to[- ]have|bonus|plus\b|ideal(ly)?|desired|stand out|"
                                             r"thrive|(great|good|strong) fit")),
-    ("basic_qualifications", re.compile(r"(?i)minimum|basic|require|must[- ]have|qualifications|need to see|experience must (?:include|involve)\b|"
+    ("basic_qualifications", re.compile(r"(?i)minimum|basic|require|must[- ]have|qualifications|need to see|" + EXPERIENCE_SCOPE + r"|"
                                         r"what you('ll)? (need|bring)|you (have|bring)|skills (and|&) experience")),
     ("responsibilities", re.compile(r"(?i)responsib|what you('ll| will)? (be )?do(ing)?\b|your role|the role|in this role|"
                                     r"day[- ]to[- ]day|you will|key duties|duties|what you('ll| will) work on")),
@@ -343,12 +348,13 @@ def apply_labeled(jd: JobDescription, secs: list, labels: dict[int, str]) -> Non
     grouped: dict[str, list[str]] = {}
     for i, sec in enumerate(secs):
         cat = labels.get(i)
-        if cat == 'technical_skills' and (qualification := classify_heading(sec.heading or '')) in (
+        if (cat == 'technical_skills' or re.search(EXPERIENCE_SCOPE,sec.heading or '',re.I)) and (qualification := classify_heading(sec.heading or '')) in (
                 'basic_qualifications','preferred_qualifications'):
             # Explicit qualifications do not stop being requirements because
             # their bullets name technologies. Keep the extracted stack too.
-            grouped.setdefault('technical_skills', [])
+            if cat=='technical_skills':grouped.setdefault('technical_skills', [])
             cat = qualification
+            labels[i]=cat  # grounding/completeness must see the same explicit heading decision
         if cat in LIST_CATEGORIES:
             grouped.setdefault(cat, [])
             items = ([sec.heading] if cat in ('basic_qualifications','preferred_qualifications') and
