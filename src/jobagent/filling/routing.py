@@ -101,6 +101,14 @@ def _platform_alias(alias,platform):
     return platform in _profile_platforms(forms.Field(0,'url',alias))
 
 
+def _explicit_profile_clear(field,fact):
+    """An exact applicant-link instruction can clear that field, including a stale saved default."""
+    return bool(fact.authority=='owner' and not fact.record and scope_allows(field,fact) and
+        norm(field.label) in map(norm,fact.aliases) and
+        contact_party(' '.join(fact.aliases)+' '+fact.section)=='applicant' and
+        re.fullmatch(r'\s*(?:leave|keep)\s+(?:it\s+)?(?:blank|empty)\.?\s*',fact.instructions,re.I))
+
+
 def _without_boolean_suffix(text):
     """Ignore a trailing answer legend while preserving negation in the question."""
     return re.sub(r'\s+yes (?:or )?no$', '', norm(text))
@@ -501,7 +509,8 @@ def candidates(field,facts):
         profile=[x for x in literal if x.source.startswith('applicant/')]
         if profile:return profile
         rules=[x for x in allowed if x.authority=='owner' and fact_family(x)=='salary' and x.instructions]
-        if rules:return rules+[x for x in allowed if x.id=='jd.job.pay_range']
+        profile_rules=[x for x in rules if x.source.startswith('applicant/')]
+        if rules:return (profile_rules or rules)+[x for x in allowed if x.id=='jd.job.pay_range']
         if literal:return literal
     if kind=='owner_identifier':
         return [x for x in allowed if x.authority=='owner' and not x.record and same_qualification(field,x)]
@@ -623,6 +632,16 @@ def resolve_routed(field,facts,route_info=None):
             from .salary import supported
             return decision if decision.value is not None and supported(decision.value,literals,field) else Decision(
                 None,reason='salary amount has incompatible format, currency or period')
+        from .salary import instruction_value,supported
+        explicit=[(x,v) for x in owner if (v:=instruction_value(x)) is not None]
+        if explicit:
+            if len(explicit)!=len(owner) or len({v.strip() for _,v in explicit})!=1:
+                return Decision(None,reason='conflicting salary instructions')
+            decision=from_fact(field,replace(explicit[0][0],value=explicit[0][1],instructions=''))
+            if decision.value is not None and supported(decision.value,owner,field):
+                return Decision(decision.value,'; '.join(x.source for x in owner),
+                                ','.join(x.id for x in owner),'explicit owner amount instruction')
+            return Decision(None,reason='salary instruction has incompatible format, currency or period')
         standard='the job description s range if none the median for this role in the job s county'
         rules=[x for x in owner if norm(x.instructions)==standard]
         pay=[x for x in selected if x.id=='jd.job.pay_range' and x.authority=='document']
@@ -795,6 +814,11 @@ def resolve_routed(field,facts,route_info=None):
             return Decision(choice(field,['Yes' if value else 'No']),state[0].source,state[0].id)
         return Decision(None,reason='explicit residency evidence missing')
     if platforms:=_profile_platforms(field):
+        clears=[x for x in owner if _explicit_profile_clear(field,x)]
+        if clears:
+            if field.required or len(clears)!=len(owner):
+                return Decision(None,reason='clear instruction conflicts with a required field or another saved link')
+            return Decision('','; '.join(x.source for x in clears),','.join(x.id for x in clears),'explicit owner clear rule')
         # The question explicitly accepts alternative links. Keep its stated
         # order and use a saved literal, never a discovered lookalike profile.
         for platform in platforms:
@@ -883,7 +907,9 @@ def binding_valid(field,bound,value,route_info):
         if not bound or any(fact_family(x)!=route_info.family for x in bound):return False
         if any(x.authority!='owner' for x in bound):return False
     if owner_only(field) and not any(x.authority=='owner' and (x.instructions or fact_family(x)==route_info.family) for x in bound):return False
-    if route_info.family in ('email','legal_name','preferred_name','phone','portfolio_link','postal_address'):
+    if route_info.family=='portfolio_link' and value=='':
+        if field.required or not bound or not all(_explicit_profile_clear(field,x) for x in bound):return False
+    elif route_info.family in ('email','legal_name','preferred_name','phone','portfolio_link','postal_address'):
         if not any(norm(value)==norm(v) for x in bound for v in [x.value,*x.variants]):return False
     return True
 

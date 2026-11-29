@@ -39,6 +39,19 @@ def _period(text):
     return ''
 
 
+def instruction_value(fact):
+    """Return an amount established by an unconditional owner instruction, never by a lookup rule.
+
+    Reuse the common closed instruction interpreter; a conditional rule or prose
+    without an actual whole amount remains unresolved.
+    """
+    if fact.authority!='owner' or fact.record or not fact.instructions:return None
+    from .facts import from_fact
+    from jobagent.tools.forms import Field
+    value=from_fact(Field(0,'text','Desired salary'),fact).value
+    return value if valid_value(value) else None
+
+
 def supported(value,bound,field=None):
     """A rule alone cannot supply a salary number that was never researched."""
     if not valid_value(value):return False
@@ -53,6 +66,10 @@ def supported(value,bound,field=None):
         return not (_period(value) and period and _period(value)!=period)
     literals=[f for f in bound if f.authority=='owner' and not f.instructions and not f.record and valid_value(f.value)]
     if literals:return all(compatible(f) and amounts(f.value)==numbers for f in literals)
+    from dataclasses import replace
+    explicit=[replace(f,value=v,instructions='') for f in bound if (v:=instruction_value(f)) is not None]
+    if explicit:
+        return (len(explicit)==len(bound) and all(compatible(f) and amounts(f.value)==numbers for f in explicit))
     rules=[f for f in bound if f.authority=='owner' and f.instructions]
     if not rules:return False
     for fact in bound:
