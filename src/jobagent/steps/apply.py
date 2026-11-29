@@ -38,6 +38,7 @@ from jobagent.tools.browser import screenshot
 
 DATA = Path("/app/data")
 MAX_PAGES = 15
+EMAIL_SIGN_IN = re.compile(r"^(?:sign[ -]?in|log[ -]?in|continue) (?:with|using)(?: your)? e[- ]?mail$", re.I)
 START = [re.compile(p, re.I) for p in (r"^apply manually$", r"^apply now(?:\s*[»›→!])?$", r"^apply( for this (job|position|role))?( online)?$",
                                        r"^(i'?m interested|start (your |my )?application|begin application)$",
                                        r"^apply to (this )?job$",
@@ -1713,6 +1714,7 @@ def _start(page: Page, url: str, ensure_signed_in, log, fallback: str | None = N
     while the posting's own Apply button still works (GoDaddy, 2026-11-07)."""
     response = None if already_open else page.goto(url, wait_until="domcontentloaded")
     signed, empty, reloaded_error = False, 0, False
+    email_entry_opened, email_entry_waits = False, 0
     for _ in range(28 if fallback and fallback != url else 18):
         page.wait_for_timeout(4000)
         view = forms.read_page(page)
@@ -1749,6 +1751,17 @@ def _start(page: Page, url: str, ensure_signed_in, log, fallback: str | None = N
                 continue
             raise gone
         response = None  # the status only describes the first load of a URL
+        if (not view.fields and any(re.fullmatch(r'(?i)sign[ -]?in', h.strip()) for h in view.headings)
+                and any(EMAIL_SIGN_IN.fullmatch(b.strip()) for b in view.buttons)):
+            if email_entry_opened:
+                email_entry_waits += 1
+                if email_entry_waits >= 3:
+                    raise FormNotReady('Email sign-in did not open a credential form; the entry action was not retried')
+                continue
+            if forms.click_open_application(page, view, EMAIL_SIGN_IN, expected_url=url):
+                email_entry_opened = True
+                log('apply: opened email sign-in; credentials remain with the account agent')
+                continue
         pw = any(f.kind == "password" for f in view.fields)
         if _authentication_page(view) and not signed and not _account_with_application(view):
             if not pw and any(any(p.fullmatch(b.strip()) for p in START) or
@@ -1843,7 +1856,7 @@ def _guarded_run(page: Page, job_dir: str | Path, company: str, *args, **kwargs)
                     if any(pattern.search(label) for pattern in (*START, forms.NEXT, forms.SUBMIT))
                         or re.match(r'(?i)^\s*(?:log|sign)[\s-]*in\b', label)
                     for control in forms._visible_buttons(view, label))
-        return bool(view.fields or any(START_PATTERN.search(b) for START_PATTERN in START for b in view.buttons)
+        return bool(view.fields or any(START_PATTERN.search(b) for START_PATTERN in (*START,EMAIL_SIGN_IN) for b in view.buttons)
                     or _temporary_form_error(p, view))
 
     with challenge.session(page, kwargs.get('hitl'), ready, out, kwargs.get('log', print),
