@@ -1,8 +1,16 @@
-# Portal validation — 27 November 2026 (Phoenix)
+# Portal validation — 28 November 2026 (Phoenix)
 
-## Owner-away continuation and current limitations
+## Current iCIMS completion run — 28 November 2026 (Phoenix)
 
-The owner is away. No live application is active, no CAPTCHA/Chrome approval is being automated, and no new portal attempt will start until human assistance is available. No application was submitted during these checks.
+The owner returned. Garmin18475 now passes72 final-form record assertions; a separate Garmin19098 run passes92 assertions, including all17 observed screening answers, and reaches Confirm Application3/3. Both used `f959d27`, existing borrowed documents and real native Voyager filling; known-fact/test-choice HITL answers and owner CAPTCHA help are recorded. Neither application was submitted.
+
+SAS45908 rejected one saved-password attempt. Previously owner-approved recovery then exposed a real harness defect: the model reported `link_sent` before submitting the reset-request form, and the harness waited for email that had not been requested. Correction `b4aa62f` requires actual current-frame delivery acknowledgement and bounds unconfirmed claims. Its15-module auth/reset/wizard group passed **242 tests in354.76s**; all145 installed source/assets match the frozen build. A live recovery retry is now running. Hyland full-flow validation is still pending; earlier profile-only passes do not count. **The expanded iCIMS matrix is not checked off.** See `ICIMS.md` and `icims-acceptance-20261129.json` in the close-out evidence directory.
+
+The historical4,080 full-suite result and paired timing comparison remain specific to `f566c45`; the411-test preference/record correction result remains specific to `f959d27`. No new full-suite, autonomy, speed or service-wide acceptance claim is made for `b4aa62f`.
+
+## Previous owner-away correction — 27 November 2026 (Phoenix)
+
+At that earlier pause the owner was away, no live application was active, and live retries waited for their return. The newer continuation above supersedes that availability status. No application was submitted during these checks.
 
 The fresh Garmin run on `93b1493` cleared login after the owner solved its CAPTCHA and reached Confirm Application, but **independent audit rejected the132/133 result**. The generated review reordered employers; ordinal-only human City answers overwrote TGen's Phoenix city with Tempe and Anton's Tempe city with Phoenix. This is a failed accuracy check, not iCIMS acceptance.
 
@@ -162,12 +170,12 @@ Among locally mapped contact employers, SuccessFactors has three observed employ
 
 ## Release, collaboration and data safety
 
-Current runtime revision: `f959d27a21ca58609f32adc2133d36255b161855`.
-Image: `sha256:b16cb11a6d8f54c76834eeb89cb05c54d693c806046ebcea8fbdcd1c09ecaa0a`.
-This build includes the challenge-readiness, record-context and disclosure-option corrections. All145 source/assets match the frozen411-test candidate. It also passes71 installed actual-profile checks. The last complete4,080-test gate and timing comparison remain specific to baseline `f566c45`; no full-suite rerun or new live portal pass is claimed on this build.
+Current runtime revision: `b4aa62feb88d45064a01d1dadb4b28b6560b12e2`.
+Image: `sha256:104cbb1143234f26d17360b9c06ef6805aa544d339cdc5611cdfa860b0e2f2cb`.
+This build adds reset-email acknowledgement checks to the challenge-readiness, record-context and disclosure-option corrections. All145 source/assets match the frozen242-test auth/wizard candidate. The earlier f959d27 build passed411 surrounding tests and71 installed actual-profile checks; those results are not relabelled as new runs on this image. The last complete4,080-test gate and timing comparison remain specific to baseline `f566c45`; no full-suite rerun or new live portal pass is claimed on this build.
 The historical matrix above ran on its individually stated earlier revisions; it is not relabelled as a fresh matrix on this image.
 
-Built from an immutable Git archive, recreated while no application was active, then tested from installed `/app/src/jobagent` code. All **145 source/assets** match the frozen archive and image revision label. Later report-only commits do not change runtime source. Authenticated dashboard `/jobs`, `/review`, `/questions`, `/api/config`, `/api/presence` and `/api/saved-questions` returned 200. Voyager returned HTTP200. The dashboard was still marked Available from the owner's earlier return at04:01UTC. After the latest owner message said they were away, the native `jobagent hitl away` command set presence to **Away** at2026-11-28T04:58:52Z. No applications were started by that command. The historicalf566 runtime check after the full suite returned 200 on all six listed dashboard routes and Voyager (0.222s); installed source and revision labels matched. Docker mounts resolve to this canonical `JobApplicationAgent` project, including its current data and root contact CSV.
+Built from an immutable Git archive, recreated while no application was active, then tested from installed `/app/src/jobagent` code. All **145 source/assets** match the frozen archive and image revision label. Later report-only commits do not change runtime source. Authenticated dashboard `/jobs`, `/review`, `/questions`, `/api/config`, `/api/presence` and `/api/saved-questions` returned 200. Voyager returned HTTP200. The owner returned for the current run and the native `jobagent hitl back` command set presence to **Available**. The current runtime health proof records its actual timestamp. The prior Away transition at2026-11-28T04:58:52Z is historical; neither availability command itself launches an application. The historicalf566 runtime check after the full suite returned 200 on all six listed dashboard routes and Voyager (0.222s); installed source and revision labels matched. Docker mounts resolve to this canonical `JobApplicationAgent` project, including its current data and root contact CSV.
 
 Claude's earlier presence/saved-question changes are included. Their separate review, 66 frontend checks and installed UI/native-answer replay smoke are recorded in `outputs/verification/icims-final-review-20261125T082138Z/combined-review-status.json`; that earlier proof is not presented as a new full-suite result for this release. Work and runtime reservations were communicated through `CHAT.md`; no concurrent external source edits were observed during these checks.
 

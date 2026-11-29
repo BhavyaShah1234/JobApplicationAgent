@@ -1,5 +1,22 @@
 # iCIMS portals: everything learned, what the agent does, what it cannot, and why
 
+## Live completion run — 28 November 2026 (Phoenix)
+
+The Garmin runs below used the built, 411-test `f959d27` revision. Current runtime `b4aa62f` adds the separately tested reset-email confirmation correction; its15-module authentication/wizard group passed242 tests in354.76s, and all145 installed source/assets match that frozen candidate. The owner is available. The current target is Garmin plus **two additional employers**, keeping the different-role/same-employer check as well. Nothing is submitted and the existing test documents are reused.
+
+| Employer / role | Current result | Evidence and limitations |
+|---|---|---|
+| Garmin 18475, Connect IQ | Passed final-form record-binding audit, 72 assertions | Actual Confirm Application marker3/3; three employer/title/city/date groups, address, referral, signatures and required fields checked. This existing draft skipped its previously completed screening page. Three known-fact HITL batches16+8+12 and one owner CAPTCHA; not an autonomy benchmark. |
+| Garmin 19098, Aviation Core Java | Passed full observed screening-to-review flow, 92 assertions | Actual Confirm Application3/3; all17 observed screening answers and75 final-profile assertions checked. Correct immigration answer Yes, GPA4.0+, Tempe relocation origin, referral and signatures. Three ordinary HITL batches16+4+12 plus one owner CAPTCHA. Salary research and a five-day-onsite test choice were supplied through HITL; do not count them as autonomous native research. |
+| SAS 45908 | Account recovery in progress | One saved-password attempt was rejected and native filling stopped. The earlier owner-approved reset is being attempted on the actual candidate-login route. An initial recovery attempt incorrectly began on the branded job listing, then the built-in repeat guard stopped it without a reset request. The failed navigation attempt is retained. The owner solved the new recovery CAPTCHA; no recovery success or application review is claimed yet. |
+| Hyland 14637 | Full-flow validation pending | Earlier profile-only results do not count as final application review. |
+
+SAS recovery also exposed a real harness defect: the model reported `link_sent` on the reset-request form before clicking Continue, and the harness entered its five-minute inbox wait. The recovery was interrupted without requesting a reset email. Correction `b4aa62f` uses the current frame's rendered delivery acknowledgement, rejects future-tense request instructions and unrelated-frame confirmations, preserves valid confirmation/resend/OTP pages, and stops after three unconfirmed claims. The first surrounding recovery group passed20 tests; the expanded15-module auth/wizard group passed242 in354.76s. The exact tested revision is built and deployed; its live SAS recovery retry is running after a fresh owner-completed CAPTCHA. The previous complete unit-suite pass remains specific to `f566c45`. This is separate from the initial incorrect recovery entry URL.
+
+**The expanded iCIMS acceptance matrix is not checked off yet.** Garmin's fresh separate-opening flow passes; both other employers still need full review. Root contact/profile data and private test selections are not committed.
+
+Evidence: `outputs/verification/correctness-closeout-20261127/icims-acceptance-20261129.json` and `live/icims-garmin-final-20261129T000350Z/`, `live/icims-garmin-19098-20261129T001024Z/`, `live/icims-sas-45908-20261129T001724Z/`. Garmin's first audit used an invalid assertion that outer-body text must contain embedded review labels; that failed audit is retained and explicitly corrected using the archived DOM wizard markers. The final field-value assertions did not change to accommodate wrong answers.
+
 ## Fresh human-available retest — 27 November 2026 (Phoenix)
 
 The owner completed the fresh CAPTCHA on the corrected `93b1493` retry. The native agent then signed in with saved credentials, saved the candidate profile and reached Confirm Application. **Independent audit rejected review132/133**: the backend reordered employment rows from Logos/Anton/TGen to Logos/TGen/Anton, and ordinal-scoped human facts overwrote TGen's Phoenix city with Tempe and Anton's Tempe city with Phoenix. The raw verification count is not a pass; no application was submitted. One16-answer batch reused previously owner-confirmed profile facts.
