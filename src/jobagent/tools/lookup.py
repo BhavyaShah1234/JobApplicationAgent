@@ -19,15 +19,26 @@ def web_search(query: str, n: int = 5) -> str:
     return "\n".join(f"- {h.get('title', '')}: {h.get('body', '')[:240]} ({h.get('href', '')})" for h in hits) or "no results"
 
 
-def geocode(place: str) -> dict | None:
+def geocode_candidates(place: str, *, limit: int = 5) -> list[dict]:
+    """Return a small result set so callers can validate the requested municipality."""
+    if type(limit) is not int or not 1 <= limit <= 5:
+        raise ValueError('Geocoding candidate limit must be an integer from 1 to 5')
     wait = 1.1 - (time.monotonic() - _last[0])
     if wait > 0:
         time.sleep(wait)
     _last[0] = time.monotonic()
-    r = httpx.get("https://nominatim.openstreetmap.org/search", params={"q": place, "format": "jsonv2", "limit": 1,
+    r = httpx.get("https://nominatim.openstreetmap.org/search", params={"q": place, "format": "jsonv2", "limit": limit,
                   "addressdetails": 1}, headers=UA, timeout=20)
     r.raise_for_status()
     hits = r.json()
+    if not isinstance(hits, list):
+        raise ValueError('Geocoder did not return a result list')
+    return [hit for hit in hits[:limit] if isinstance(hit, dict)]
+
+
+def geocode(place: str) -> dict | None:
+    """Preserve the existing single-result lookup for addresses and routing."""
+    hits = geocode_candidates(place, limit=1)
     return hits[0] if hits else None
 
 

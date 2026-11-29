@@ -360,7 +360,7 @@ def _mapped_address(
         log(f"address: trying mapped-place fallback {place_query!r}")
 
         try:
-            hit = lookup.geocode(place_query) or {}
+            hits = lookup.geocode_candidates(place_query, limit=5)
         except Exception as exc:
             log(
                 f"address: mapped-place lookup failed "
@@ -368,95 +368,96 @@ def _mapped_address(
             )
             continue
 
-        address = hit.get("address") or {}
-        number = str(address.get("house_number") or "").strip()
-        road = str(address.get("road") or "").strip()
-        postal = str(address.get("postcode") or "").strip()
-        city = next(
-            (
-                address[k]
-                for k in ("city", "town", "village", "municipality")
-                if address.get(k)
-            ),
-            "",
-        )
-
-        if not number or not road or not postal:
-            log(
-                f"address: mapped {kind} has no complete street/ZIP; "
-                "trying another place"
-            )
-            continue
-
-        if (
-            address.get("country_code") != "us"
-            or _city_key(city) != _city_key(target["city"])
-            or _key(address.get("state", "")) != _key(target["state"])
-        ):
-            log(
-                f"address: mapped {kind} is outside the selected "
-                "city/state; trying another place"
-            )
-            continue
-
-        line1 = f"{number} {road}"
-
-        # All components below come from the same geocoder record.
-        source_text = (
-            f"{line1}, {city}, {address['state']} {postal}"
-        )
-        candidate = Candidate(
-            line1=line1,
-            postal_code=postal,
-            source_id=0,
-        )
-
-        try:
-            validated = _validated(
-                candidate,
-                target,
-                source_text,
-                log,
-            )
-        except Exception as exc:
-            log(
-                f"address: mapped-place validation failed "
-                f"({type(exc).__name__})"
-            )
-            continue
-
-        if validated is None:
-            continue
-
-        osm_type = hit.get("osm_type")
-        osm_id = hit.get("osm_id")
-
-        if osm_type in ("node", "way", "relation") and osm_id:
-            source_url = (
-                f"https://www.openstreetmap.org/{osm_type}/{osm_id}"
-            )
-        else:
-            parameters = urlencode({
-                "q": place_query,
-                "format": "jsonv2",
-                "addressdetails": 1,
-                "limit": 1,
-            })
-            source_url = (
-                f"https://nominatim.openstreetmap.org/search?{parameters}"
+        for hit in hits:
+            address = hit.get("address") or {}
+            number = str(address.get("house_number") or "").strip()
+            road = str(address.get("road") or "").strip()
+            postal = str(address.get("postcode") or "").strip()
+            city = next(
+                (
+                    address[k]
+                    for k in ("city", "town", "village", "municipality")
+                    if address.get(k)
+                ),
+                "",
             )
 
-        return {
-            "location_policy": ADDRESS_LOCATION_POLICY,
-            "jd_locations": locations,
-            "query": place_query,
-            "address": validated,
-            "source_url": source_url,
-            "state_code": target["state_code"],
-            "selection_method": "mapped_place",
-            "geocoder_response": hit,
-            "verified_at": now().isoformat(),
-        }
+            if not number or not road or not postal:
+                log(
+                    f"address: mapped {kind} has no complete street/ZIP; "
+                    "trying another place"
+                )
+                continue
+
+            if (
+                address.get("country_code") != "us"
+                or _city_key(city) != _city_key(target["city"])
+                or _key(address.get("state", "")) != _key(target["state"])
+            ):
+                log(
+                    f"address: mapped {kind} is outside the selected "
+                    "city/state; trying another place"
+                )
+                continue
+
+            line1 = f"{number} {road}"
+
+            # All components below come from the same geocoder record.
+            source_text = (
+                f"{line1}, {city}, {address['state']} {postal}"
+            )
+            candidate = Candidate(
+                line1=line1,
+                postal_code=postal,
+                source_id=0,
+            )
+
+            try:
+                validated = _validated(
+                    candidate,
+                    target,
+                    source_text,
+                    log,
+                )
+            except Exception as exc:
+                log(
+                    f"address: mapped-place validation failed "
+                    f"({type(exc).__name__})"
+                )
+                continue
+
+            if validated is None:
+                continue
+
+            osm_type = hit.get("osm_type")
+            osm_id = hit.get("osm_id")
+
+            if osm_type in ("node", "way", "relation") and osm_id:
+                source_url = (
+                    f"https://www.openstreetmap.org/{osm_type}/{osm_id}"
+                )
+            else:
+                parameters = urlencode({
+                    "q": place_query,
+                    "format": "jsonv2",
+                    "addressdetails": 1,
+                    "limit": 5,
+                })
+                source_url = (
+                    f"https://nominatim.openstreetmap.org/search?{parameters}"
+                )
+
+            return {
+                "location_policy": ADDRESS_LOCATION_POLICY,
+                "jd_locations": locations,
+                "query": place_query,
+                "address": validated,
+                "source_url": source_url,
+                "state_code": target["state_code"],
+                "selection_method": "mapped_place",
+                "geocoder_response": hit,
+                "verified_at": now().isoformat(),
+            }
 
     return None
 
