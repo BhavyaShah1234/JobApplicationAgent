@@ -119,6 +119,8 @@ def non_experience_category(text: str) -> str | None:
         return 'benefits'
     if re.match(r'(?:we|the company) (?:offer|offers|provide|provides)\b.{0,100}\bbenefits\b',low):
         return 'benefits'
+    if re.fullmatch(r'(?:see|visit) .{0,100}\bbenefits\b.{0,60}\bfor (?:more )?(?:details|information)[.!]?',low):
+        return 'benefits'
     if re.match(r'(?:champion|embody|uphold|embrace|exemplify|role model)\b', low) and re.search(
             r'\b(?:cultural principles|(?:company|corporate|organizational|core) values)\b', low):
         # Recruiting values are not evidence of work at the target employer.

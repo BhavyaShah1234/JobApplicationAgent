@@ -78,6 +78,16 @@ def test_preferred_scope_and_negative_experience_wording_do_not_become_minimums(
     assert scrape.classify_heading('Your experience must not include unrelated records')!='basic_qualifications'
 
 
+def test_benefits_resource_pointer_is_not_a_cultural_value_but_actual_traits_remain():
+    pointer='See Intel Benefits for more details.'
+    trait='Technical curiosity: Understand how software, GPU hardware and drivers interact.'
+    jd=JobDescription(title='GPU Software Engineer',company='Intel',values=[trait,pointer])
+    raw=trait+'\n'+pointer
+    scrape.ground_lists(jd,[],{},raw)
+    assert jd.values==[trait]
+    assert jdtext.non_experience_category('See challenges as opportunities for learning.') is None
+
+
 @pytest.fixture
 def page():
     if not shutil.which('google-chrome'):pytest.skip('Chrome required')

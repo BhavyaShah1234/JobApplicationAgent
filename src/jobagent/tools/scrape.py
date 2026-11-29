@@ -475,7 +475,8 @@ def ground_lists(jd: JobDescription, secs: list, labels: dict[int, str], jd_text
         setattr(jd, cat, kept)
     lines = [ln for ln in jd_text.splitlines() if ln.strip()]
     if lines and jd.values:
-        kept = [v for v in jd.values if any(_affirms(v, ln) for ln in lines)]
+        kept = [v for v in jd.values if jdtext.non_experience_category(v)!='benefits' and
+                any(_affirms(v, ln) for ln in lines)]
         removed += [f"values: unsupported {v[:60]!r}" for v in jd.values if v not in kept]
         jd.values = kept
     for item in jd.basic_qualifications:
