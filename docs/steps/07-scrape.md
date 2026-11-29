@@ -96,18 +96,23 @@ An independent read of five saved postings (Lever, Greenhouse, Workday, Ashby, A
 after the section labelling:
 
 - literal bullet markers (`- `, `• `, `1. `) are removed from every list item;
-- legal/EEO boilerplate ("equal opportunity employer", "does not discriminate", E-Verify, pay transparency, …) never stays in a
-  qualification or duty list;
+- legal-disclaimer SENTENCES ("X is an equal opportunity employer", "does not discriminate on the basis of …", "all qualified
+  applicants will receive consideration …", "we participate in E-Verify", "if you need a reasonable accommodation …") never stay in a
+  qualification or duty list; real duties that mention the same topics (e.g. "Implement E-Verify compliance checks") stay;
 - a qualification the model supplied for a list no page section was labelled for is dropped when its only real source is a
   responsibility bullet that reads as work (Everpure's "Assist in Drafting Emergent Architectural Standards …" became "Experience in
   establishing …"). Page-labelled lists, headless or unknown-heading prose, and duty lines that state a requirement (years,
   experience, degree, knowledge of, must, required, …) are never removed;
-- a `values` item is kept only when one line of the posting supports it (Amazon's "Entrepreneurial spirit" and "Passion for
-  innovation" had no source line);
+- a `values` item is kept only when one line of the posting affirms it (whole-text, untruncated; a negated mention such as "we do
+  not value …" does not count). Amazon's values were all supported and are kept;
+- a basic qualification that also says "preferred" / "a plus" (Arrive: "… C#/.Net and React experience preferred") is kept as written
+  and flagged for review in `jd.source.json` `review_flags`;
 - `seniority = staff` is not derived from the generic title "Member of Technical Staff" alone.
 
 Every change is written to the portal notes ("grounding: …").
 
-`jd.source.json` is saved next to `jd.txt`: the page's JSON-LD JobPosting, its visible primary headings, the text of known header
-or side panes that a description-only selector leaves out (Ashby's left pane with title, location and compensation; Lever and
-Workday headers), the content selector and the SHA-256 of `jd.txt`. `jd.txt` itself stays exactly the posting text.
+The visible text of known header or side panes that a description-only selector leaves out (Ashby's left pane with title,
+location and compensation; Lever and Workday headers; hidden panes skipped) is captured BEFORE extraction and given to the model
+as separate public metadata (capped at 3,000 characters so it can never push the posting text past the input limit).
+`jd.source.json` is saved next to `jd.txt` with that same capture, the page's JSON-LD JobPosting, its visible primary headings,
+the content selector, the review flags and the SHA-256 of `jd.txt`. `jd.txt` itself stays exactly the posting text.

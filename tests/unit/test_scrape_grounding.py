@@ -11,7 +11,7 @@ import pytest
 
 from jobagent.state import JobDescription
 from jobagent.tools import jdtext
-from jobagent.tools.scrape import ground_lists, provenance
+from jobagent.tools.scrape import extraction_source, ground_lists, provenance
 
 # Everpure 8331163 jd.txt L14, L15 (duties) and L21 (a real qualification)
 EVERPURE_DUTY_14 = ("Assist in Drafting Emergent Architectural Standards: Working with engineering teams, co-create technical "
@@ -88,30 +88,48 @@ def test_minimum_and_bonus_clauses_survive():
     assert jd.basic_qualifications == ["Minimum 5 years of C++"] and jd.preferred_qualifications == ["Bonus: experience with Rust"]
 
 
-# Amazon 10608286: preferred list ended with the EEO statement; values were partly invented; items kept "- " prefixes
+# Amazon 10608286: preferred list ended with the EEO statement and items kept "- " prefixes. Its values ARE all supported
+# (jd.txt L4 "... an entrepreneurial spirit and commitment to engineering excellence", L14 "passionate group of innovators ...
+# responsible and intelligent AI technologies"), so grounding must keep them. (The 2026-11-29 audit wrongly called two of them
+# invented after reading lines cut at 220 characters; this test pins the correction.)
 AMAZON_EEO = ("Amazon is an equal opportunity employer and does not discriminate on the basis of protected veteran status, disability, "
               "or other legally protected status.")
 AMAZON_TEXT = "\n".join([
-    "- Design and build robust, scalable software systems that enhance product experiences, collaborating closely with product managers",
+    "You'll use GenAI-powered development tools to enhance code quality and ship faster in a highly motivated, fast-paced, and "
+    "collaborative team with an entrepreneurial spirit and commitment to engineering excellence.",
     "- Design and execute experiments to evaluate software solutions, ensuring data-driven optimization and measurable impact",
-    "- Contribute directly to critical system components, writing high-quality code that ensures engineering excellence",
+    "We are a passionate group of innovators dedicated to developing responsible and intelligent AI technologies.",
     "Our inclusive culture empowers Amazonians to deliver the best results for our customers.",
     AMAZON_EEO])
+AMAZON_VALUES = ["Inclusive culture", "Entrepreneurial spirit", "Commitment to engineering excellence", "Passion for innovation",
+                 "Responsible and intelligent AI technologies", "Collaboration", "Data-driven optimization"]
 
 
-def test_amazon_boilerplate_bullets_and_invented_values_are_removed():
+def test_amazon_boilerplate_and_bullets_are_removed_and_its_supported_values_kept():
     jd = JobDescription(title="Software Development Engineer", company="Amazon",
                         basic_qualifications=["- 3+ years of non-internship professional software development experience"],
                         preferred_qualifications=["- Bachelor's degree in computer science or equivalent", AMAZON_EEO],
-                        values=["Inclusive culture", "Entrepreneurial spirit", "Commitment to engineering excellence",
-                                "Passion for innovation", "Collaboration", "Data-driven optimization"])
+                        values=list(AMAZON_VALUES))
     secs = [jdtext.Section("Basic Qualifications", ["- 3+ years of non-internship professional software development experience"]),
             jdtext.Section("Preferred Qualifications", ["- Bachelor's degree in computer science or equivalent", AMAZON_EEO])]
     removed = ground_lists(jd, secs, {0: "basic_qualifications", 1: "preferred_qualifications"}, AMAZON_TEXT)
     assert jd.basic_qualifications == ["3+ years of non-internship professional software development experience"]
     assert jd.preferred_qualifications == ["Bachelor's degree in computer science or equivalent"]
-    assert jd.values == ["Inclusive culture", "Commitment to engineering excellence", "Collaboration", "Data-driven optimization"]
-    assert any("boilerplate" in r for r in removed) and any("Entrepreneurial" in r for r in removed)
+    assert jd.values == AMAZON_VALUES and any("boilerplate" in r for r in removed)
+
+
+def test_an_unsupported_value_is_dropped():
+    """Synthetic: nothing in the posting supports these, so they are not kept as the employer's values."""
+    jd = JobDescription(title="E", company="X", values=["Customer obsession", "Radical candor", "Ownership"])
+    ground_lists(jd, [], {}, "We build payments infrastructure.\nYou will own the ledger service end to end.")
+    assert jd.values == []
+
+
+def test_a_plural_in_the_posting_supports_a_singular_value():
+    """Coram a6ceee18 jd.txt: 'Every person here has a voice, ships meaningful work, ...'"""
+    jd = JobDescription(title="E", company="X", values=["ship meaningful work"])
+    ground_lists(jd, [], {}, "Every person here has a voice, ships meaningful work, and helps shape how AI can make the world safer.")
+    assert jd.values == ["ship meaningful work"]
 
 
 def test_without_posting_text_values_are_left_alone():
@@ -154,3 +172,76 @@ def test_provenance_records_metadata_sources_without_touching_the_posting_text(t
         assert saved["jd_txt_sha256"] == hashlib.sha256(text.encode()).hexdigest()
     finally:
         get_settings.cache_clear()
+
+
+
+# --- review amendments (Codex, 2026-11-29T07:31Z) ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("duty", [
+    "Implement E-Verify compliance checks in our onboarding service.",
+    "Build pay transparency reporting for the HR analytics team.",
+    "Support equal employment opportunity compliance reporting and audits.",
+    "Design the reasonable accommodation request workflow in our HR portal.",
+])
+def test_real_duties_that_mention_legal_topics_are_kept(duty):
+    jd = JobDescription(title="HR Systems Engineer", company="X", responsibilities=[duty])
+    ground_lists(jd, [jdtext.Section("Responsibilities", [duty])], {0: "responsibilities"}, duty)
+    assert jd.responsibilities == [duty]
+
+
+@pytest.mark.parametrize("sentence", [
+    AMAZON_EEO,
+    "We are an equal opportunity employer.",
+    "Acme is an Equal Opportunity / Affirmative Action employer.",
+    "All qualified applicants will receive consideration for employment without regard to race, color, religion or sex.",
+    "We participate in E-Verify.",
+    "If you need a reasonable accommodation during the application process, contact us.",
+])
+def test_legal_disclaimer_sentences_are_removed_from_qualifications(sentence):
+    jd = JobDescription(title="E", company="X", preferred_qualifications=["Experience with Rust", sentence])
+    secs = [jdtext.Section("Preferred", ["Experience with Rust", sentence])]
+    ground_lists(jd, secs, {0: "preferred_qualifications"}, "")
+    assert jd.preferred_qualifications == ["Experience with Rust"]
+
+
+def test_values_are_checked_against_the_whole_posting_not_its_first_120_characters():
+    text = ("A" * 200) + "\nWe care deeply about customer obsession in everything we build.\n"
+    jd = JobDescription(title="E", company="X", values=["Customer obsession"])
+    ground_lists(jd, [], {}, text)
+    assert jd.values == ["Customer obsession"]
+
+
+@pytest.mark.parametrize("line", ["We do not value entrepreneurial spirit over teamwork.",
+                                  "This is not a role for an entrepreneurial spirit."])
+def test_a_negated_mention_does_not_support_a_value(line):
+    jd = JobDescription(title="E", company="X", values=["Entrepreneurial spirit"])
+    ground_lists(jd, [], {}, line)
+    assert jd.values == []
+
+
+ARRIVE_BASIC = "3+ years of software engineering or other closely related experience working in C#/.Net and React experience preferred."
+
+
+def test_a_mixed_required_and_preferred_line_is_kept_as_written_and_flagged():
+    jd = JobDescription(title="Software Engineer", company="Arrive Logistics", basic_qualifications=[ARRIVE_BASIC],
+                        preferred_qualifications=["C#/.Net and React experience preferred."])
+    secs = [jdtext.Section("What you'll need", [ARRIVE_BASIC])]
+    changes = ground_lists(jd, secs, {0: "basic_qualifications"}, ARRIVE_BASIC)
+    assert jd.basic_qualifications == [ARRIVE_BASIC]                       # wording and qualifier untouched
+    assert any(c.startswith("flag: mixed required/preferred") for c in changes)
+
+
+def test_the_extraction_input_carries_the_visible_header_as_separate_metadata():
+    header = ["Location\nSunnyvale, California\nEmployment Type\nFull time\nCompensation\n$150K \u2013 $220K"]
+    text = "At Coram AI, we're reimagining video security.\n"
+    source = extraction_source(["Member of Technical Staff, Full Stack"], header, {"title": "Member of Technical Staff, Full Stack"}, text)
+    assert "[visible posting header" in source and "Sunnyvale, California" in source and "$150K" in source
+    assert source.index("[visible posting header") < source.index("[job description]")
+    assert source.endswith("[job description]\n" + text)                 # the posting text itself is unchanged
+    assert "[visible posting header" not in extraction_source([], [], None, text)
+    assert len(extraction_source([], ["x" * 20000], None, text)) < 3500   # a huge pane cannot push the posting out
+
+
+def test_provenance_keeps_the_review_flags():
+    src = provenance("https://x", None, [], [], "t", None, ["flag: mixed required/preferred wording kept for review 'x'"])
+    assert src["review_flags"] == ["flag: mixed required/preferred wording kept for review 'x'"]
