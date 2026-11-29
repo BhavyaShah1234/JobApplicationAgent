@@ -59,3 +59,12 @@ review suggestions. They never reached a resume (only owned skills can), but the
 Generic singleton labels such as Algorithms, Frameworks, Tools and Databases are filtered at ingestion and from legacy graph suggestions. Named technologies, including .NET, C++, C#, R and Go, retain their spelling. This corrects the generic-node part of D10.
 
 The owner-adopted 2026-11-16 rule in `5a957bb` also counts skills named in first-party experience/project prose as owned. This review does **not** withdraw that rule. The proposed explicit-lists-only replacement was not integrated. Distinguishing positive experience from negations or third-party README descriptions remains an ownership-evidence follow-up; do not claim D10 wholly resolved or infer that every prose mention proves use.
+
+
+## Ownership and incremental growth hardening (2026-11-29)
+
+Positive candidate experience/project prose remains eligible ownership evidence. The reader now extracts resume bullets, summary and project stacks rather than employer headings, URLs or comments, and parses only candidate-work fields from the master profile. Negative, aspirational and third-party descriptions stay review-only. Compound technical nouns such as deep learning and path planning remain valid; short aliases and ordinary-English technology names have separate guards. Contributor repository summaries do not establish personal use; the previously adopted explicit repository-stack policy is retained.
+
+Incremental saved ingestion refreshes every configured role under the graph lock, including roles with no postings and role changes when the JD is unchanged. This local refresh makes no model call. Unknown new duty names must use posting vocabulary; an ungrounded name falls back to general tooling without losing the posting’s real skills. Canonical duties remain reusable. Existing graph data needs an operational rebuild before this new-ingestion guard can be claimed to have removed an old bad node.
+
+The combined implementation gate passed 388 tests in 110.49 seconds, including graph, source-routing and real local Chrome regressions; this is not a fresh full-suite or fresh tailoring acceptance claim. Live graph operations and current portal acceptance are recorded separately in PROJECT_STATUS.md.

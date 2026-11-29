@@ -115,7 +115,9 @@ def test_duties_that_mean_the_same_work_are_consolidated():
     PLAN["m1"] = [duty("model training", "PyTorch")]
     PLAN["m2"] = [duty("training machine learning models", "TensorFlow")]
     SG.ingest(g, jd("m1", ["PyTorch"]), "ml", ask=ask)
-    SG.ingest(g, jd("m2", ["TensorFlow"]), "ml", ask=ask)
+    second=jd("m2",["TensorFlow"])
+    second['responsibilities']=['Training machine learning models using TensorFlow.']
+    SG.ingest(g, second, "ml", ask=ask)
     n = SG.consolidate(g, lambda names: [SG.MergeGroup(keep="model training", merge=["training machine learning models", "nonsense"])])
     assert n == 1 and len(g.of_kind("duty")) == 1
     assert {g.nodes[s]["name"] for s, _ in g.children(g.find("duty", "model training"))} == {"PyTorch", "TensorFlow"}

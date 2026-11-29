@@ -536,7 +536,8 @@ INGEST_PROMPT = (
     "the technologies from the LIST that serve it. A technology may serve several duties. Use only technologies from the LIST, spelled as "
     "listed; do not add any (skip anything that is not a named technology, library, language, service or tool). Name duties as short "
     "kinds of work of at most 4 words, never as a sentence and never as a technology; never a catch-all ('software development') or a soft skill ('team collaboration'). CHOOSE from the KNOWN DUTIES (exact text) whenever one "
-    "fits the work; make a new duty (at most 4 words) only for work none of them covers. Give each technology a category.")
+    "fits the work; make a new duty (at most 4 words) only for work none of them covers, using content words actually present in "
+    "the posting rather than inventing or expanding acronyms. Give each technology a category.")
 
 
 def _role() -> str:
@@ -595,6 +596,18 @@ def ensure_role(g: Graph, role_id: str, title: str = "") -> str:
     return nid
 
 
+def _grounded_duty(name: str, jd: dict) -> bool:
+    """New duty vocabulary must occur in the JD; canonical duties remain reusable."""
+    if name in DEFAULT_DUTIES:return True
+    stop={'a','an','and','or','in','of','the','to','for','with','on','as','by','at'}
+    def terms(text):
+        return {w[:-1] if len(w)>3 and w.endswith('s') else w
+                for w in re.findall(r'[a-z0-9]+',text.lower()) if w not in stop}
+    source=json.dumps([jd.get(k) for k in ('title','role_summary','responsibilities','basic_qualifications',
+                                        'preferred_qualifications','technical_skills')],ensure_ascii=False)
+    return bool(terms(name)) and terms(name)<=terms(source)
+
+
 def ingest(g: Graph, jd: dict, role_id: str, *, ask=default_ask, embed=None, duty_threshold: float = 0.92, role_title: str = "") -> dict:
     """Add one posting. A posting already read with the same content changes nothing; one read again with changed content replaces its
     old support. Skills are identified by name and recorded alias only (never by embedding similarity: close is not the same technology,
@@ -621,6 +634,7 @@ def ingest(g: Graph, jd: dict, role_id: str, *, ask=default_ask, embed=None, dut
             continue
         duty = resolve(g, "duty", duty_name, embed, duty_threshold)
         if duty is None:
+            if not _grounded_duty(duty_name,jd):continue
             duty = g.add("duty", duty_name, source=key)
             new_duties.append(duty_name)
         g.link(role, duty, key)
@@ -653,14 +667,21 @@ def add_posting(jd: dict, role_id: str, settings=None, *, ask=default_ask, embed
     from jobagent.config import get_settings
     s = settings or get_settings()
     snap = load(s)
+    from jobagent.tools import matching
+    roles=matching.load_roles(s.data_dir/'target_roles.yaml').get('roles',[]) if getattr(s,'data_dir',None) else []
+    titles={r['id']:r.get('title') or r['id'] for r in roles if isinstance(r,dict) and r.get('id')}
+    role_changes=any(f'role:{rid}' not in snap.nodes or snap.nodes[f'role:{rid}']['name']!=title
+                     for rid,title in titles.items())
     cur = snap.postings.get(jd_key(jd))
-    if cur and (cur.get("fp") is None or cur["fp"] == jd_fp(jd, role_id)):
+    unchanged=bool(cur and (cur.get('fp') is None or cur['fp']==jd_fp(jd,role_id)))
+    if unchanged and not role_changes:
         return None
     skills = clean_skills(jd.get("technical_skills") or [], posting_places(jd))
-    duties = ask(jd, list(dict.fromkeys([*DEFAULT_DUTIES, *(n["name"] for n in snap.of_kind("duty"))])), skills) if skills else []
+    duties = ask(jd, list(dict.fromkeys([*DEFAULT_DUTIES, *(n["name"] for n in snap.of_kind("duty"))])), skills) if skills and not unchanged else []
     with locked(s, timeout):
         g = load(s)
         before = g.content_hash()
+        for rid,title in titles.items():ensure_role(g,rid,title)
         res = ingest(g, jd, role_id, ask=lambda *_: duties, embed=embed, role_title=role_title,
                      duty_threshold=duty_threshold if duty_threshold is not None else s.skills_duty_merge)
         save(g, f"posting {jd.get('company', '')} - {jd.get('title', '')}", before, s)
@@ -772,6 +793,11 @@ def owned_skills(resume_terms: list[str] | None = None, settings=None) -> set[st
         for items in (prof.get("skills") or {}).values():
             for it in items or []:
                 out.add(norm(it.get("name", "") if isinstance(it, dict) else str(it)))
+        for section in ('experience','projects'):
+            for row in prof.get(section) or []:
+                if isinstance(row,dict):
+                    values=row.get('tech') or []
+                    if isinstance(values,list):out.update(norm(v) for v in values if isinstance(v,str))
     except Exception:
         pass
     for p in (s.state_dir / "github" / "cards").glob("*.json"):
@@ -787,33 +813,114 @@ def owned_skills(resume_terms: list[str] | None = None, settings=None) -> set[st
     return out
 
 
+def _template_owned_prose(text: str) -> str:
+    """Extract resume bullets/summary/project stacks, not employer names or URLs."""
+    from jobagent.tools.tailor import _braced
+    text=re.sub(r'(?<!\\)%[^\n]*','',text).split(r'\begin{document}',1)[-1]
+    parts=[]
+    for match in re.finditer(r'\\resumeItem\s*(?=\{)',text):
+        try:
+            body,_=_braced(text,text.index('{',match.end()))
+            parts.append(body)
+        except ValueError:continue
+    summary=re.search(r'\\section\{Summary\}(.*?)(?=\\section\{|\\end\{document\}|\Z)',text,re.S)
+    if summary:parts.append(summary[1])
+    for match in re.finditer(r'\\resumeProjectHeading\s*(?=\{)',text):
+        try:
+            body,_=_braced(text,text.index('{',match.end()))
+            if '$|$' in body:parts.append(body.split('$|$',1)[1])
+        except ValueError:continue
+    text='\n'.join(parts)
+    text=re.sub(r'\\(?:href|url)\{[^{}]*\}', '', text)
+    text=re.sub(r'https?://\S+', '', text)
+    text=re.sub(r'\\[A-Za-z]+\*?', ' ', text)
+    return text.translate(str.maketrans({'{':' ', '}':' '}))
+
+
 def evidence_text(settings=None) -> str:
-    """Everything the candidate wrote about their own work: the resume template (experience bullets, projects, skills), master_profile.yaml
-    and the titles/summaries/stacks of their GitHub repo cards. A skill named there is one the candidate has used."""
+    """Read candidate-work prose, excluding profile metadata and LaTeX comments.
+
+    Text here is a possible source, not an ownership assertion. Each occurrence
+    must still pass the attribution and negation gate in ``owned_with_evidence``.
+    """
     from jobagent.config import get_settings
     s = settings or get_settings()
     parts: list[str] = []
-    for p in (s.data_dir / "templates" / "resume.tex", s.data_dir / "master_profile.yaml"):
-        try:
-            parts.append(p.read_text())
-        except OSError:
-            pass
+    try:
+        parts.append(_template_owned_prose((s.data_dir / "templates" / "resume.tex").read_text()))
+    except OSError:
+        pass
+    try:
+        import yaml
+        prof=yaml.safe_load((s.data_dir / "master_profile.yaml").read_text()) or {}
+        if isinstance(prof.get('summary'),str):parts.append(prof['summary'])
+        for section in ('experience','projects'):
+            for row in prof.get(section) or []:
+                if not isinstance(row,dict):continue
+                for name in ('bullets',):
+                    values=row.get(name) or []
+                    if isinstance(values,str):values=[values]
+                    parts.extend(v for v in values if isinstance(v,str))
+    except (OSError,ValueError,AttributeError):
+        pass
     for p in (s.state_dir / "github" / "cards").glob("*.json"):
         try:
             c = json.loads(p.read_text())
-            parts.append(" ".join([str(c.get("title", "")), str(c.get("summary", "")), " ".join(c.get("tech_stack", []) or [])]))
+            if c.get('owned') is True:parts.append(str(c.get('summary', '')))
         except (OSError, json.JSONDecodeError):
             continue
     return "\n".join(parts)
 
 
+def _owned_prose_mention(text: str, item: dict) -> bool:
+    """Accept an affirmative own-work clause, never a negative/third-party mention.
+
+    Resume bullets conventionally omit "I"; they remain eligible. Suspicious
+    clauses stay review-only unless another affirmative occurrence or an
+    explicit skill declaration establishes ownership.
+    """
+    names=[n for n in [item['skill'],*item.get('aliases',[]),*(a for a,b in BUILTIN_ALIASES.items() if norm(b)==norm(item['skill']))] if len(n)>2]
+    if not names:return False
+    clauses=re.split(r'\n|[;!?]|\.(?=\s|$)|\b(?:but|however|whereas|while)\b|'
+                     r',\s*(?=(?:using|used|with|via|on|through|built|implemented|deployed|and built)\b)|'
+                     r'(?=\b(?:rather than|instead of|other than)\b)|'
+                     r'\band (?=(?:(?:our|the|my) )?(?:customers?|clients?|teammates?|colleagues?|they)\b)',text,flags=re.I)
+    for clause in clauses:
+        # Product names that are also ordinary English words need their product
+        # casing; "spring planning" and "express ideas" are not technologies.
+        matches=[n for n in names if re.search(r'(?<![A-Za-z0-9+#])'+re.escape(
+            n.title() if n.lower() in {'express','spring','swift','chef','puppet','rust','ruby','react','flask'} else n)+
+            r'(?![A-Za-z0-9+#])',clause,0 if len(n)<=3 or n.lower() in {'express','spring','swift','chef','puppet','rust','ruby','react','flask'} else re.I)]
+        if not matches:continue
+        q=clause.lower().replace('’',"'").strip()
+        # "not only X" is affirmative; genuine not/no/without remains negative.
+        q=re.sub(r'\bnot only\b','',q)
+        if re.search(r"\b(?:no|not|never|without|lack\w*|unfamiliar|unexperienced|haven't|hasn't|didn't|don't|doesn't|cannot|can't|rather than|instead of|other than)\b",q):continue
+        if re.search(r'(?:^(?:currently )?|\b(?:i|we) (?:am |are )?)(?:want|wish|hope|plan|planning|intend|intending|aspire|aspiring)\b.{0,16}\b(?:to|on)\b|'
+                     r'\binterested in\b|^(?:currently )?(?:learning|studying|exploring)\b|'
+                     r'\b(?:i|we) (?:am|are|was|were) (?:currently )?(?:learning|studying|exploring)\b',q):continue
+        if re.search(r'^\s*(?:requirements?|required|preferred|desirable|nice to have|job posting|job description)\b',q):continue
+        # Mentioning what someone else uses is not candidate experience.
+        others=r'(?:they|he|she|colleagues?|coworkers?|co workers?|teammates?|customers?|clients?|competitors?|(?:(?:the|our|another|other) )?(?:team|company|employer|organization))'
+        action=r'(?:uses?|used|builds?|built|deploys?|deployed|adopts?|adopted|works?|worked|maintains?|maintained|knows?|knew|has|have)'
+        if re.search(r'\b'+others+r'\b.{0,35}\b'+action+r'\b',q):continue
+        if re.search(r'\bby (?:our |the |my )?'+others+r'\b',q):continue
+        if re.search(r'\b(?:their|his|her)\b',q):continue
+        if re.search(r'\b'+others+r"'?s?\s+\w*\s*"+re.escape(item['skill'].lower()),q):continue
+        return True
+    return False
+
+
 def owned_with_evidence(g: Graph, resume_terms: list[str], settings=None) -> set[str]:
-    """`owned_skills` plus every graph skill the candidate's own writing names. Names of one or two characters ("Go", "R") are not read
-    out of prose (too easy to misread), only from the explicit skill lists."""
+    """Add graph skills supported by affirmative candidate-work prose.
+
+    Names of one or two characters ("Go", "R") require explicit skill lists.
+    Negated, aspirational and third-party prose alone stays review-only.
+    """
     owned = owned_skills(resume_terms, settings)
     text = evidence_text(settings)
     for n in g.of_kind("skill"):
-        if len(n["name"]) > 2 and named_in(text, {"skill": n["name"], "aliases": n["aliases"]}):
+        if len(n["name"]) > 2 and _owned_prose_mention(text, {"skill": n["name"], "aliases": n["aliases"]}):
             owned |= {norm(n["name"]), *(norm(a) for a in n["aliases"])}
     return owned
 
