@@ -65,6 +65,9 @@ Project-progress answers use the phase/step/substep/status tables in [PROJECT_ST
   required numeric provider keeps the five-site average incomplete.
 - Bind ATS measurements to a personal report, wait for animated scores to settle, and record provider input limits
   and actual readback. The default numeric panel is AutoApplyMax, HireFlow, SkillSyncer, ATSAlign and ATS Friendly.
+- Reuse limited ATS scans only for the same resume bytes, full posting, title, company and compatible provider version.
+  Preserve the original scan-row identity in cached-result provenance. A cache reuse is not a fresh website scan or
+  another independent adapter-reliability observation; missing required providers still keep the average null.
 - Prefer function calling for structured model output. Default network timeout is 120 seconds, and one structured
   invocation has 180 seconds total across modes/retries; explicit model settings may change those budgets.
 - In the default multi-agent writer, bind semantic review to the visible candidate version. Reuse unchanged findings,

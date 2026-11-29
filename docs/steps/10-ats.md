@@ -16,6 +16,20 @@ produces an incomplete result (`average: null`), without substituting zero or av
 missing sites, average, resume SHA-256 and posting fingerprint. Explicit `--site` selections produce a custom
 average of the requested numeric sites; SkillsFirst never contributes a number.
 
+**Current validation (29 November 2026):** the existing Zoox resume/JD pair returned fresh AutoApplyMax 89
+and HireFlow 72 (two configured observations), exact-version cached SkillSyncer 75 and ATSAlign 83, and fresh
+SkillsFirst written feedback. ATS Friendly explicitly reported exhausted free scans. The required five-site
+average remained `null`; this was not a complete panel or a new document-quality comparison. The full permitted
+panel took 98.26 seconds. Its original reporting defects were fixed in `4fdcd53`: cached results now carry
+`breakdown.cache.source_row` and `reused_at`, and summary provenance keeps `fresh: false` for those reuses.
+Re-recording a reuse retains the original scan identity; it does not add an independent website observation.
+Explicit exhausted-scan wording is classified as `quota_exhausted`; a disabled button alone remains
+`start_disabled`. The fixes passed 75 focused tests, and a normal native CLI cache-only check spent no scans.
+The original three-consecutive-live-results gate is established historically for AutoApplyMax and HireFlow;
+cache hits and quota failures do not establish it for the remaining providers. Evidence is under
+`outputs/verification/project-status-20261129/claude-reruns/ats-panel9eca115/` and
+`ats-cache-provenance4fdcd53/`. No new documents or applications were submitted in these checks.
+
 ResumeAtlas accepts at most 650 words. The adapter sends that exact prefix, checks
 the input's readback before spending a scan, and records both word and character
 counts and hashes. The saved summary and review/CLI output identify partial-JD
@@ -66,6 +80,9 @@ jobagent ats-record outputs/<company>/<job-id> jobscan 92      # a score you got
 ```
 
 ## How it works
+
+The following historical diagram shows the earlier scorer set. The current default uses all five required numeric
+providers listed above, plus separate SkillsFirst feedback; a missing required score leaves its average null.
 
 ```mermaid
 flowchart TD
@@ -182,8 +199,8 @@ if the remaining text is still too long. It does not automatically summarize lon
 - glm-5-3 sometimes answers a function call with nothing (about 1 round in 3 with the longer advice prompt);
   an empty answer is retried once, then the round is spent with fewer keywords next time.
 - ATS Friendly allows 2 free scans a week: it is read at round 0 and rescanned on the final resume, a scan of the
-  exact same PDF is reused from `ats_runs`, and with no scans left it is skipped and left out of the final
-  average (logged).
+  exact same PDF and posting can be reused from `ats_runs`. If no valid matching result exists and its quota
+  is exhausted, it remains a missing required site and the final average stays null under the current policy.
 
 ## Model experiment (2026-10-29/30)
 
