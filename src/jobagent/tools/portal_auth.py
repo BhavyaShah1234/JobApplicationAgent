@@ -31,11 +31,14 @@ class PortalError(RuntimeError):
     pass
 
 
+ICIMS_IDENTITY_HOSTS = frozenset({'login.icims.com', 'login.icims.eu'})
+
+
 def icims_identifier_route(url: str) -> bool:
     """Recognize only the public iCIMS identity service's email-first route."""
     try:
         p=urlparse(url)
-        return (p.scheme=='https' and p.hostname=='login.icims.com' and p.port in (None,443)
+        return (p.scheme=='https' and p.hostname in ICIMS_IDENTITY_HOSTS and p.port in (None,443)
                 and not p.username and not p.password and p.path.rstrip('/')=='/u/login/identifier')
     except ValueError:
         return False
@@ -63,10 +66,10 @@ def new_password(length: int = 18) -> str:
 
 
 def platform_of(url: str) -> str:
-    host = urlparse(url).netloc.lower()
+    host = (urlparse(url).hostname or '').lower()
     if "myworkdayjobs.com" in host or "myworkdaysite.com" in host:
         return "workday"
-    if "icims.com" in host:
+    if host in {'icims.com','icims.eu'} or host.endswith(('.icims.com','.icims.eu')):
         return "icims"
     return "unknown"
 
@@ -244,7 +247,7 @@ def account_host(url: str, account_url: str | None = None) -> str:
     """Universal iCIMS/SuccessFactors login hosts serve separate employer accounts."""
     host = (urlparse(url).hostname or '').lower()
     account = urlparse(account_url or '')
-    shared = host == 'login.icims.com' or host.endswith(('.successfactors.com', '.successfactors.eu'))
+    shared = host in ICIMS_IDENTITY_HOSTS or host.endswith(('.successfactors.com', '.successfactors.eu'))
     if shared and account.scheme == 'https' and account.hostname and account.hostname != host:
         return account.hostname.lower()
     return host

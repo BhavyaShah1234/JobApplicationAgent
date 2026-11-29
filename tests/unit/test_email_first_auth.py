@@ -35,6 +35,8 @@ def test_a_username_text_control_can_start_auth_but_an_unrelated_control_cannot(
 
 @pytest.mark.parametrize('url,expected',[
     ('https://login.icims.com/u/login/identifier?state=opaque',True),
+    ('https://login.icims.eu/u/login/identifier?state=opaque',True),
+    ('https://login.icims.eu.example.test/u/login/identifier',False),
     ('https://login.icims.com/u/login/unrelated',False),
     ('https://login.icims.com.example.test/u/login/identifier',False),
     ('https://careers.example.test/u/login/identifier',False),
