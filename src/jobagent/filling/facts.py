@@ -81,7 +81,7 @@ ENTITY_COMPONENTS = {
     'skills','technical skills',
     'address','street address','address line 1','address line 2','city','town','state','province',
     'location','current location','current location city',
-    'region','country','zip','zip code','postal code','post code','pincode','language','languages','years of relevant experience','years of experience',
+    'region','country','zip','zip code','postal code','post code','pincode','zip postal code','postal zip code','language','languages','years of relevant experience','years of experience',
 }
 
 
@@ -480,9 +480,9 @@ def compile_facts(data, raw_jd, reference_date=''):
         'Legal name': {'first': ['First Name', 'Given Name'], 'middle': ['Middle Name'], 'last': ['Last Name', 'Family Name']},
         'Current address': {'line1':['Address','Street Address','Address Line 1'],
                             'line2':['Address Line 2','Address 2','Apartment','Suite','Unit'],
-                            'postal_code':['Zip Code','ZIP','Postal Code'], 'street': ['Address', 'Street Address', 'Address Line 1'], 'city': ['City'],
+                            'postal_code':['Zip Code','ZIP','Postal Code','Zip / Postal Code','Postal / Zip Code','Post Code','Pincode'], 'street': ['Address', 'Street Address', 'Address Line 1'], 'city': ['City'],
                             'state': ['State', 'Province', 'Province/State', 'State/Province', 'State or Province'],
-                            'zip': ['Zip Code', 'ZIP', 'Postal Code'], 'country': ['Country', 'Country/Region', 'Country or Region']},
+                            'zip': ['Zip Code','ZIP','Postal Code','Zip / Postal Code','Postal / Zip Code','Post Code','Pincode'], 'country': ['Country', 'Country/Region', 'Country or Region']},
         'Preferred name': {'first': ['Preferred first name'], 'last': ['Preferred last name'],
                            'full': ['Preferred name', 'Preferred full name']},
         'Phone': {'number': ['Phone', 'Primary Phone', 'Phone Number'],
@@ -506,11 +506,18 @@ def compile_facts(data, raw_jd, reference_date=''):
                 aliases=component_aliases.get(q, {}).get(component,[f'{q} {component.replace("_"," ")}'])
                 v=value[component]
                 if isinstance(v,(str,bool,int,float)):
+                    instructions=entry.get('instructions','')
+                    # The internally verified address already contains literal
+                    # components. Its consistency annotation is not a condition
+                    # requiring a model to invent or research another value.
+                    if (q=='Current address' and entry.get('source')=='application_address_lookup' and
+                            instructions=="Use this job's selected address consistently."):
+                        instructions=''
                     variants = []
                     if q == 'Phone' and component == 'country_code' and value.get('country'):
                         variants = [f"{value['country']} ({v})", str(value['country'])]
                     facts.append(Fact(source+'/'+component, aliases, str(v), source+'/'+component,
-                                      variants=variants, instructions=entry.get('instructions',''),tools=tools))
+                                      variants=variants, instructions=instructions,tools=tools))
         elif isinstance(value,list) and value and all(isinstance(x,dict) for x in value):
             for i,row in enumerate(value,1):
                 group='Education' if q=='Degrees' else 'Work Experience' if q=='Work history' else 'Reference' if norm(q) in ('reference','references') else 'Referral' if norm(q) in ('referral','referrals') else ''
