@@ -928,6 +928,8 @@ def enforce(todo: list[forms.Field], answers: dict, ctx: dict, log) -> None:
     evidence=compile_facts(ctx.get('_applicant') or {},ctx.get('_jd_text',''),ctx.get('TODAY',''))
     from jobagent.filling.routing import route,resolve_routed,personal_facts,answer_sheet_facts,contact_party
     application_facts=answer_sheet_facts(ctx.get('ANSWERS_FOR_THIS_APPLICATION',''))
+    from jobagent.filling import locality
+    application_facts+=locality.declarations(ctx,todo)
     evidence+=personal_facts(ctx)+application_facts
     for field in todo:
         answer=answers.get(field.id)
@@ -935,8 +937,8 @@ def enforce(todo: list[forms.Field], answers: dict, ctx: dict, log) -> None:
         routing=route(field,evidence)
         exact_application_answer=any(not fact.record and forms._norm(field.label) in map(forms._norm,fact.aliases)
                                      for fact in application_facts)
-        if answer.source=='learned' and not exact_application_answer:continue
-        if routing.family not in ('start_date','preferred_name','portfolio_link','external_sharing','residency','clearance_eligibility','clearance_held','arbitration','read_ack','event_history','account_status','privacy_consent','future_contact','sms_consent','ai_consent','demographic_consent','ai_policy_ack','location','gender','race','veteran','disability','hispanic','sponsorship','discipline','current_title','current_employer') and not exact_application_answer:continue
+        if answer.source=='learned' and not exact_application_answer and not (routing.family=='job_locality' and locality.enabled(ctx)):continue
+        if routing.family not in ('start_date','preferred_name','portfolio_link','external_sharing','residency','job_locality','clearance_eligibility','clearance_held','arbitration','read_ack','event_history','account_status','privacy_consent','future_contact','sms_consent','ai_consent','demographic_consent','ai_policy_ack','location','gender','race','veteran','disability','hispanic','sponsorship','discipline','current_title','current_employer') and not exact_application_answer:continue
         decision=resolve_routed(field,evidence,routing)
         if decision is None and (exact_application_answer or routing.family=='sponsorship'):decision=resolve_fact(field,evidence)
         actual_location=routing.family=='location' and contact_party(field.label+' '+field.section+' '+field.help)=='applicant'
@@ -1384,9 +1386,10 @@ def fill_page(page: Page, ctx: dict, files: dict, model, log, record: list, page
         if not todo:
             break
         if env and env.get('out_dir') and not ctx.get('_application_address'):
+            from jobagent.filling import locality
             matched = match_entries(todo, ctx.get('_jd', {}).get('company', ''), ctx.get('_applicant') or {})
             if any(entry.get('question') in {'Current address', 'Current location (city)'}
-                   for _, entry in matched.values()):
+                   for _, entry in matched.values()) or (locality.enabled(ctx) and any(locality.applies(f) for f in todo)):
                 try:
                     application_address.prepare(ctx, env['out_dir'], model, log)
                 except application_address.NoUsLocation as e:   # a region or remote posting: go on without a prepared address

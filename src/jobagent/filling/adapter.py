@@ -258,8 +258,10 @@ def fill_page(page,ctx,files,model,log,record,page_no,env,known=None,errors=()):
             fields=visible+[f for f in fields if key(f) not in visible_keys]
         matches=A.match_entries(fields,ctx.get('_jd',{}).get('company',''),ctx.get('_applicant') or {})
         from .routing import family,field_family
+        from . import locality
         address_needed=any(e.get('question') in {'Current address','Current location (city)'} for _,e in matches.values()) or any(
-            f.kind in ('text','combobox','select') and field_family(f)=='location' for f in fields)
+            f.kind in ('text','combobox','select') and field_family(f)=='location' for f in fields) or (
+            locality.enabled(ctx) and any(locality.applies(f) for f in fields))
         if env.get('out_dir') and not ctx.get('_application_address') and address_needed and not ctx.get('_application_address_unavailable'):
             try:application_address.prepare(ctx,env['out_dir'],model,log)
             except application_address.NoUsLocation as exc:
@@ -272,6 +274,7 @@ def fill_page(page,ctx,files,model,log,record,page_no,env,known=None,errors=()):
         from .routing import personal_facts,review_metadata_facts
         live=getattr(ctx.get('_experimental_filler'),'_live',None)
         facts=list(ctx['_experimental_compiled_facts'])+personal_facts(ctx)+review_metadata_facts(live.view if live else None)
+        facts+=locality.declarations(ctx,fields)
         sheet=ctx.get('ANSWERS_FOR_THIS_APPLICATION','')
         from .routing import answer_sheet_facts
         facts+=answer_sheet_facts(sheet)

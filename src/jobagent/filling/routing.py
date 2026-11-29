@@ -15,7 +15,7 @@ DECLARATIONS=frozenset({'government_referral','government_relationship','ethics_
 PURPOSE_BOUND=DECLARATIONS | {'owner_identifier','work_documentation','government_employment',
     'age_threshold','work_restrictions','citizenship_countries','citizenship_status','visa_history','veteran',
     'enterprise_software_experience','technical_skill_possession','opt_participation',
-    'stem_opt_extension','nonimmigrant_employment','termination_history','relocation_origin'}
+    'stem_opt_extension','nonimmigrant_employment','termination_history','relocation_origin','job_locality'}
 DETERMINISTIC_BOUND=PURPOSE_BOUND | STUDY_COMPONENTS.keys() | {'education_summary','read_ack','residency','posting_title','application_date','current_title','current_employer'}
 
 GOVERNMENT_HISTORY=frozenset({'current or former government employee',
@@ -38,6 +38,8 @@ def family(text):
     q=norm(text)
     if government_employment_question(text):return 'government_employment'
     if expanded_immigration_support(text):return 'immigration_support'
+    from .locality import question as locality_question
+    if locality_question(text):return 'job_locality'
     rules=[
       ('nonimmigrant_employment',r'\bnon immigrant status\b|\bnonimmigrant status\b'),
       ('opt_participation',r'^(?:are|have|do|is|currently)\b(?=.*\b(?:currently|receiving|process)\b)(?=.*(?:(?<!stem )\bopt\b|\bcpt\b))'),
@@ -351,6 +353,10 @@ def candidates(field,facts):
     projected=education_query_facts(field,facts,kind)
     if projected is not None:return projected
     allowed=[x for x in facts if scope_allows(field,x)]
+    if kind=='job_locality':
+        from .locality import POLICY_ID
+        return [x for x in allowed if x.authority=='owner' and not x.record and
+                (x.id==POLICY_ID or norm(field.label) in map(norm,x.aliases))]
     if kind=='posting_title':return [x for x in allowed if x.id=='jd.job.title']
     if kind=='application_date':return [x for x in allowed if x.id.startswith('portal.application_date.') and x.target_key==key(field)]
     if kind=='why_company' and re.search(r'\blocati?on\b|\bresid\w*|\brelocat\w*',norm(field.label)):
@@ -448,6 +454,8 @@ def route(field,facts):
     elif kind in ('why_company','project','technical_experience','technical_interests','salary'):
         sources=['owner_rules','resume','jd','company']
     elif kind in ('start_date','signature_date'):sources=['owner_rules','clock']
+    elif kind=='job_locality':
+        sources=['owner_rules','application_address']
     elif kind in PURPOSE_BOUND or kind in ('external_sharing','privacy_consent','future_contact','ai_consent','demographic_consent','ai_policy_ack','sms_consent','arbitration','read_ack','event_history','account_status','clearance_eligibility','clearance_held','sponsorship','work_authorization','residency'):
         # A different owner's answer with the same boolean value is not evidence.
         found=[x for x in found if fact_family(x)==kind or (kind in ('arbitration','read_ack') and x.id.startswith('application.answer.'))]
@@ -459,6 +467,14 @@ def route(field,facts):
 def resolve_routed(field,facts,route_info=None):
     r=route_info or route(field,facts);bank={x.id:x for x in facts};selected=[bank[i] for i in r.fact_ids]
     owner=[x for x in selected if x.authority=='owner']
+    if r.family=='job_locality':
+        from .locality import POLICY_ID,DECLARATION_PREFIX
+        policy=any(x.id==POLICY_ID and x.value=='selected_application_address' for x in owner)
+        declarations=[x for x in owner if x.id.startswith(DECLARATION_PREFIX)]
+        if policy:
+            return from_fact(field,declarations[0]) if len(declarations)==1 else Decision(None,reason='explicit matching application locality address required')
+        exact=[x for x in owner if norm(field.label) in map(norm,x.aliases)]
+        return from_fact(field,exact[0]) if len(exact)==1 else Decision(None,reason='explicit job locality declaration missing')
     if r.family in ('current_title','current_employer'):
         employment=[x for x in selected if x.authority in ('owner','resume')]
         if len(employment)!=1:return Decision(None,reason='explicit current employment evidence missing or ambiguous')
