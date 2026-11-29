@@ -1,5 +1,12 @@
 # SAP: what the agent found, what it fixed, and where it stopped
 
+## Current bounded attempt — 29 November 2026
+
+A normal native attempt on `1790885` followed the official posting's published Apply action to SmartRecruiters and deferred at a visible DataDome challenge because the owner was Away. It filled zero fields, solved no challenge, performed no recovery reload/retry and submitted nothing. Evidence: `outputs/verification/project-status-20261129/claude-reruns/runs/sap-744000155054281-current1790885/`.
+
+**SAP's employer-specific flow remains unvalidated.** A watched initial pass, another SAP opening and another employer on that service are still required. The accepted Teradyne/Ericsson SuccessFactors matrix is separate evidence. The browser used for this bounded attempt has closed; do not ask the owner to solve a challenge in that old window. A new protected-site attempt needs an available owner and a current held challenge, not an automated workaround. Older headings below retain their original dates/scope.
+
+
 ## Current retest — 26 November 2026
 
 One normal native attempt from verified production revision `1d27879` followed SAP’s published Apply action to SmartRecruiters. It stopped at a visible DataDome human-verification challenge before any application fields were filled. The owner is away, so the private test was deferred through native presence handling. No puzzle was solved by automation, no reload/retry followed, and no application was submitted. The City option fix remains locally tested but not revalidated live. **SmartRecruiters remains unchecked**; neither the second SAP role nor a different-employer acceptance run can substitute for this missing initial pass.

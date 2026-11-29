@@ -1,3 +1,11 @@
+## Current completion pass — 29 November 2026 (in progress)
+
+See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the phase/step tables. Dayforce now has a clean current-policy supervised three-level matrix on `1790885`: two Amphenol openings and FinThrive, with correct disclosure/source/address behavior. The old contradictory drafts remain rejected.
+
+Workable is **still unchecked**: `4eab954` Quantic reaches review 15/15 with 28 independent checks, but visual inspection rejects both Multi Media full-profile drafts because the available optional Education editor was never opened. Exposed-field counts (SWE 10/10; QA 16/16) do not waive the missing degrees. A scoped inline-editor correction is queued for Claude at 03:20 Phoenix, followed by fresh native checks. No application is submitted; existing borrowed documents are never submittable, and private choices remain private.
+
+Graph provenance/role growth/product identity, JD grounding/provenance, referral details, address projections, salary binding, account observation and typed ATS gaps have new source/tests. Full unit close-out remains **not run**, waiting for the known editor gap. Current worker image is `0785ea946625`/`4eab954`; production remains verified `1790885`. This section supersedes stale current-status wording below without relabelling the older revision-specific evidence.
+
 # Portal validation — 28 November 2026 (Phoenix)
 
 ## Current Workday sign-off and project-status reconciliation — 28 November (Phoenix)
