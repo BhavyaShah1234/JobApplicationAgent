@@ -1,6 +1,6 @@
 # Behavior contract (current; dated decisions override the original plan)
 
-Last updated 2026-11-16 (template provenance and live-acceptance corrections). Each line is something the agent does or never does, whatever a step's code or a model says.
+Last updated 2026-11-28 Phoenix (2026-11-29 UTC): project-status reconciliation and later owner decisions. Each line is something the agent does or never does, whatever a step's code or a model says.
 
 **Never**
 - Submit an application without the candidate's typed `approve` for THAT application at its review prompt (in every browser mode; desktop submit also needs `--allow-desktop-submit`). Filling, queueing and running a pipeline stop at the review screen.
@@ -8,10 +8,19 @@ Last updated 2026-11-16 (template provenance and live-acceptance corrections). E
 - Invent facts: a current address (it comes from the candidate's file or an address the candidate configured), degrees, clearance, work authorization, employers, citizenship. Claims the candidate declared (years, skills, title) may be used.
 - Substitute a similarly named school, employer or person; only an exact name, a corporate suffix, the organisation's own initialism, or an alias the candidate listed in `applicant.yaml` counts.
 - Read, keep or delete mail that is not tied to an application or an agent-owned domain; the mailbox is shared with personal mail. Outcome sync is read-only.
-- Reset an existing portal account's password, or create a duplicate account to work around a rejected login.
-- Spend document or form work on a posting whose hard requirements (U.S. citizenship, a clearance, no sponsorship) your own file says you do not meet: it stops as `needs_review` with the quoted sentence; `--ignore-eligibility` overrides it for one posting, the queue never does, and an unknown fact asks rather than blocks.
+- Reset an existing portal account's password without the owner's explicit approval for that account and recovery flow, or create a duplicate account to work around a rejected login. Approved recovery still obeys its bounded request/confirmation checks; missing email or rejection stops it.
+- Hide or rewrite an eligibility conflict to make a posting appear suitable. The owner-selected default is `eligibility_mode: warn`: record quoted citizenship, clearance and sponsorship findings, show them at review/approval, and continue. Optional `stop` mode blocks before work unless the owner explicitly overrides that posting; `off` disables screening. A warning is not proof that the candidate meets the requirement.
 - Send one employer a stream of applications: the queue paces per company (default 2 per 7 days); an explicit URL is never blocked.
 - Put secrets, the contacts CSV, state, outputs or `.env` into a commit or an image.
+
+**Later owner-directed behavior**
+- Address lookup uses the explicit JD city/state when present; a dictionary city is only a fallback for an explicit state without a city. Street/city/state/ZIP must pass the existing source/geocoding checks. The selected application address does not rewrite unrelated employment, education, citizenship or personal history. The optional `selected_application_address` job-locality policy projects only onto the supported locality questions; it is not a general assertion of legal residence.
+- Answer current/future sponsorship-required questions Yes under the owner's latest standing policy. Preserve separate legal work-authorization, citizenship, visa-history and petition facts; do not use a neighboring boolean as their evidence.
+- Use an actually offered nondisclosure choice for gender, race/ethnicity, veteran and disability questions. Do not substitute No, Other or a demographic trait when no equivalent decline choice exists.
+- The owner's recorded opt-in permits ordinary terms/agreement/privacy acknowledgements. Factual declarations, claims that an external action was completed, explicit human-participation checks, and final submission approval remain distinct. A CAPTCHA or human-verification initials field remains human-operated.
+- Availability applies through the native HITL/presence channel. Away withdraws/defer unanswered requests and queues human-dependent jobs for later; an old saved answer is reusable only for its matching application/question/record. An explicit optional blank is distinct from skipping a question. Reserved commands and rules must not become literal factual answers.
+- A test run with `--documents-from` borrows existing PDFs, is never submittable, and must not be counted as a real application/submission or as proof of job-specific document quality. Saved private test assumptions are not canonical owner facts or fresh autonomy evidence.
+- Hold every consistent final numbered iCIMS step before Next/Continue/Submit. Earlier profile/question saves require the existing explicit continuation and same-job/form proof; a later optional/disclosure form alone does not prove a generic Submit is safe.
 
 **Always**
 - Verify every filled value by reading it back; a required field that is unanswered, unverified, or showing a control's own prompt blocks readiness.
