@@ -52,3 +52,10 @@ run. The tests keep the graph off (`SKILLS_USE_GRAPH=false` in `tests/conftest.p
 Postings often list places beside their technologies (pay-transparency sections: "NY, WA, CA"), and the first live runs showed "NY", "WA" and "Seattle" among the
 review suggestions. They never reached a resume (only owned skills can), but they were noise. Now US states (names and capitalised codes), work-mode words
 (remote, hybrid) and the posting's own locations are dropped when a posting is read, and `jobagent skills prune` removes the ones older builds stored.
+
+
+## Generic skill labels and ownership policy (2026-11-28 review)
+
+Generic singleton labels such as Algorithms, Frameworks, Tools and Databases are filtered at ingestion and from legacy graph suggestions. Named technologies, including .NET, C++, C#, R and Go, retain their spelling. This corrects the generic-node part of D10.
+
+The owner-adopted 2026-11-16 rule in `5a957bb` also counts skills named in first-party experience/project prose as owned. This review does **not** withdraw that rule. The proposed explicit-lists-only replacement was not integrated. Distinguishing positive experience from negations or third-party README descriptions remains an ownership-evidence follow-up; do not claim D10 wholly resolved or infer that every prose mention proves use.

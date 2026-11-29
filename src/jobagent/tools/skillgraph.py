@@ -92,6 +92,13 @@ def posting_places(jd: dict) -> set[str]:
     return out
 
 
+def generic_skill(term: str) -> bool:
+    """True when `term` is a kind of knowledge, not a named technology: a phrase holding a generic noun ("backend languages") or a single
+    generic word on its own ("Algorithms", "Frameworks", "Tools"). Short named technologies ("C", "R", "Go", "C#", ".NET") are never generic."""
+    key = norm(term)
+    return bool(key) and bool(GENERIC_SKILL.search(key) if len(key.split()) > 1 else GENERIC_SKILL.fullmatch(key))
+
+
 def clean_skills(terms: list[str], places: set[str] = frozenset()) -> list[str]:
     """A posting's technical_skills as individual skills: comma/slash lists split, junk, long phrases and place names dropped, duplicates by `norm` removed.
 
@@ -105,9 +112,9 @@ def clean_skills(terms: list[str], places: set[str] = frozenset()) -> list[str]:
     out, seen = [], set()
     for raw in terms or []:
         for part in re.split(r",|;|\band\b(?= [A-Z])|\|", str(raw)):
-            part = part.strip(" .-•")
+            part = re.sub(r"^\.+(?![A-Za-z])", "", part.strip(" -•").rstrip(".")).strip()
             key = norm(part)
-            if not key or len(key) > 40 or len(key.split()) > 4 or key in seen or (len(key.split()) > 1 and GENERIC_SKILL.search(key)) or is_place(part, places):
+            if not key or len(key) > 40 or len(key.split()) > 4 or key in seen or generic_skill(part) or is_place(part, places):
                 continue
             seen.add(key)
             out.append(part)
@@ -743,6 +750,8 @@ def suggest(g: Graph, jd_skills: list[str], role_id: str, owned: set[str], on_re
     out = {"owned": [], "review": []}
     for sid, (score, duty) in ranked:
         n = g.nodes[sid]
+        if generic_skill(n["name"]):
+            continue
         names = {norm(n["name"])} | {norm(a) for a in n["aliases"]}
         item = {"skill": n["name"], "via": g.nodes[duty]["name"], "score": round(score, 2), "aliases": list(n["aliases"])}
         bucket = "owned" if names & owned else "review"
