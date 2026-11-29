@@ -29,6 +29,14 @@ from pathlib import Path
 BATCH = re.compile(r"application needs these answers\b", re.I)
 SINGLE = re.compile(r'application asks: "(?P<label>[^"]{1,250})"', re.I)
 IDENTITY = ("section", "label", "kind", "help", "options", "format", "required")
+RULE = re.compile(r"(?i)^\s*rule\s*:")
+
+
+def command(text) -> bool:
+    """Whether a reply value is a HITL command rather than an answer: "skip" / "null" (leave the question unanswered) or
+    "rule: ..." (an instruction for every company, learned in live HITL). A command is never saved, replayed or accepted from the
+    dashboard as this application's answer; the question stays open. An explicit blank is NOT a command."""
+    return isinstance(text, str) and (text.strip().lower() in ("skip", "null") or bool(RULE.match(text)))
 
 
 def record_context(q: dict) -> dict:
@@ -92,8 +100,9 @@ def parse(prompt: str) -> list[dict] | None:
 
 def values(questions: list[dict], reply) -> dict[str, str]:
     """{qid: answer} from a HITL reply as the filler reads it (a JSON object of id -> answer, or plain text for one question).
-    null / skip is not an answer; an explicit "" is (an optional field left blank on purpose); "rule: ..." replies are rules
-    for every company (learned.yaml), not this application's answer. Text is kept exactly as typed."""
+    null / skip (the whole reply, a field's JSON null, or a field typed as "skip" / "null") is not an answer; an explicit "" is (an
+    optional field left blank on purpose); "rule: ..." replies are rules for every company (learned.yaml), not this application's
+    answer (`command`). Text is kept exactly as typed."""
     if not isinstance(reply, str):
         reply = json.dumps(reply)
     if reply.strip().lower() == "skip":
@@ -110,7 +119,7 @@ def values(questions: list[dict], reply) -> dict[str, str]:
         if v is None:
             continue
         text = ("Yes" if v else "No") if isinstance(v, bool) else "; ".join(map(str, v)) if isinstance(v, list) else str(v)
-        if not re.match(r"(?i)^\s*rule\s*:", text):
+        if not command(text):                          # a per-field skip / null / rule is not this application's answer
             out[key_of(q)] = text
     return out
 
@@ -164,7 +173,7 @@ def record(job_dir: Path, questions: list[dict], answers: dict[str, str] | None 
            asked: bool = True) -> list[dict]:
     """Remember these questions for the application (new identities open) and the answers given ({qid: text}, kept as typed)."""
     twice = ambiguous(questions)
-    answers = {k: v for k, v in (answers or {}).items() if k not in twice}
+    answers = {k: v for k, v in (answers or {}).items() if k not in twice and not command(v)}
     with _locked(job_dir):
         rows = load(job_dir)
         index = {r["qid"]: r for r in rows if r.get("qid")}
@@ -198,10 +207,16 @@ def ambiguous(questions: list[dict]) -> set[str]:
     return twice
 
 
+def _answered(row: dict) -> bool:
+    """A saved row that holds a real answer. A row an older build saved with a command ("skip", "null", "rule: ...") as its answer is
+    still open: it is asked again, and listed on the dashboard, never replayed."""
+    return row.get("status") == "answered" and row.get("answer") is not None and not command(row["answer"])
+
+
 def saved_answers(job_dir: Path, questions: list[dict]) -> dict[str, str]:
-    """{qid: answer} for the questions of this request that this application already answered (exact identity only, and never
-    for a question the request does not tell apart from another)."""
-    known = {r["qid"]: r for r in load(job_dir) if r.get("status") == "answered" and r.get("answer") is not None}
+    """{qid: answer} for the questions of this request that this application already answered (exact identity only, never a
+    saved command, and never for a question the request does not tell apart from another)."""
+    known = {r["qid"]: r for r in load(job_dir) if _answered(r)}
     twice = ambiguous(questions)
     from jobagent.filling.facts import entity_scope
     return {key_of(q): known[key_of(q)]["answer"] for q in questions if key_of(q) in known and key_of(q) not in twice
@@ -222,9 +237,15 @@ def smaller_prompt(prompt: str, remaining: list[dict]) -> str:
 
 
 def answer(job_dir: Path, qid: str, text: str, *, by: str = "dashboard") -> dict:
-    """The candidate's answer to one saved question of this application (from the dashboard). Blank only for optional ones."""
+    """The candidate's answer to one saved question of this application (from the dashboard). Blank only for optional ones.
+
+    A HITL command is refused with ValueError and the question stays open: "skip" / "null" (leave it unanswered: simply do not
+    answer it here) and "rule: ..." (rules for every company are taught in a live HITL question, not on a saved answer). Any other
+    text, including text that merely starts with a word like "Skipping", is kept exactly as typed."""
     if not isinstance(text, str) or len(text) > 5000:
         raise ValueError("give a text answer (at most 5000 characters)")
+    if command(text):
+        raise ValueError("'skip', 'null' and 'rule: ...' are not an answer: the question stays open (teach rules in a live question)")
     with _locked(job_dir):
         rows = load(job_dir)
         row = next((r for r in rows if r.get("qid") == qid), None)
@@ -247,8 +268,8 @@ def open_questions(outputs_dir: Path, limit: int = 500) -> list[dict]:
         except (OSError, ValueError):
             jd = {}
         for r in load(job_dir):
-            if r.get("status") == "open" and r.get("qid"):
-                out.append({**r, "job": f"{job_dir.parent.name}/{job_dir.name}", "company": jd.get("company") or job_dir.parent.name,
+            if r.get("qid") and (r.get("status") == "open" or (r.get("status") == "answered" and not _answered(r))):
+                out.append({**r, "status": "open", "job": f"{job_dir.parent.name}/{job_dir.name}", "company": jd.get("company") or job_dir.parent.name,
                             "title": jd.get("title") or ""})
                 if len(out) >= limit:
                     return out

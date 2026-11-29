@@ -100,6 +100,10 @@ It is open until answered. Questions skipped while the candidate is away are sav
 
 The Questions page lists the open ones under **Saved for later**, grouped by application; an answer can be given there at any
 time. Live answers are saved too, exactly as typed (an explicit blank for an optional field counts; null / skip does not).
+The dashboard refuses the HITL commands `skip`, `null` and `rule: ...` as an answer (HTTP 400), and the question stays open. To leave a
+question unanswered, do not answer it. Rules for every company are taught in a live question. A live field typed as `skip` / `null`
+is not saved as an answer. A row an older build saved with one of these commands is treated as open: it is listed here and asked
+again, never replayed. Option lists are not validated here, because search-picker catalogs can be partial.
 
 When the same application asks a question again (a rerun), `Hitl.ask` answers it from the saved answers without prompting,
 present or away, in the same reply shape as a live answer, so the filler handles it like one. Only the questions without a saved
