@@ -184,6 +184,19 @@ def choice(f, values):
                 hits = [o for o in f.options if norm(o) in cellular]
                 if hits:
                     return hits[0] if len(hits) == 1 else None
+    if re.fullmatch(r'field of study|major(?: area of study)?|(?:degree )?subject(?: of study)?', norm(f.label)):
+        # Expand only an explicitly supplied subject acronym. A compound major
+        # alone does not license picking one of its subjects, and a shared
+        # acronym cannot decide between two different offered disciplines.
+        for value in values:
+            exact = forms.strict_option(value, f.options)
+            if exact is not None:
+                return exact
+            if re.fullmatch(r'[A-Z]{2,6}', value.strip()):
+                hits = [o for o in f.options if ''.join(w[0] for w in norm(o).split()
+                        if w not in {'and', 'of', 'the', 'in', 'for'}).upper() == value.strip()]
+                if hits:
+                    return hits[0] if len(hits) == 1 else None
     if f.kind == 'combobox' and not f.options and f.options_state != 'complete':
         # Keep the known source value as a SEARCH, not a fabricated selection.
         # fill_field re-applies these rules to the real options once they load.

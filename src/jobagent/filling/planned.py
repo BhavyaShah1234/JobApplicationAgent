@@ -413,7 +413,12 @@ class PlannedFiller:
                                        'waiting for selected education record','explicit education evidence missing'):source_updates[f.id]=answers[f.id]
         self.reconcile_choices(fields,answers,missing)
         # A known fact can still require rendering into the portal's vocabulary.
+        # Projected skills are already selected by the owner's cap/relevance
+        # rule. Their individual strict searches handle portal spelling; an LLM
+        # must not replace that list with unrelated pre-existing skill chips.
         render=[f for f in fields if f.kind=='combobox' and f.options and answers[f.id].value is not None
+                and not (f.multiple and routes[f.id].family=='skills'
+                         and answers[f.id].fact_id.endswith('/Skills/answer/selected'))
                 and forms.strict_option(answers[f.id].value,f.options) is None and not forms.is_identity(f.label)]
         model_missing=[f for f in [*missing,*render] if (answers[f.id].value is None or f in render)
                        and f.id not in source_updates and answers[f.id].reason not in
