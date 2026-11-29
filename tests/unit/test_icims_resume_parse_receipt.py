@@ -88,6 +88,31 @@ def test_unchanged_old_filename_without_a_parse_response_is_not_a_receipt(env):
     finally:proof.close()
 
 
+@pytest.mark.parametrize('correct_metadata', [True, False])
+def test_parsed_resume_remains_satisfied_when_a_later_optional_question_is_skipped(env, correct_metadata):
+    from jobagent.filling.planned import PlannedFiller
+    page, path = env
+    posts = []
+    def route(r):
+        if r.request.method == 'POST':
+            posts.append(1)
+            body = profile('resume.pdf' if correct_metadata else 'wrong.pdf')
+            body += '<label>Optional details<textarea></textarea></label>'
+        else:
+            body = profile(initial=True)
+        r.fulfill(content_type='text/html', body=body)
+    page.route('https://icims.test/**', route)
+    page.goto(URL)
+    filler = PlannedFiller([], lambda questions: {})
+    result = filler.fill(page, files={'resume': str(path)}, max_rounds=4, advance_pages=False)
+    try:
+        assert len(posts) == 1
+        assert result['state'] == ('page_complete' if correct_metadata else 'blocked'), result['blockers']
+    finally:
+        for proof in filler.upload_proofs.values():
+            proof.close()
+
+
 @pytest.mark.parametrize('accepted',[True,False])
 def test_filler_retains_receipt_and_binding_after_embedded_profile_parse(env,accepted):
     from jobagent.filling.planned import PlannedFiller

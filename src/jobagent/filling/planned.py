@@ -866,9 +866,18 @@ class PlannedFiller:
                     post=live.current()
                     if changed or {key(f) for f in post.fields}!={key(f) for f in view.fields} or any(
                             key(f) in attempted and 0<self.failures.get(key(f),0)<2 for f in post.fields):continue
+                    def current_rebound_upload(field):
+                        if field.kind != 'file':return False
+                        try:
+                            element = forms.locate(post, field)
+                            proofs = {id(proof) for (step, _), proof in self.upload_proofs.items()
+                                      if step == self.step and proof.can_rebind(element)}
+                            return len(proofs) == 1
+                        except Exception:return False
                     remaining=[f.label for f in post.fields if f.required and
                                not (f.kind=='password' and forms.has_value(f)) and
-                               (key(f) not in self.cache or self.cache[key(f)].value is None)]
+                               (key(f) not in self.cache or self.cache[key(f)].value is None) and
+                               not current_rebound_upload(f)]
                     if remaining:return self.result('blocked',records,started,remaining)
                 view=live.capture()
                 exhausted=[f.label for f in view.fields if self.failures.get(key(f),0)>=2 and not unchanged(f)]
