@@ -38,7 +38,7 @@ PAGE = r'''<meta charset=utf-8><title>Apply</title>
   <div class=collection>
    <div class=head><p id=education_label>Education&nbsp;<small>(Optional)</small></p>
     <button aria-label="Add Education" id=add type=button>+ Add</button></div>
-   <ul id=cards>__CARDS__</ul><div id=slot></div>
+   <ul id=cards>__CARDS__</ul>
   </div>
   <div><label id=dist_l for=distractor>School</label><input id=distractor aria-labelledby=dist_l></div>
  </section>
@@ -62,13 +62,15 @@ const field=(id,label,optional,required,date)=>`<div><label for=${id}>${required
 function openEditor(){
   window.adds++;
   if(window.MODE==='noeditor')return;
-  const box=document.createElement('div');box.className='editor';
+  // As captured natively: the OPEN editor is another LI of the same UL as the saved summaries.
+  const box=document.createElement('li');box.className='editor';
   box.innerHTML=field('school','School',false,true)+field('field_of_study','Field of study',true)+field('degree','Degree',true)+
     field('start_date','Start date',true,false,true)+field('end_date','End date',true,false,true)+
     (window.MODE==='submitupdate'?'<button id=update>Update</button>':'<button type=button id=update>Update</button>')+
     (window.MODE==='twoupdates'?'<button type=button>Update</button>':'')+
-    '<button type=button id=cancel>Cancel</button><p id=err></p>';
-  document.getElementById('slot').appendChild(box);
+    '<button type=button id=cancel>Cancel</button><p id=err></p>'+
+    '<ul class=suggestions><li>Desert State University - Main</li><li>Coastal Institute of Technology</li></ul>';
+  document.getElementById('cards').appendChild(box);
   // As captured: Add is disabled while its single editor is open, and re-enabled (a moment later) after it closes.
   const add=document.getElementById('add');add.disabled=true;
   const reenable=()=>setTimeout(()=>{add.disabled=false;},250);
@@ -88,8 +90,9 @@ function openEditor(){
       `<div><div><a role=button aria-label="Edit ${v('school')}" onclick="window.edited=true"></a>`+
       `<a role=button aria-label="Delete ${v('school')}" onclick="window.removed=true"></a></div></div></div>`;
     const cards=document.getElementById('cards');
+    box.remove();
     window.MODE==='prepend'?cards.prepend(li):cards.appendChild(li);
-    box.remove();reenable();
+    reenable();
   });
   box.querySelector('#cancel').onclick=()=>{box.remove();reenable();};
 }
@@ -121,7 +124,9 @@ def run(world, degrees=DEGREES, rounds=12):
 
 
 def saved_cards(world):
-    return world.page.evaluate('''()=>[...document.querySelectorAll('#cards li')].map(li=>
+    # Only actual saved summaries: the open editor LI (controls, suggestion LIs) is never a saved degree.
+    return world.page.evaluate('''()=>[...document.querySelectorAll('#cards > li')].filter(li=>li.querySelector('dl') &&
+        !li.querySelector('input,select,textarea')).map(li=>
         Object.fromEntries([...li.querySelectorAll('dl')].map(d=>[d.querySelector('dt').innerText,d.querySelector('dd').innerText])))''')
 
 
@@ -494,3 +499,17 @@ def test_normal_application_record_keeps_ten_card_verified_rows_for_existing_and
     assert {r['collection_receipt']['origin'] for r in rows} == {'existing card', 'saved by owned Update'}
     assert by[('Education 2', 'Start date')]['readback'] == 'July 2019 - April 2023(3 years)'
     assert world.page.evaluate('[window.sent,window.adds,window.updates]') == [False, 1, 1]
+
+
+def test_reader_treats_the_open_editor_list_item_as_the_editor_not_a_saved_card(world):
+    """Native 10da0f4 regression: the open editor is a direct UL > LI beside saved summary LIs."""
+    open_page(world, 'ok', card('Coastal Institute of Technology', 'Computer Science and Engineering',
+                                'Bachelor of Technology', 'July 2019 - April 2023(3 years)'))
+    world.page.click('#add')
+    assert world.page.evaluate("document.querySelector('#cards > li.editor') !== null")
+    view = read_view(world.page)
+    [c] = view.collections
+    assert c['editor_open'] and c['update_count'] == 1 and c['cancel_count'] == 1 and c['unread_editor_controls'] == 0
+    assert [card['components'][0]['value'] for card in c['cards']] == ['Coastal Institute of Technology']  # no suggestion LI
+    assert [f.label for f in view.fields if f.collection] == ['School', 'Field of study', 'Degree', 'Start date', 'End date']
+    assert c['stray_summaries'] == 0

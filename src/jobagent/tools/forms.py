@@ -619,18 +619,22 @@ FIELDS_JS = r"""(start) => {
     const ownerKey='collection:'+entity+':'+(cap.id || 'caption');
     b.setAttribute('data-jf-collection-add', ownerKey);
     owner.setAttribute('data-jf-collection-owner', ownerKey);   // re-checked at dispatch: the action must still be inside it
-    const cards=[...owner.querySelectorAll('li')].filter(li=>vis(li) && !li.querySelector(CONTROLS)).map((li,index)=>{
+    // Saved summaries are the owner's own direct UL>LI rows with DL components and no controls. Workable renders the
+    // OPEN editor as another LI of that same list (its five controls plus Update/Cancel): that row is the editor, not a card.
+    const savedRows=[...owner.querySelectorAll(':scope > ul > li')].filter(li=>vis(li) && li.querySelector('dl') && !li.querySelector(CONTROLS));
+    const inSavedRow=e=>savedRows.some(li=>li.contains(e));
+    const cards=savedRows.map((li,index)=>{
       const components=[...li.querySelectorAll('dl')].map(dl=>{
         const dt=dl.querySelectorAll('dt'), dd=dl.querySelectorAll('dd');
         return dt.length===1 && dd.length===1 ? {label: clean(caption(dt[0])), value: clean(caption(dd[0]))} : null; });
       const actions=[...li.querySelectorAll('button,[role=button],a')].map(x=>clean(x.getAttribute('aria-label') || x.innerText)).filter(Boolean);
       return {index, components: components.filter(Boolean), malformed: components.some(x=>!x), actions}; });
-    const carded=new Set([...owner.querySelectorAll('li dl')]);
+    const carded=new Set(savedRows.flatMap(li=>[...li.querySelectorAll('dl')]));
     const stray=[...owner.querySelectorAll('dl')].filter(x=>!carded.has(x)).length;
-    const editor=[...owner.querySelectorAll(CONTROLS)].filter(c=>!header.contains(c) && !c.closest('li') && !concealed(c) && vis(c));
+    const editor=[...owner.querySelectorAll(CONTROLS)].filter(c=>!header.contains(c) && !inSavedRow(c) && !concealed(c) && vis(c));
     const draftIds=new Set(editor.map(c=>c.getAttribute('data-jf')).filter(x=>x!==null));
     const unread=editor.filter(c=>c.getAttribute('data-jf')===null).length;
-    const actions=[...owner.querySelectorAll('button,[role=button]')].filter(x=>!header.contains(x) && !x.closest('li') && vis(x) && shown(x));
+    const actions=[...owner.querySelectorAll('button,[role=button]')].filter(x=>!header.contains(x) && !inSavedRow(x) && vis(x) && shown(x));
     const updates=actions.filter(x=>/^(?:update|save)$/i.test(clean(x.innerText || x.getAttribute('aria-label'))));
     const cancels=actions.filter(x=>/^cancel$/i.test(clean(x.innerText || x.getAttribute('aria-label'))));
     // A submitter would send the application, never save one local row.

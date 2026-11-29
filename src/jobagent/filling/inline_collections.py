@@ -3,7 +3,8 @@
 Observed on Workable's Education: an explicit `Add Education` control beside the collection's own caption opens a single
 editor (School, Field of study, Degree, Start/End date as MM/YYYY). Add is disabled while that editor is open. The local
 Update (type=button, never the application submit) collapses the editor into an owned UL>LI summary card of DL/DT/DD
-components with Edit/Delete actions; Add is re-enabled for the next record. This is not a directly repeated row
+components with Edit/Delete actions; Add is re-enabled for the next record. The OPEN editor is itself an LI of that same
+list (native 10da0f4 capture), so only control-free LI rows with DL components count as saved cards. This is not a directly repeated row
 (Workday/Dayforce keep their own Add path).
 
 Sequence per source record: Add -> bind the open editor to the actual `Education N` source record -> ordinary source-bound
@@ -44,7 +45,9 @@ ACTION_CHECK_JS = r'''(e, [kind, ownerKey, attr]) => {
   if (e.disabled || e.getAttribute('aria-disabled') === 'true') return 'the control is disabled';
   const owner = e.closest('[data-jf-collection-owner]');
   if (!owner || owner.getAttribute('data-jf-collection-owner') !== ownerKey) return 'the control is outside its collection owner';
-  if (e.closest('li')) return 'the control belongs to a saved card';
+  const row=e.closest('li');
+  if (row && row.querySelector('dl') && !row.querySelector('input:not([type=hidden]),select,textarea,[role=combobox],[aria-haspopup=listbox]'))
+    return 'the control belongs to a saved card';
   if (kind === 'add') {
     if (!/^add education$/i.test(clean(e.getAttribute('aria-label'))) || !/^\+?\s*add$/i.test(clean(e.innerText)))
       return 'the control is no longer the Add Education action';
