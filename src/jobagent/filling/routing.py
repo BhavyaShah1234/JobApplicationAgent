@@ -15,7 +15,8 @@ DECLARATIONS=frozenset({'government_referral','government_relationship','ethics_
 PURPOSE_BOUND=DECLARATIONS | {'owner_identifier','work_documentation','government_employment',
     'age_threshold','work_restrictions','citizenship_countries','citizenship_status','visa_history','veteran',
     'enterprise_software_experience','technical_skill_possession','opt_participation',
-    'stem_opt_extension','nonimmigrant_employment','termination_history','relocation_origin','job_locality'}
+    'stem_opt_extension','nonimmigrant_employment','termination_history','relocation_origin','job_locality',
+    'work_authorization','experience_declaration'}
 DETERMINISTIC_BOUND=PURPOSE_BOUND | STUDY_COMPONENTS.keys() | {'education_summary','read_ack','residency','posting_title','application_date','current_title','current_employer'}
 
 GOVERNMENT_HISTORY=frozenset({'current or former government employee',
@@ -72,7 +73,7 @@ def family(text):
       ('privacy_consent',r'privacy|data processing'),
       ('on_site',r'on site|onsite|work (?:from|in|at).*office'),
       ('work_documentation',r'\b(?:can|could|will|would) you (?:provide|present|produce|supply|furnish|show)\b.*\b(?:documentation|documents?|proof|evidence)\b.*\b(?:identity|identification|right to work|eligibility to work|work eligibility|employment eligibility|work authorization)\b'),
-      ('sponsorship',r'sponsor'),('work_authorization',r'legally authorized|eligible to work|authorized to work'),
+      ('sponsorship',r'sponsor'),('work_authorization',r'legally authorized|eligible to work|authorized to work|valid (?:work|employment) authori[sz]ation|authori[sz]ation to work'),
       ('citizenship_status',r'\bcitizen(?:ship)?\b|\bnational\b|permanent resident|\brefugee\b|\basylee\b'),
       ('residency',r'(?:resident|reside|live) (?:of|in) (?:the )?(?:state|california|arizona|new york|texas|united states)|resident of|'
                    r'\b(?:located|based|reside|live)\b.*\b(?:east coast|west coast|time ?zones?)\b|'
@@ -85,6 +86,7 @@ def family(text):
       ('why_company',r'why.*(?:work|join|interest)|why (?:this|our) company|motivat.*(?:work|join|appl|position|role|locat|resid)'),
       ('enterprise_software_experience',r'^(?!.*\b(?:years?|months?)\b)(?:(?:have you (?:ever )?(?:worked|been employed)|do you have (?:any )?experience|experience)\b.*\benterprise (?:software|saas) environment\b|enterprise (?:software|saas) environment$)'),
       ('technical_skill_possession',r'^(?!.*\b(?:years?|months?|degree|certification|licen[cs]e)\b)(?:do you (?:have|possess)|have you|are you (?:experienced|proficient))\b.*\b(?:technical skills|tech(?:nology)? stack|programming languages?|specific language)\b'),
+      ('experience_declaration',r'^(?!.*\b(?:years?|months?)\b)do you have (?:(?:any|professional|hands on|previous|prior|practical|direct|relevant|commercial|industry|paid|real world|demonstrated) )*experience\b'),
       ('technical_experience',r'describe.*experience|technical experience question'),
       ('project',r'favorite project|favourite project|proudest|accomplishment'),
       ('owner_identifier',r'\b(?:program|employee|applicant|candidate|referral|referrer|membership|registration|identification|passport|tax|social security)\b.{0,32}\b(?:code|id|number|identifier)\b|\bssn\b'),
@@ -261,7 +263,7 @@ def same_qualification(field,fact):
     if kind=='owner_identifier':
         return any(identifier_key(alias)==identifier_key(field.label) for alias in fact.aliases
                    if family(alias)==kind)
-    if kind in DECLARATIONS:
+    if kind in DECLARATIONS or kind=='experience_declaration':
         # These declarations have different subjects and potentially lengthy
         # definitions. A similar neighbouring Yes/No is not supporting evidence.
         return any(norm(alias)==norm(field.label) for alias in fact.aliases)
