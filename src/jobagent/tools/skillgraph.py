@@ -50,6 +50,8 @@ BUILTIN_ALIASES = {
     "hf": "huggingface", "hugging face": "huggingface", "huggingface transformers": "huggingface", "gcp": "google cloud",
     "google cloud platform": "google cloud", "amazon web services": "aws", "ci/cd": "cicd", "c plus plus": "c++", "cpp": "c++",
     "open cv": "opencv", "triton": "triton inference server", "nvidia triton": "triton inference server",
+    "unity3d": "unity", "unity engine": "unity", "unity game engine": "unity",
+    "unity.container": "unity container", "unity di": "unity container",
 }
 
 
@@ -156,6 +158,32 @@ def role_for(jd: dict, roles: list[dict], embed=None, threshold: float = 0.55) -
     return best[1] if best[0] >= threshold else ""
 
 
+def _posting_skill_name(name: str, jd: dict) -> str:
+    """Distinguish Unity Container from the game engine using nearby JD context."""
+    if norm(name) == 'unity container':
+        return 'Unity Container'
+    if norm(name) != 'unity' or name.lower() != 'unity':
+        return name
+    contexts = [str(v) for k in ('responsibilities', 'basic_qualifications', 'preferred_qualifications')
+                for v in jd.get(k) or []]
+    di = game = False
+    for text in contexts:
+        for hit in re.finditer(r'(?i)(?<![\w])Unity(?![\w])', text):
+            nearby = text[max(0, hit.start()-100):hit.end()+100]
+            di |= bool(re.search(r'(?i)\b(?:dependency injection|inversion of control|Autofac|Microsoft Dependency Extensions|Unity[ .]+(?:Container|DI))\b', nearby))
+            game |= bool(re.search(r'(?i)\b(?:games?|game engine|Unity3D|Unity Engine|3D|2D|AR|VR)\b', nearby))
+    return 'Unity Container' if di and not game else name
+
+
+def _posting_skills(jd: dict) -> list[str]:
+    """Clean named posting skills while retaining distinct product identities."""
+    out = {}
+    for name in clean_skills(jd.get('technical_skills') or [], posting_places(jd)):
+        value = _posting_skill_name(name, jd)
+        out.setdefault(norm(value), value)
+    return list(out.values())
+
+
 def jd_key(jd: dict) -> str:
     """Identity of a posting in the graph: its address, else title + company + requisition."""
     basis = (jd.get("source_url") or "").strip() or "|".join(str(jd.get(k) or "") for k in ("title", "company", "req_id"))
@@ -165,7 +193,7 @@ def jd_key(jd: dict) -> str:
 def jd_fp(jd: dict, role_id: str = "") -> str:
     """What of a posting matters to the graph: its skills, responsibilities and the role it was placed in. A posting read again
     with a different fingerprint is re-ingested; with the same one it is skipped."""
-    basis = {"skills": sorted(norm(s) for s in clean_skills(jd.get("technical_skills") or [])),
+    basis = {"skills": sorted(norm(s) for s in _posting_skills(jd)),
              "resp": [str(x) for x in (jd.get("responsibilities") or [])[:25]],
              "pref": [str(x) for x in (jd.get("preferred_qualifications") or [])[:10]], "role": role_id}
     return hashlib.sha1(json.dumps(basis, sort_keys=True).encode()).hexdigest()[:16]
@@ -601,6 +629,7 @@ def _grounded_duty(name: str, jd: dict) -> bool:
     if name in DEFAULT_DUTIES:return True
     stop={'a','an','and','or','in','of','the','to','for','with','on','as','by','at'}
     def terms(text):
+        """Return content-word keys with conservative plural normalization."""
         return {w[:-1] if len(w)>3 and w.endswith('s') else w
                 for w in re.findall(r'[a-z0-9]+',text.lower()) if w not in stop}
     source=json.dumps([jd.get(k) for k in ('title','role_summary','responsibilities','basic_qualifications',
@@ -616,7 +645,7 @@ def ingest(g: Graph, jd: dict, role_id: str, *, ask=default_ask, embed=None, dut
     cur = g.postings.get(key)
     if cur and (cur.get("fp") is None or cur["fp"] == fp):
         return {"added_skills": [], "added_duties": [], "skipped": True}
-    skills = clean_skills(jd.get("technical_skills") or [], posting_places(jd))
+    skills = _posting_skills(jd)
     duties = ask(jd, list(dict.fromkeys([*DEFAULT_DUTIES, *(n["name"] for n in g.of_kind("duty"))])), skills) if skills else []
     if cur:
         g.retract(key)
@@ -639,14 +668,15 @@ def ingest(g: Graph, jd: dict, role_id: str, *, ask=default_ask, embed=None, dut
             new_duties.append(duty_name)
         g.link(role, duty, key)
         for s in d.skills:
-            if norm(s.name) not in by_norm:                        # only technologies the posting names
+            skill_name = _posting_skill_name(s.name, jd)
+            if norm(skill_name) not in by_norm:                    # only technologies the posting names
                 continue
-            known = g.find("skill", s.name) is not None
-            sid = g.add("skill", by_norm[norm(s.name)], s.category, key)
+            known = g.find("skill", skill_name) is not None
+            sid = g.add("skill", by_norm[norm(skill_name)], s.category, key)
             if not known:
                 new_skills.append(sid)
             g.link(duty, sid, key)
-            placed.add(norm(s.name))
+            placed.add(norm(skill_name))
     leftover = [by_norm[k] for k in by_norm if k not in placed]
     if leftover:
         duty = g.find("duty", GENERAL_DUTY) or g.add("duty", GENERAL_DUTY, source=key)
@@ -676,7 +706,7 @@ def add_posting(jd: dict, role_id: str, settings=None, *, ask=default_ask, embed
     unchanged=bool(cur and (cur.get('fp') is None or cur['fp']==jd_fp(jd,role_id)))
     if unchanged and not role_changes:
         return None
-    skills = clean_skills(jd.get("technical_skills") or [], posting_places(jd))
+    skills = _posting_skills(jd)
     duties = ask(jd, list(dict.fromkeys([*DEFAULT_DUTIES, *(n["name"] for n in snap.of_kind("duty"))])), skills) if skills and not unchanged else []
     with locked(s, timeout):
         g = load(s)
@@ -891,6 +921,8 @@ def _owned_prose_mention(text: str, item: dict) -> bool:
         matches=[n for n in names if re.search(r'(?<![A-Za-z0-9+#])'+re.escape(
             n.title() if n.lower() in {'express','spring','swift','chef','puppet','rust','ruby','react','flask'} else n)+
             r'(?![A-Za-z0-9+#])',clause,0 if len(n)<=3 or n.lower() in {'express','spring','swift','chef','puppet','rust','ruby','react','flask'} else re.I)]
+        if norm(item['skill']) == 'unity' and _posting_skill_name('Unity', {'responsibilities': [clause]}) == 'Unity Container':
+            matches = [name for name in matches if name.lower() != 'unity']
         if not matches:continue
         q=clause.lower().replace('’',"'").strip()
         # "not only X" is affirmative; genuine not/no/without remains negative.
@@ -1009,7 +1041,7 @@ def job_suggestions(job_dir: Path | None, jd: dict, role_id: str, resume_terms: 
             return {}
         g = load(s)
         owned = owned_with_evidence(g, resume_terms, s)
-        res = suggest(g, clean_skills(jd.get("technical_skills") or [], posting_places(jd)), role_id, owned, {norm(t) for t in resume_terms}, s.skills_max_neighbours)
+        res = suggest(g, _posting_skills(jd), role_id, owned, {norm(t) for t in resume_terms}, s.skills_max_neighbours)
         text = _posting_text(jd, job_dir)
         for k in ("owned", "review"):                                   # skills the posting itself names are its own, not suggestions
             res[k] = [x for x in res[k] if not named_in(text, x)]
