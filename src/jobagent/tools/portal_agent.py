@@ -178,6 +178,8 @@ portal's existing account (its password is unknown). Each turn you see the visib
 index) and the page text; choose ONE action:
 - Enter {EMAIL} where asked and follow "Forgot / Reset your password".
 - When the page says a reset link or code was emailed, answer link_sent or code_sent (it's read from the inbox).
+- A request form saying "enter your email and we'll send a link" is NOT confirmation. Submit its Continue/Send
+  control first. Only report delivery after the page acknowledges it; never resend an already acknowledged request.
 - On the set-new-password form, fill {PASSWORD} into the new and confirm fields and submit (if the site refuses it
   as too weak or common, use {ALT_PASSWORD} in both).
 - Then sign in with {EMAIL} and the new password, and answer signed_in when the page shows the account.
@@ -191,6 +193,7 @@ class _AuthFrames(dict):
         super().__init__()
         self.epochs = {}
         self.items_by_frame = {}
+        self.text_by_frame = {}
 
 
 def _frame_in_auth_scope(frame) -> bool:
@@ -226,6 +229,7 @@ def snapshot(page: Page) -> tuple[str, dict]:
         kept[n] = f
         kept.epochs[n] = epoch
         kept.items_by_frame[n] = snap['items']
+        kept.text_by_frame[n] = snap['text']
         items = "\n".join(f"  [{i}] {x['tag']}{'/' + x['type'] if x['type'] else ''} \"{x['label']}\""
                           f"{' (checked)' if x['checked'] else ''}{' (filled)' if x['value_set'] else ''}"
                           + (f" BLOCKED_BY={x['blocked_by']!r}" if x.get('blocked_by') else "")
@@ -235,6 +239,44 @@ def snapshot(page: Page) -> tuple[str, dict]:
         if snap.get("pw", 0) >= 2:
             parts.append("NEW_PASSWORD_FORM")  # marker for the code: a set/confirm-password form is showing
     return "\n\n".join(parts), kept
+
+
+def recovery_delivery_refusal(view: str, frames: dict) -> str | None:
+    """An existing reset request form is not evidence that email was sent.
+
+    Use the current snapshot's actual page text, never model thoughts or button
+    captions. Another frame's confirmation cannot complete this frame's request.
+    Genuine confirmation/resend and emailed-code pages remain eligible for the
+    inbox wait; this check never clicks a request or sends another email.
+    """
+    items_by_frame = getattr(frames, 'items_by_frame', {})
+    if any(sum(x.get('type') == 'password' for x in items) >= 2 for items in items_by_frame.values()):
+        return 'The new-password form is already open; fill it instead of waiting for another email'
+    texts = getattr(frames, 'text_by_frame', {})
+    if not texts:
+        texts = dict(enumerate(re.findall(r'TEXT:\s*(.*?)(?:\nELEMENTS:|\Z)', view, re.S)))
+    confirmed = False
+    for number, text in texts.items():
+        failed = re.search(r"(?i)\b(?:not|never) (?:yet )?(?:been )?sent\b|"
+                           r"\bno (?:reset |verification )?(?:e-?mail|link|code) (?:was |has been |is )?sent\b|"
+                           r"\b(?:could not|couldn't|unable to|failed to) send\b|\bdelivery failed\b", text)
+        if failed:
+            return 'The page reports that email delivery failed; no delivery confirmation is present'
+        sent = bool(re.search(
+            r"(?i)\bwe(?: have|'ve|\u2019ve)?\s+(?:just\s+)?(?:sent|emailed)\b|"
+            r"\b(?:e-?mail|link|code)\s+(?:(?:has|have)\s+been|was|is)\s+(?:successfully\s+)?sent\b|"
+            r"\b(?:e-?mail|reset link|verification code) sent\b", text))
+        items = items_by_frame.get(number, [])
+        identifier = any(x.get('tag') == 'input' and x.get('type') != 'password' and
+                         (x.get('type') == 'email' or re.search(r'(?i)\b(?:e-?mail|username)\b', x.get('label', '')))
+                         for x in items)
+        submit = any(x.get('tag') in ('button', 'input') and re.fullmatch(
+            r'(?i)\s*(?:continue|next|submit|send(?:\s+.{1,60})?|request(?:\s+.{1,60})?)\s*',
+            x.get('label', '')) for x in items)
+        if identifier and submit and not sent:
+            return 'No delivery confirmation: this is still the email request form; submit its Continue/Send control first'
+        confirmed |= sent or bool(re.search(r'(?i)\bcheck (?:your |the )?(?:inbox|e-?mail)(?!\s+address)', text))
+    return None if confirmed else 'No visible confirmation that the recovery email was sent; read the current request form'
 
 
 REJECTED = re.compile(r"(?i)wrong (username|email|e-mail) or password|incorrect (username|email|password)|"
@@ -652,6 +694,14 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
             state["state"] = a.action
             break
         if a.action in ("code_sent", "link_sent"):
+            if goal == 'reset_password' and (why := recovery_delivery_refusal(view, frames)):
+                unconfirmed_claims[view] = unconfirmed_claims.get(view, 0) + 1
+                history.append(why)
+                log(f'portal {host}: {why}')
+                if unconfirmed_claims[view] >= 3:
+                    state['reason'] = 'The page did not confirm that a recovery email was sent after three claims; no inbox wait was started'
+                    break
+                continue
             log(f"portal {host}: waiting for the requested account email")
             if re.search(r'(?i)"(send|get|email|resend)( me)?( a| the)?( verification)? (code|otp)"|"send code"|'
                          r'"send verification', view) and not any("send-code button" in h for h in history[-3:]):
