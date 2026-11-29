@@ -13,6 +13,7 @@ step is recorded in the `applications` table; `jobagent confirm <job_dir>` check
 import hashlib
 import json
 import re
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -161,7 +162,7 @@ def _attachments(page: Page, view: forms.PageView, records: list[dict]) -> list[
 
 
 _RECORD_KEYS = ("page", "section", "kind", "label", "required", "answer", "filled", "readback", "verified", "outcome", "source",
-                "flag", "error", "frame", "slot", "identity", "field_key", "fact_id", "upload_verification", "held_file_sha256")
+                "flag", "error", "frame", "slot", "identity", "field_key", "fact_id", "upload_verification", "held_file_sha256", "collection_receipt")
 
 
 def _reviewed(records: list[dict]) -> list[dict]:
@@ -170,9 +171,10 @@ def _reviewed(records: list[dict]) -> list[dict]:
     and how it was verified. A password is never written down."""
     out = []
     for i, e in enumerate(records):
-        item = {"i": i, **{k: e.get(k) for k in _RECORD_KEYS if k in e}}
+        item = {"i": i, **{k: deepcopy(e.get(k)) for k in _RECORD_KEYS if k in e}}
         item["provenance"] = f"filled and read back on page {e.get('page', '?')}, not on the final screen"
         if e.get("kind") == "password":
+            item.pop("collection_receipt", None)
             for k in ("answer", "filled", "readback"):
                 if item.get(k):
                     item[k] = "[redacted]"
