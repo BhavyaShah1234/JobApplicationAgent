@@ -11,7 +11,7 @@ from .facts import norm,Decision,Fact,from_fact,choice,entity_scope,loose_entity
 from .education import STUDY_COMPONENTS
 
 DECLARATIONS=frozenset({'government_referral','government_relationship','ethics_ack',
-                        'outside_activity','employer_personal_ties','immigration_support'})
+                        'outside_activity','employer_personal_ties','immigration_support','ip_ownership'})
 PURPOSE_BOUND=DECLARATIONS | {'owner_identifier','work_documentation','government_employment',
     'age_threshold','work_restrictions','citizenship_countries','citizenship_status','visa_history','veteran',
     'enterprise_software_experience','technical_skill_possession','opt_participation',
@@ -35,8 +35,34 @@ def government_employment_question(text):
                 re.search(subject+modifiers+agency+r'\s+(?:employee|worker)\b',q))
 
 
+# Owning, controlling or having an economic interest in IP is a personal declaration, recognised by its QUESTION shape.
+# Leading agreement/acknowledgement statements are not ownership declarations; help text or an "outside an assignment
+# agreement" qualifier does not stop a real ownership question from being one.
+IP_OWNERSHIP=re.compile(
+    r'^(?:\d+[a-z]? )?'
+    r'(?!i (?:agree|acknowledge|understand|consent|certify|confirm|accept|assign)\b)'
+    r'(?!(?:do|will|would|can) you (?:agree|acknowledge|understand|consent|certify|confirm|accept|assign)\b)'
+    r'(?=.*\b(?:intellectual property|patents?|trademarks?|copyrights?)\b)'
+    r'(?=.*(?:\b(?:do|does|did) you\b.{0,25}\b(?:own|hold|control)\b|\bhave you (?:ever )?(?:owned|held|controlled)\b'
+    r'|\b(?:economic|financial|ownership|beneficial) interest\b))')
+
+# Employer support to obtain or maintain work rights can include OPT paperwork,
+# not just visa sponsorship. Legal authorization alone proves neither need.
+EMPLOYER_SUPPORT=re.compile(
+    r'\b(?:require|requires|need|needs)\b.{0,40}\b(?:support|assistance|help)\b.{0,30}'
+    r'\b(?:obtain|maintain|secure|get|keep|renew|extend|acquire)\b.{0,60}'
+    r'\b(?:work (?:authori[sz]ation|permit|visa)|authori[sz]ation to work|employment authori[sz]ation|work permit|visa)\b')
+
+
+def employer_support_question(text):
+    """Recognize a request for help obtaining or maintaining work permission."""
+    return bool(EMPLOYER_SUPPORT.search(norm(text)))
+
+
 def family(text):
     q=norm(text)
+    if IP_OWNERSHIP.search(q):return 'ip_ownership'
+    if employer_support_question(text):return 'immigration_support'
     if government_employment_question(text):return 'government_employment'
     if expanded_immigration_support(text):return 'immigration_support'
     from .locality import question as locality_question

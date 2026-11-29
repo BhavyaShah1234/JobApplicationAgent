@@ -939,9 +939,9 @@ def enforce(todo: list[forms.Field], answers: dict, ctx: dict, log) -> None:
         exact_application_answer=any(not fact.record and forms._norm(field.label) in map(forms._norm,fact.aliases)
                                      for fact in application_facts)
         if (answer.source=='learned' and not exact_application_answer
-                and routing.family not in ('gender','race','veteran','disability','hispanic')
+                and routing.family not in ('gender','race','veteran','disability','hispanic','ip_ownership','immigration_support')
                 and not (routing.family=='job_locality' and locality.enabled(ctx))):continue
-        if routing.family not in ('start_date','preferred_name','portfolio_link','external_sharing','residency','job_locality','clearance_eligibility','clearance_held','arbitration','read_ack','event_history','account_status','privacy_consent','future_contact','sms_consent','ai_consent','demographic_consent','ai_policy_ack','location','gender','race','veteran','disability','hispanic','sponsorship','discipline','current_title','current_employer') and not exact_application_answer:continue
+        if routing.family not in ('start_date','preferred_name','portfolio_link','external_sharing','residency','job_locality','clearance_eligibility','clearance_held','arbitration','read_ack','event_history','account_status','privacy_consent','future_contact','sms_consent','ai_consent','demographic_consent','ai_policy_ack','location','gender','race','veteran','disability','hispanic','sponsorship','discipline','current_title','current_employer','ip_ownership','immigration_support') and not exact_application_answer:continue
         decision=resolve_routed(field,evidence,routing)
         if decision is None and (exact_application_answer or routing.family=='sponsorship'):decision=resolve_fact(field,evidence)
         actual_location=routing.family=='location' and contact_party(field.label+' '+field.section+' '+field.help)=='applicant'
@@ -967,7 +967,7 @@ def enforce(todo: list[forms.Field], answers: dict, ctx: dict, log) -> None:
     for field in todo:
         bound=resolve_fact(field,evidence)
         previous=answers.get(field.id)
-        if bound.reason=='current OR future sponsorship' and bound.value is not None and not (
+        if bound.reason=='current OR future sponsorship' and bound.value is not None and family(field.label)!='immigration_support' and not (
                 previous and previous.source in ('human','learned')):
             answers[field.id]=Answer(id=field.id,value=bound.value,source='applicant',why=bound.reason)
         decision = referrals.answer_for(field, contact, company)
