@@ -152,6 +152,10 @@ def choice(f, values):
         hit = forms.disclosure_refusal_option(values[0], f.options)
         if hit is not None:
             return hit
+        # Non-disclosure is already satisfied by a genuinely empty optional
+        # control. Retain no trait; a stale nonempty selection still needs repair.
+        if not f.required and not forms.has_value(f):
+            return ''
         # A lazy picker may search the saved wording. A complete catalogue
         # without a refusal requires clarification, never a demographic guess.
         if f.kind == 'combobox' and f.options_state != 'complete':
