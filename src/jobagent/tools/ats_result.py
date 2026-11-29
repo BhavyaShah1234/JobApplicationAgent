@@ -108,9 +108,16 @@ def gather(job_dir: Path | None, sites=ats_sites.AVERAGE_SITES, conn=None, fresh
                                ("observations", len(bd.get("observations") or []))):
                 if value:                                   # only what the row recorded (F20): older rows have none of it
                     provenance[r["site"]][key] = value
+            if isinstance(bd.get("cache"), dict):
+                provenance[r["site"]].update(fresh=False, cache=bd["cache"])
     provenance_prev = dict(provenance)
     for site, score in (fresh or {}).items():
         if site in required and isinstance(score, (int, float)) and not isinstance(score, bool):
+            # Callers also pass the numeric values of just-returned cache hits. Keep the
+            # recorded reuse identity when it describes that same value; a new value wins.
+            previous = provenance_prev.get(site) or {}
+            if previous.get("cache") and scores.get(site) == score:
+                continue
             scores[site], provenance[site] = score, {"fresh": True}
             if (provenance_prev.get(site) or {}).get("payload"):
                 provenance[site]["payload"] = provenance_prev[site]["payload"]

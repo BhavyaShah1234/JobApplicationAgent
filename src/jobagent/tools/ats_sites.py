@@ -695,11 +695,11 @@ def cached(resume_pdf: Path, site: str, jd_text: str, title: str = "", company: 
     from jobagent import db
     sha = hashlib.sha256(Path(resume_pdf).read_bytes()).hexdigest()
     fingerprint = job_fingerprint(jd_text, title, company)
-    rows = db.connect().execute("SELECT raw FROM ats_runs WHERE site = ? AND resume_sha = ? AND score IS NOT NULL "
+    rows = db.connect().execute("SELECT id, raw FROM ats_runs WHERE site = ? AND resume_sha = ? AND score IS NOT NULL "
                                 "ORDER BY id DESC", (site, sha)).fetchall()
     for row in rows:
         try:
-            raw = json.loads(row[0])
+            raw = json.loads(row["raw"])
             breakdown = raw.get("breakdown", {})
             seen = breakdown.get("provider_version", breakdown.get("parser_version"))
             if seen is None:
@@ -709,7 +709,14 @@ def cached(resume_pdf: Path, site: str, jd_text: str, title: str = "", company: 
                 continue
             if breakdown.get("job_fingerprint") == fingerprint:
                 known = {f.name for f in __import__('dataclasses').fields(SiteScore)}
-                return SiteScore(**{k: v for k, v in raw.items() if k in known})   # extra record keys (job_fingerprint) are not fields
+                result = SiteScore(**{k: v for k, v in raw.items() if k in known})
+                from datetime import UTC, datetime
+                prior_cache = breakdown.get("cache") or {}
+                result.breakdown = {**breakdown, "cache": {
+                    "source_row": prior_cache.get("source_row", row["id"]),
+                    "reused_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                }}
+                return result   # reuses remain measurements of the original scan, not new website observations
         except (ValueError, TypeError, AttributeError):
             continue  # legacy/manual/corrupt rows must not break a fresh scoring run
     return None

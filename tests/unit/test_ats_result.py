@@ -363,3 +363,25 @@ def test_a_known_different_disk_version_does_not_supply_keywords(tmp_path):
 def test_the_labelled_legacy_reconstruction_still_uses_the_disk_files_skills(tmp_path):
     d, conn, row = keywords_case(tmp_path, with_payload=False)
     assert row["snapshot_status"] == "reconstructed" and json.loads(row["keywords"]) == ["disk_only_skill"]
+
+
+def test_cached_numeric_result_is_not_relabelled_as_a_fresh_scan(tmp_path):
+    d, conn = make(tmp_path)
+    site = LIMITED[0]
+    add(conn, d, site, 2, 75.0)
+    row = conn.execute("SELECT id,raw FROM ats_runs WHERE site=?", (site,)).fetchone()
+    raw = json.loads(row["raw"])
+    raw["breakdown"].update(cache={"source_row": 123, "reused_at": "2026-11-29T10:08:00Z"},
+                             observations=[{"ok": True}], provider_version=2)
+    conn.execute("UPDATE ats_runs SET raw=? WHERE id=?", (json.dumps(raw), row["id"]))
+    conn.commit()
+    for fresh in ({}, {site: 75.0}):
+        g = ats_result.gather(d, conn=conn, fresh=fresh)
+        assert g["provenance"][site]["fresh"] is False
+        assert g["provenance"][site]["cache"]["source_row"] == 123
+        assert g["provenance"][site]["observations"] == 1
+        assert g["average"] is None
+    # An actually different just-obtained value must still override the recorded cache.
+    g = ats_result.gather(d, conn=conn, fresh={site: 81})
+    assert g["scores"][site] == 81
+    assert g["provenance"][site] == {"fresh": True}

@@ -304,3 +304,12 @@ def test_observe_keeps_status_evidence_and_safe_error_without_assuming_the_jd_wa
 def test_plain_errors_keep_status_error():
     assert ats_sites.SiteError("parser changed").status == "error"
     assert re.fullmatch(r"https://a\.example/p", providers.safe_text("https://a.example/p?code=1#x", 100))
+
+
+def test_explicit_exhausted_free_scan_message_is_quota_before_start(monkeypatch, tmp_path, clock, evidence_root):
+    page = friendly_page(clock, "You have exhausted your free scans. Please Upgrade to continue scanning.",
+                         start_enabled=False)
+    with pytest.raises(AutomationBlocked) as error:
+        run_friendly(monkeypatch, page, tmp_path)
+    assert error.value.status == "quota_exhausted"
+    assert START not in page.clicks

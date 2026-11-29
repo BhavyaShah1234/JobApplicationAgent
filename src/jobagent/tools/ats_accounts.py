@@ -33,6 +33,7 @@ def check_scan_blockers(text: str, site: str) -> None:
         r"\b0 (?:free )?(?:scans?|credits?) (?:left|remaining|available)\b|"
         r"(?:daily|weekly|monthly|scan) limit (?:has been )?reached|"
         r"(?:used|reached) (?:all )?your (?:free |daily |weekly )?(?:scans?|checks?)|"
+        r"you (?:have )?exhausted your (?:free )?(?:scans?|credits?|checks?)\b|"
         r"you['’]ve used your free tries|\b(\d+)\s+of\s+\1\s+credits? used\b",
         text,
     ):

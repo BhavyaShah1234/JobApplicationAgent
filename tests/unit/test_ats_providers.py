@@ -408,3 +408,20 @@ def test_scoring_keeps_resume_source_for_matcher_profile(score_store, monkeypatc
     result = ats_sites.score_all(score_store / "resume.pdf", "JD", sites=("novoresume",))
     assert result[0].score == 78
     assert result[0].advice == ["Show existing SQL work"]
+
+
+def test_reusing_and_recording_cached_score_preserves_original_scan_identity(score_store):
+    score = ats_sites.SiteScore("jobscan", 59, True, breakdown={
+        "parser_version": 2,
+        "job_fingerprint": ats_sites.job_fingerprint("JD", "Engineer", "Acme"),
+        "observations": [{"ok": True, "score": 59}],
+    })
+    ats_sites.record(score_store, score.site, 0, score.score, [], score.to_dict())
+    original = db.connect().execute("SELECT id FROM ats_runs").fetchone()["id"]
+    first = ats_sites.cached(score_store / "resume.pdf", "jobscan", "JD", "Engineer", "Acme")
+    assert first.breakdown["cache"]["source_row"] == original
+    assert first.breakdown["cache"]["reused_at"]
+    ats_sites.record(score_store, first.site, 1, first.score, [], first.to_dict())
+    second = ats_sites.cached(score_store / "resume.pdf", "jobscan", "JD", "Engineer", "Acme")
+    assert second.breakdown["cache"]["source_row"] == original
+    assert len(second.breakdown["observations"]) == 1
