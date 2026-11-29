@@ -2,10 +2,11 @@
 import json
 import re
 import time
-from jobagent.tools.form_scope import UTILITY_CONTROL_JS
+from jobagent.tools.form_scope import UTILITY_CONTROL_JS, CONCEALED_CONTROL_JS
 
 INVENTORY = r'''() => {
 const utility = (__JOBAGENT_UTILITY__);
+const concealed = (__JOBAGENT_CONCEALED__);
 const roots=[document], out=[];
 for(let i=0;i<roots.length;i++) for(const e of roots[i].querySelectorAll('*')) {
  const r=e.shadowRoot || window.__jobagentClosedRoots?.get(e); if(r) roots.push(r);
@@ -20,6 +21,8 @@ for(let i=0;i<roots.length;i++) for(const e of roots[i].querySelectorAll('*')) {
  const composite=e.matches('[data-automation-id^=dateSection][data-automation-id$=-input]') &&
    ['Month','Day','Year'].includes(e.getAttribute('aria-label'))
    ? e.closest('[data-automation-id=dateInputWrapper][data-jf-ref]') : null;
+ if(!composite && !['file','radio','checkbox'].includes(e.type) &&
+    e.getAttribute('role')!=='combobox' && concealed(e))continue;
  // A control inside a dialog that is not open (a modal shown only after an action, e.g. a consent that follows Submit) cannot be
  // answered or required on this page: it is not a missing field of the current page.
  const closedDialog=(()=>{for(let a=e;a;a=a.parentElement||(a.getRootNode&&a.getRootNode().host)){
@@ -34,7 +37,7 @@ for(let i=0;i<roots.length;i++) for(const e of roots[i].querySelectorAll('*')) {
    required:e.required||e.getAttribute('aria-required')==='true',format:e.placeholder||'',source:'DOM',locator_ref:e.getAttribute('data-jf-ref')||'',native_id:e.id||'',frame_identity:window.__jobagentFieldNodes?.epoch||'',
    composite_ref:composite?.getAttribute('data-jf-ref')||''});
 } return out;
-}'''.replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS)
+}'''.replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS)
 
 
 def extract(data, source, depth=0, inherited_condition=None, section=''):

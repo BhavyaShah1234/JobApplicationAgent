@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Frame, Page, Error as PlaywrightError
 from rapidfuzz import fuzz, process
 from jobagent.tools.shadow import locator as shadow_locator, field_element
-from jobagent.tools.form_scope import UTILITY_CONTROL_JS, FORM_OWNER_JS
+from jobagent.tools.form_scope import UTILITY_CONTROL_JS, FORM_OWNER_JS, CONCEALED_CONTROL_JS
 
 CAPTCHA_FRAME = re.compile(r"(?i)hcaptcha|recaptcha|google\.com/recaptcha|challenges\.cloudflare|arkoselabs|funcaptcha")
 
@@ -70,7 +70,7 @@ CAPTION_JS = r"""e => {
       if(n.nodeType!==Node.ELEMENT_NODE)return '';
       if(!root && n.matches('select,[role=listbox],[role=option]'))return '';
       const style=getComputedStyle(n);
-      if(!root && (n.hidden || style.display==='none' || style.visibility==='hidden'))return '';
+      if(!root && (n.hidden || n.getAttribute('aria-hidden')==='true' || style.display==='none' || style.visibility==='hidden'))return '';
       return [...n.childNodes].map(c=>text(c)).join(' ');
     };
     return clean(text(e,true));
@@ -78,6 +78,7 @@ CAPTION_JS = r"""e => {
 
 FIELDS_JS = r"""(start) => {
   const utility = (__JOBAGENT_UTILITY__);
+  const concealed = (__JOBAGENT_CONCEALED__);
   const vis = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
     return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && s.display !== 'none'; };
   const shown = e => { for (let a = e; a && a !== document.body; a = a.parentElement) {
@@ -224,7 +225,16 @@ FIELDS_JS = r"""(start) => {
     // the nearest container whose text, without the control's own options / value, says something: the question
     // (Lever and many custom forms put it in a sibling div, not a label)
     let a = e.parentElement;
+    const optionGroup=e.matches('input[type=radio],input[type=checkbox]') &&
+      e.closest('fieldset,[role=group],[role=radiogroup],[data-field-path],.application-question');
     for (let k = 0; a && k < 6; k++, a = a.parentElement) {
+      // A whole personal-information block is not this input's caption.
+      // Preserve same-name option groups and nested widget implementation nodes.
+      const other=[...a.querySelectorAll(CONTROLS)].some(c=>c!==e && !c.contains(e) && !e.contains(c) &&
+        !concealed(c) && vis(c) && !(['radio','checkbox'].includes(e.type) && c.type===e.type &&
+          (e.name && c.name===e.name || optionGroup &&
+            c.closest('fieldset,[role=group],[role=radiogroup],[data-field-path],.application-question')===optionGroup)));
+      if(other)break;
       let x = caption(a);
       for (const o of own) if (o && own.length<100) x = x.split(o).join(' ');
       x = clean(x);
@@ -474,6 +484,7 @@ FIELDS_JS = r"""(start) => {
     // a react-select input shrinks to nothing once a value is chosen: its control box is what shows
     const isCombo = (e.getAttribute('role') || '').toLowerCase() === 'combobox';
     const seenBox = isCombo ? (e.closest('[class*=control i], [class*=container i]') || e.parentElement || e) : e;
+    if (!isCombo && t !== 'radio' && t !== 'checkbox' && concealed(e)) continue;
     if (!vis(seenBox) && !(t === 'radio' || t === 'checkbox')) continue;
     if ((t === 'radio' || t === 'checkbox') && !vis(e)) {
       // custom-styled boxes hide the input itself; its label must show
@@ -634,7 +645,7 @@ FIELDS_JS = r"""(start) => {
     if (r.width >= 120 && r.height >= 24) opaque.push(h.tagName.toLowerCase());
   }
   return {shadowRoots: roots.length - 1, shadowFields, opaque: [...new Set(opaque)].slice(0, 10), fields: out, next: n, adds, buttons: [...new Set(buttons)].slice(0, 60), errors: [...new Set(errors)].slice(0, 20), headings};
-}""".replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS)
+}""".replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS)
 
 
 @dataclass

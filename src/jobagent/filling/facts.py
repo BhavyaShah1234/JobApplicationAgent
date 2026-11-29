@@ -499,6 +499,23 @@ def compile_facts(data, raw_jd, reference_date=''):
         if isinstance(value, dict):
             import json
             facts.append(Fact(source,[q],json.dumps(value,ensure_ascii=False),source,instructions=entry.get('instructions',''),record=True,tools=tools))
+            if q=='Current address':
+                # One textbox can explicitly request all location components.
+                # This projection never invents missing address information.
+                line=str(value.get('line1') or value.get('street') or '').strip()
+                city=str(value.get('city') or '').strip()
+                state=str(value.get('state') or '').strip()
+                country=str(value.get('country') or '').strip()
+                postal=str(value.get('postal_code') or value.get('zip') or '').strip()
+                if line and city and state and country:
+                    rendered=', '.join(part for part in (line,str(value.get('line2') or '').strip(),
+                        city,' '.join(part for part in (state,postal) if part),country) if part)
+                    instructions=entry.get('instructions','')
+                    if (entry.get('source')=='application_address_lookup' and
+                            instructions=="Use this job's selected address consistently."):
+                        instructions=''
+                    facts.append(Fact(source+'/formatted',['Full address','Complete address','Mailing address'],
+                        rendered,source+'/formatted',instructions=instructions,tools=tools))
             if q=='Legal name' and value.get('first') and value.get('last'):
                 full=' '.join(str(value[k]).strip() for k in ('first','middle','last') if value.get(k))
                 facts.append(Fact(source+'/full',['Name','Full Name','Legal Name'],full,source))

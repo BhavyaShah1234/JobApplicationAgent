@@ -1,4 +1,18 @@
-"""Identify separate search and job-alert forms, which are not application questions."""
+"""Identify application control ownership and concealed auxiliary inputs."""
+
+# Ordinary controls can have a normal rectangle inside a one-pixel clipped
+# ancestor. Off-screen controls in a scrolling form are still real questions.
+CONCEALED_CONTROL_JS = r'''element => {
+  for(let a=element;a;a=a.parentElement || a.getRootNode?.().host){
+    if(a.nodeType!==1)continue;
+    const style=getComputedStyle(a),box=a.getBoundingClientRect();
+    if(a.hidden || a.getAttribute('aria-hidden')==='true' || style.display==='none' ||
+       style.visibility==='hidden' || style.visibility==='collapse')return true;
+    if(a!==element && ((['hidden','clip'].includes(style.overflowX) && box.width<=1) ||
+       (['hidden','clip'].includes(style.overflowY) && box.height<=1)))return true;
+  }
+  return false;
+}'''
 
 FORM_OWNER_JS = r'''element => {
   const prototypes={INPUT:HTMLInputElement.prototype,SELECT:HTMLSelectElement.prototype,

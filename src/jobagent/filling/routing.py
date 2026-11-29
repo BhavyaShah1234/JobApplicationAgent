@@ -215,6 +215,13 @@ def field_family(field):
         status choices, rather than a demographic heading alone.
     """
     if _profile_platforms(field):return 'portfolio_link'
+    caption=norm(field.label)
+    guidance=norm(field.help)
+    if (field.kind in ('text','textarea') and
+            (caption in ('full address','complete address','mailing address') or
+             caption=='address' and re.search(r'\bcity\b',guidance) and
+             re.search(r'\b(?:state|region|province)\b',guidance) and re.search(r'\bcountry\b',guidance))):
+        return 'postal_address'
     if field.kind in ('text','url') and family(field.label)=='portfolio_link' and re.search(
             r'\b(?:password|passcode|user ?name|handle|id|number|describe|tell|explain|summarize|summarise|highlight|why|how)\b',norm(field.label)):
         return 'other'
@@ -450,7 +457,19 @@ def candidates(field,facts):
     if current is not None:return current
     projected=education_query_facts(field,facts,kind)
     if projected is not None:return projected
-    allowed=[x for x in facts if scope_allows(field,x)]
+    allowed=[x for x in facts if scope_allows(field,x) and
+             (kind=='postal_address' or not x.id.endswith('/Current address/answer/formatted'))]
+    if kind=='postal_address':
+        context=norm(field.label+' '+field.help)
+        third_party=re.search(r'\b(?:school|university|employer|company)(?: s)? (?:address|location|city|region|country)\b|'
+            r'\baddress (?:of|for) (?:your |the )?(?:school|university|employer|company)\b',context)
+        if (entity_scope(field.section) or loose_entity_scope(field.section) or
+                third_party or contact_party(field.label+' '+field.section+' '+field.help)!='applicant'):
+            return []
+        explicit=[x for x in allowed if x.id.startswith('application.answer.') and
+                  norm(field.label) in map(norm,x.aliases)]
+        return explicit or [x for x in allowed if x.authority in ('owner','lookup') and not x.record and
+                             x.id.endswith('/Current address/answer/formatted')]
     privacy=[x for x in allowed if x.id.startswith('privacy.checkbox:') and x.target_key==key(field)]
     if privacy:return privacy
     if platforms:=_profile_platforms(field):
@@ -589,6 +608,10 @@ def resolve_routed(field,facts,route_info=None):
     r=route_info or route(field,facts);bank={x.id:x for x in facts};selected=[bank[i] for i in r.fact_ids]
     owner=[x for x in selected if x.authority=='owner']
     q=_without_boolean_suffix(field.label)
+    if r.family=='postal_address':
+        addresses=[x for x in selected if x.authority in ('owner','lookup')]
+        if len(addresses)==1:return from_fact(field,addresses[0])
+        return Decision(None,reason='missing or conflicting complete address')
     if r.family=='salary':
         from .salary import valid_value,amounts
         literals=[x for x in owner if not x.record and not x.instructions]
@@ -860,7 +883,7 @@ def binding_valid(field,bound,value,route_info):
         if not bound or any(fact_family(x)!=route_info.family for x in bound):return False
         if any(x.authority!='owner' for x in bound):return False
     if owner_only(field) and not any(x.authority=='owner' and (x.instructions or fact_family(x)==route_info.family) for x in bound):return False
-    if route_info.family in ('email','legal_name','preferred_name','phone','portfolio_link'):
+    if route_info.family in ('email','legal_name','preferred_name','phone','portfolio_link','postal_address'):
         if not any(norm(value)==norm(v) for x in bound for v in [x.value,*x.variants]):return False
     return True
 
