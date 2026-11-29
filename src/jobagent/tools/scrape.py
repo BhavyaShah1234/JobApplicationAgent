@@ -29,6 +29,7 @@ from jobagent.tools.memory import PortalMemory, portal_key
 
 # Where the description usually lives, per portal family (tried after the remembered selector).
 CANDIDATE_SELECTORS = [
+    '.iCIMS_JobContent',                                  # iCIMS's published job document, often inside its branding shell
     '[data-automation-id="jobPostingDescription"]',        # Workday
     ".job__description", "#content .job-post", "#app_body",  # Greenhouse
     ".posting-page", ".section-wrapper.page-full-width",     # Lever
@@ -38,6 +39,49 @@ CANDIDATE_SELECTORS = [
 ]
 MIN_TEXT = 800          # below this, the page text is too thin to trust
 MAX_LLM_CHARS = 24_000
+
+
+def posting_document(page: Page, source_url: str):
+    """Read the visible same-job iCIMS content frame rather than its branding shell.
+
+    This only selects an already loaded, published document. It never navigates,
+    opens an arbitrary iframe, or treats another requisition as this posting.
+    A visible but mismatched/ambiguous content frame stops extraction rather
+    than letting the model manufacture a description from the outer footer.
+    """
+    requested = re.search(r'/jobs?/(\d+)(?:/|$)', urlparse(source_url).path)
+    if not requested:
+        return page
+    documents = []
+    visible_content = 0
+    for frame in getattr(page, 'frames', ()):
+        if frame == getattr(page, 'main_frame', None):
+            continue
+        known_content = False
+        try:
+            known_content = frame.name == 'icims_content_iframe'
+            element = frame.frame_element()
+            known_content = known_content or element.get_attribute('id') == 'icims_content_iframe'
+            if not known_content:
+                continue
+            if not element.is_visible():
+                continue
+            visible_content += 1
+            parsed = urlparse(frame.url)
+            host = (parsed.hostname or '').lower()
+            actual = re.fullmatch(r'/jobs/(\d+)/(?:[^/]+/)?job/?', parsed.path)
+            if (parsed.scheme == 'https' and (host == 'icims.com' or host.endswith('.icims.com')) and
+                    actual and actual[1] == requested[1]):
+                documents.append(frame)
+        except Exception:
+            if known_content:
+                raise ValueError('The embedded posting document could not be read; extraction stopped') from None
+            continue
+    if len(documents) == 1 and visible_content == 1:
+        return documents[0]
+    if visible_content:
+        raise ValueError('The embedded posting document is missing, mismatched or ambiguous; extraction stopped')
+    return page
 
 EXTRACT_PROMPT = """You extract job postings into a schema. Rules:
 - Copy facts from the posting; never invent or infer pay, locations, sponsorship or requirements that aren't stated.
@@ -412,18 +456,21 @@ def scrape(page: Page, url: str, hitl: Hitl, log=print) -> ScrapeResult:
     except Exception:
         pass
     page.wait_for_timeout(memory.data["settle_ms"])
-    posting = _jsonld_jobposting(page)
+    document = posting_document(page, url)
+    if document is not page:
+        log('scrape: reading the published same-job iCIMS content frame')
+    posting = _jsonld_jobposting(document)
     # a closed / expired / removed posting stops here, before any model call (the caller records it)
-    if gone := availability.check_page(page, response if hasattr(response, "status") else None, posting):
+    if gone := availability.check_page(document, response if hasattr(response, "status") else None, posting):
         gone.url = url
         raise gone
-    selector, text = _best_text(page, memory.data["content_selector"])
+    selector, text = _best_text(document, memory.data["content_selector"])
     via_vision = False
     # jd.txt: the posting's description exactly as written (no model). The JSON-LD description is the cleanest
     # copy of the body when it's substantial; otherwise the page's description element.
     blocks = choose_source(
-        dom=jdtext.blocks(page, selector=selector if selector not in (None, "vision") else "body") if text else [],
-        ld=jdtext.blocks(page, html=unescape(str((posting or {}).get("description") or ""))) if posting else [],
+        dom=jdtext.blocks(document, selector=selector if selector not in (None, "vision") else "body") if text else [],
+        ld=jdtext.blocks(document, html=unescape(str((posting or {}).get("description") or ""))) if posting else [],
     )
     jd_text = jdtext.render(blocks) if blocks else ""
     if len(jd_text) < MIN_TEXT and not posting:
@@ -431,7 +478,7 @@ def scrape(page: Page, url: str, hitl: Hitl, log=print) -> ScrapeResult:
         text, selector, via_vision = _vision_text(page), "vision", True
         jd_text, blocks = text.strip() + "\n", []
         memory.note("page text too thin; needed the vision model")
-    for href, label in jdtext.attachment_links(page, selector):
+    for href, label in jdtext.attachment_links(document, selector):
         try:
             got = page.request.get(href, timeout=60_000)
             attached = jdtext.attachment_text(got.body(), href) if got.ok else ""
@@ -442,7 +489,7 @@ def scrape(page: Page, url: str, hitl: Hitl, log=print) -> ScrapeResult:
             blocks += [jdtext.Block("h", f"Attachment: {label}")] + [
                 jdtext.Block("p", line.strip()) for line in attached.splitlines() if line.strip()]
         memory.note("postings can link the job description as a file")
-    headings = _posting_headings(page)
+    headings = _posting_headings(document)
     source = ('[visible primary headings]\n'+json.dumps(headings)+'\n' if headings else '') + \
         (_jsonld_text(posting).split("[description]")[0] + "\n" if posting else "") + f"[job description]\n{jd_text}"
     messages = [SystemMessage(with_today(EXTRACT_PROMPT)), HumanMessage(f"Posting URL: {url}\n\n{source[:MAX_LLM_CHARS]}")]
@@ -461,7 +508,7 @@ def scrape(page: Page, url: str, hitl: Hitl, log=print) -> ScrapeResult:
     _retain_heading_grade(jd,headings)
     jd.source_url, jd.portal = url, portal
     proposed = jd.apply_url or (posting or {}).get('url') or url
-    jd.apply_url = grounded_apply_url(page, proposed, url)
+    jd.apply_url = grounded_apply_url(document, proposed, url)
     if jd.apply_url != proposed:
         log('scrape: extracted application URL was not exposed by the posting; using the original posting URL')
     # Sections of jd.txt, labelled by the fast model (content, not just heading wording), fill the lists verbatim.
