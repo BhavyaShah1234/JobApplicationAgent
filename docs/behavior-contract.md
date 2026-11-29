@@ -2,6 +2,8 @@
 
 Last updated 2026-11-28 Phoenix (2026-11-29 UTC): project-status reconciliation and later owner decisions. Each line is something the agent does or never does, whatever a step's code or a model says.
 
+Project-progress answers use the phase/step/substep/status tables in [PROJECT_STATUS.md](../PROJECT_STATUS.md). Distinguish implemented behavior, historical acceptance, current validation, partial work and external blockers; do not infer completion from a field count or a passing test alone.
+
 **Never**
 - Submit an application without the candidate's typed `approve` for THAT application at its review prompt (in every browser mode; desktop submit also needs `--allow-desktop-submit`). Filling, queueing and running a pipeline stop at the review screen.
 - Solve or evade a CAPTCHA / bot check automatically. The candidate resolves challenges in noVNC or their own browser.

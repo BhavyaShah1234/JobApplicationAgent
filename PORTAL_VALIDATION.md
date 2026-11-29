@@ -1,5 +1,18 @@
 # Portal validation — 28 November 2026 (Phoenix)
 
+## Current Workday sign-off and project-status reconciliation — 28 November (Phoenix)
+
+**Workday passes the owner’s three-level supervised, unsubmitted review-stage criterion on `9d20e1c`.** Intel JR0287695 and JR0288223 each reached review 76/76 and passed 82/82 independent checks. NVIDIA JR2028979 reached review 62/62 and passed 67/67 checks. Both Intel requisitions share the GPU Software Engineer title but are different postings/JDs; NVIDIA is a different employer on Workday. No final Submit was clicked and no new documents or ATS scans were generated.
+
+The latest code repairs disclosure wording/optional empty answers/current privacy, late required follow-ups, fieldless email sign-in, personal-cellular phone wording, explicit subject-acronym variants, stale multi-select skill rendering, and separate IP-ownership/employer-support evidence. Visa sponsorship No never proves no OPT paperwork support; the positive shortcut is limited to an explicit named now-or-future case. Original-engine enforcement shares these purpose guards. Known owner relative/support answers were given equivalent aliases without changing any answer values. Private IP test choices stay isolated.
+
+Whole commands 183.94/280.15/342.69s respectively use cached browser/answer state and reused PDFs. They are not a fresh autonomy or speed comparison. NVIDIA required one avoidable LinkedIn clarification, answered through native HITL from existing applicant.yaml; broader filling step 12 remains partial. Earlier NVIDIA 62/62 with an incorrect support citation was rejected, not silently counted. Focused gate: 273 passed in 115.51s; all 146 runtime files/assets match the tested archive. The historical 4,080-test full suite remains on f566c45; no new full-suite claim.
+
+See [the complete phase/step/substep status tables](PROJECT_STATUS.md) for corrected milestones, remaining source-routing issues and portal statuses. iCIMS remains unchecked, Dayforce needs current-policy semantic revalidation, and Workable has only level 1. Presence and saved questions were already deployed; they were not awaiting this build. Source/evidence: `outputs/verification/project-status-20261129/`, especially `workday-acceptance-report.json` and `final-runtime-proof.json`.
+
+The older “latest” headings below describe their original recorded revisions; they do not override this current reconciliation.
+
+
 ## Latest iCIMS continuation and source checks
 
 **iCIMS is still unchecked under the expanded Garmin-plus-two-employers matrix.** Garmin18475/19098 retain their72/92-check review passes. SAS45908 and Hyland14564 filled their observed questions but stop before an ambiguous server-side Submit at4/5; the subsequent disclosure/portal forms have not been filled. Hyland's29/29 native verification count is not full-review acceptance. A read-only workflow inspection did not establish that clicking this Submit is safe under the owner's no-submission instruction. No application was submitted.
