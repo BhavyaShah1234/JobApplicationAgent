@@ -19,6 +19,9 @@ from jobagent.tools import application_address as A
     ('Wilmington, NC, 28405, US', 'NC', 'Wilmington'),
     ('USA, NC, Wilmington 28405', 'NC', 'Wilmington'),
     ('New York, NY 10001', 'NY', 'New York'),
+    ('US-IL-Niles', 'IL', 'Niles'),
+    ('US-NC-Winston-Salem', 'NC', 'Winston-Salem'),
+    ('USA-CA-San Francisco', 'CA', 'San Francisco'),
 ])
 def test_explicit_city_survives_both_location_orders(label, code, city):
     assert A._state_from_label(label) == code
@@ -38,6 +41,6 @@ def test_country_first_city_beats_separate_state_only_research():
     assert A._target(['USA, CO, Boulder', 'Colorado'], lambda *a: None, allow_geocode=False)['city'] == 'Boulder'
 
 
-@pytest.mark.parametrize('label', ['Canada, ON, Toronto', 'USA', 'Remote'])
+@pytest.mark.parametrize('label', ['Canada, ON, Toronto', 'USA', 'Remote', 'CA-ON-Toronto', 'US-XX-Niles'])
 def test_non_us_or_unspecific_labels_do_not_gain_a_state(label):
     assert A._state_from_label(label) is None

@@ -144,6 +144,18 @@ def test_wrong_city_cache_is_rejected_even_with_same_jd_labels(tmp_path, prepare
     assert len(prepared_address_lookups) == 2
 
 
+def test_coded_explicit_city_rejects_a_wrong_city_cached_target(tmp_path, prepared_address_lookups):
+    ctx = {'_jd': {'locations': ['US-IL-Niles']}, '_applicant': {}}
+    A.prepare(ctx, tmp_path, None, log=lambda _: None)
+    path = tmp_path/'address.json'
+    bad = json.loads(path.read_text())
+    bad['address']['city'] = bad['target']['city'] = 'Chicago'
+    path.write_text(json.dumps(bad))
+    selected = A.prepare(ctx, tmp_path, None, log=lambda _: None)
+    assert selected['address']['city'] == selected['target']['city'] == 'Niles'
+    assert len(prepared_address_lookups) == 2
+
+
 def test_city_only_original_cannot_be_replaced_by_a_different_research_city(monkeypatch):
     monkeypatch.setattr(A.lookup, 'geocode', lambda _: {'address': {'country_code':'us', 'state':'Arizona', 'city':'Scottsdale'}})
     assert A._target(['Scottsdale', 'Phoenix, Arizona'], lambda _: None)['city'] == 'Scottsdale'

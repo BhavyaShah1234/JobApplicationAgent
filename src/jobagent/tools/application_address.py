@@ -102,6 +102,9 @@ STATE_CITIES = {
 
 def _location_text(label: str) -> str:
     """Remove a US country suffix and trailing ZIP from an ATS location label."""
+    coded = re.fullmatch(r'\s*(?:US|USA)-([A-Z]{2})-([^|/]+)\s*', label)
+    if coded and coded[1] in STATE_CITIES:
+        label = f'{coded[2].strip()}, {coded[1]}'  # keep hyphens inside a city such as Winston-Salem
     text = re.sub(r"(?i)\b(?:united states(?: of america)?|usa|us)\b", " ", label).strip(" ,")
     return re.sub(r"(?:,\s*|\s+)\d{5}(?:-\d{4})?\s*$", "", text).strip(" ,")
 
