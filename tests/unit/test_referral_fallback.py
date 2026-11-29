@@ -20,9 +20,12 @@ def field(options=None):
                  options=options or ['Contacted by Recruiter','Internet'],options_state='complete')
 
 
-def filler(facts=()):
+REFERRER={'name':'Example Employee','email':'employee@example.test'}
+
+
+def filler(facts=(), contact=None):
     return PlannedFiller(list(facts),lambda _:pytest.fail('Already supplied by the owner'),
-                         referral_context={'company':'Capital One','contact':{}})
+                         referral_context={'company':'Capital One','contact':contact or {}})
 
 
 @pytest.mark.parametrize('other', [False,True])
@@ -37,8 +40,10 @@ def test_scoped_source_answer_is_retrieved_before_requesting_it_again(other):
 
 
 def test_an_offered_employee_option_still_takes_precedence():
-    f=field(['Contacted by Recruiter','Employee Referral']);agent=filler([saved()])
+    f=field(['Contacted by Recruiter','Employee Referral']);agent=filler([saved()],REFERRER)
     assert agent.plan([f])[0].value=='Employee Referral'
+    # without a referrer on file the employee option is unavailable, so the saved company answer applies (D1)
+    assert filler([saved()]).plan([f])[0].value=='Contacted by Recruiter'
 
 
 @pytest.mark.parametrize('caption',[
@@ -48,7 +53,8 @@ def test_an_offered_employee_option_still_takes_precedence():
 def test_employee_status_qualifiers_preserve_an_offered_referral_choice(caption):
     from jobagent.tools import referrals
     f=field(['Other',caption])
-    assert referrals.answer_for(f,{},'MongoDB')['value']==caption
+    assert referrals.answer_for(f,REFERRER,'MongoDB')['value']==caption
+    assert referrals.answer_for(f,{},'MongoDB')['value']=='Other'  # no referrer on file (D1)
 
 
 @pytest.mark.parametrize('caption',[
@@ -104,9 +110,10 @@ def test_empty_options_and_missing_referrer_contacts_are_not_overridden():
 def test_person_category_precedes_other_but_explicit_employee_precedes_category():
     from jobagent.tools import referrals
     f=field(['Other','From a Person'])
-    assert referrals.answer_for(f, {})['value']=='From a Person'
+    assert referrals.answer_for(f, REFERRER)['value']=='From a Person'
     f.options.append('Employee Referral')
-    assert referrals.answer_for(f, {})['value']=='Employee Referral'
+    assert referrals.answer_for(f, REFERRER)['value']=='Employee Referral'
+    assert referrals.answer_for(f, {})['value']=='Other'  # no referrer on file (D1)
 
 
 @pytest.mark.parametrize('caption', ['If "Other" please specify', 'Other please specify', 'Please specify'])
@@ -115,7 +122,8 @@ def test_adjacent_source_explanation_uses_referral_policy(caption):
     parent=field(['Other']);parent.value='Other'
     child=Field(id=1,kind='text',label=caption)
     referrals.contextualize([parent,child])
-    assert referrals.answer_for(child,{})['value']=='Referred by employee'
+    assert referrals.answer_for(child,{})['value']=='Company careers website'  # no referrer on file (D1)
+    assert referrals.answer_for(child,REFERRER)['value']=='Referred by employee'
 
 
 def test_adjacent_source_category_child_selects_an_offered_employee_answer():
@@ -123,7 +131,8 @@ def test_adjacent_source_category_child_selects_an_offered_employee_answer():
     parent=field(['From a Person']);parent.value='From a Person'
     child=Field(id=1,kind='combobox',label='Please select',options=['Recruiter','Employee Referral'])
     referrals.contextualize([parent,child])
-    assert referrals.answer_for(child,{})['value']=='Employee Referral'
+    assert referrals.answer_for(child,REFERRER)['value']=='Employee Referral'
+    assert referrals.answer_for(child,{})['value']==''  # no referrer, no careers-site or Other choice (D1)
 
 
 @pytest.mark.parametrize('selected',['','SAS Employee Referral'])
@@ -215,7 +224,10 @@ def test_historical_source_answer_without_current_policy_confirmation_cannot_ove
     legacy = saved('paypal', 'Direct Source Candidates > PayPal Career site', confirmed=False)
     agent = PlannedFiller([legacy], lambda _: {}, referral_context={'company': 'PayPal', 'contact': {}})
     f = field(['Direct Source Candidates > PayPal Career site'])
-    assert agent.plan([f], allow_human=False)[0].value is None
+    d = agent.plan([f], allow_human=False)[0]
+    # the unconfirmed legacy answer supplies nothing; the owner rule's offered careers-site choice applies (D1)
+    assert d.source == 'saved referral policy' and not d.fact_id
+    assert d.value == 'Direct Source Candidates > PayPal Career site'
 
 
 def test_unreadable_menu_is_not_treated_as_missing_employee_referral():
@@ -227,9 +239,10 @@ def test_unreadable_menu_is_not_treated_as_missing_employee_referral():
 def test_a_lazy_empty_source_picker_can_search_the_referral_policy_without_inventing_a_fallback():
     from jobagent.tools import referrals
     f = field(); f.options = []; f.options_state = 'unreadable'
-    answer = referrals.answer_for(f, {})
+    answer = referrals.answer_for(f, REFERRER)
     assert not answer['ask_human'] and 'Employee Referral' in answer['value']
     assert 'Recruiter' not in answer['value']
+    assert referrals.answer_for(f, {})['ask_human']  # no referrer on file (D1)
 
 
 def test_current_job_owner_source_answer_is_not_lost_on_restart():

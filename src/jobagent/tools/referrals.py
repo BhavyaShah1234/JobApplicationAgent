@@ -252,6 +252,30 @@ def _referral_option(options: list[str], company: str = '') -> str:
     return max(ranked)[2] if ranked else ""
 
 
+CAREERS_SOURCE_TEXT = "Company careers website"
+
+
+def _careers_option(options: list[str], company: str = '') -> str:
+    """The offered choice naming the employer's own careers site; job/career fairs and job boards are not it."""
+    for option in options:
+        leaf = option.rsplit(" > ", 1)[-1].casefold().strip()
+        if company:
+            leaf = re.sub(r'^' + re.escape(company.casefold()) + r"(?:'s)?\s+", '', leaf)
+        if re.search(r"\bfairs?\b|\bboards?\b", leaf):
+            continue
+        if re.search(r"\bcareers?\s*(?:web\s*)?(?:site|page|portal)\b|\b(?:company|corporate|our)(?:'s)?\s+(?:web\s*)?site\b"
+                     r"|^(?:company\s+)?(?:web\s*)?site$", leaf):
+            return option
+    return ""
+
+
+def _no_referrer_source(options: list[str], company: str = '') -> dict:
+    """Without a named referrer on file: the offered careers-site choice, else the offered Other, else unresolved."""
+    option = _careers_option(options, company) or next((x for x in options if x.strip().lower() == 'other'), '')
+    return _answer(option, "" if option else
+                   "no employee referrer on file and no company careers-site or Other option is offered")
+
+
 def answer_for(field, contact: dict, company: str = "") -> dict | None:
     """None means this is not a sourcing/referrer field."""
     if re.search(
@@ -283,21 +307,29 @@ def answer_for(field, contact: dict, company: str = "") -> dict | None:
     if not source and not detail:
         return None
 
+    # Owner rule: never pick Employee Referral without a real referrer on file.
+    referrer = bool(contact.get('name'))
+
     if source and field.kind in (
         "select", "combobox", "radio", "buttons", "checkboxes",
     ):
-        if getattr(field,'referrer_details_requested',False) and not (contact.get('name') and contact.get('email')):
+        if referrer and getattr(field,'referrer_details_requested',False) and not contact.get('email'):
             return _answer('', 'employee-referral details are required but no complete company referrer is on file; choose a factual offered source')
         if getattr(field, 'options_state', '') == 'unreadable' and not (field.kind == 'combobox' and not field.options):
             return _answer('', 'source options could not be read; employee-referral availability is unknown')
         if field.options:
-            option = _referral_option(field.options, company) or next((x for x in field.options if x.strip().lower()=='other'),'')
+            if not referrer:
+                return _no_referrer_source(field.options, company)
+            option = (_referral_option(field.options, company) or _careers_option(field.options, company)
+                      or next((x for x in field.options if x.strip().lower()=='other'),''))
             return _answer(
                 option,
                 "" if option else "no employee-referral option found",
             )
 
         if field.kind == "combobox":
+            if not referrer:
+                return _answer("", "no employee referrer on file and the source options are unknown")
             return _answer(
                 "Referred by an employee | Employee Referral | Referral"
             )
@@ -305,7 +337,18 @@ def answer_for(field, contact: dict, company: str = "") -> dict | None:
         return _answer("", "referral options have not been discovered")
 
     if source and not detail:
-        return _answer("Referred by employee")
+        if referrer:
+            return _answer("Referred by employee")
+        if getattr(field, "source_followup", False):
+            parent = getattr(field, "source_parent_value", "")
+            if REFERRAL.search(label):
+                # a box about the referral itself: nothing factual to say without a referrer
+                if field.required:
+                    return _answer("", "the source follow-up asks about an employee referral, but no referrer is on file")
+                return {**_answer(''), 'clear': True, 'why': 'no employee referrer on file for this optional referral follow-up'}
+            if not (_other_selected(parent) or _careers_option([parent], company)):
+                return None  # another chosen source: its own saved answers apply, not the referral policy
+        return _answer(CAREERS_SOURCE_TEXT)
 
     name = contact.get("name", "")
     email = contact.get("email", "")

@@ -14,7 +14,7 @@ def test_native_source_change_clears_only_the_inactive_other_field(world,engine)
         <button type=submit>Submit Application</button></form><script>window.sent=false</script>''')
     world.page.goto('https://fixture.test/apply')
     agent=engine([],lambda *_:pytest.fail('No owner information is missing'),
-                 referral_context={'company':'Example','contact':{}})
+                 referral_context={'company':'Example','contact':{'name':'Example Employee','email':'employee@example.test'}})
     result=agent.fill(world.page,advance_pages=False,max_rounds=6)
     assert result['state']=='page_complete',result['blockers']
     assert world.page.locator('#source').input_value()=='Employee Referral'

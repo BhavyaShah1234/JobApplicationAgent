@@ -338,6 +338,7 @@ class PlannedFiller:
             return None
         company=norm((self.referral_context or {}).get('company','')).replace(' ','')
         company_name=(self.referral_context or {}).get('company','')
+        referrer=bool(((self.referral_context or {}).get('contact') or {}).get('name'))
         matches={}
         for fact in self.facts:
             source=fact.source.split(':',2)
@@ -345,6 +346,8 @@ class PlannedFiller:
             if (fact.authority!='owner' or fact.instructions or fact.policy_context != referrals.SOURCE_POLICY or
                     not any(referrals.SOURCE.search(re.sub(re.escape(company_name),'company',a,flags=re.I) if company_name else a) for a in fact.aliases)):continue
             offered=next((o for o in field.options if norm(o)==norm(fact.value)),None)
+            if offered is not None and not referrer and referrals._referral_option([offered],company_name):
+                continue  # a saved Employee Referral never stands in for a missing referrer
             if offered is not None:matches[offered]=fact
         if len(matches)>1:return Decision(None,reason='conflicting company-specific source answers')
         if not matches:return None
@@ -369,7 +372,8 @@ class PlannedFiller:
                     d=Decision(policy['value'] if policy['value'] or policy.get('clear') else None,
                                'saved referral policy',reason=policy.get('flag',''))
                     label=re.sub(re.escape(company),'company',f.label,flags=re.I) if company else f.label
-                    unavailable_contact = bool(getattr(f,'referrer_details_requested',False) and policy.get('ask_human'))
+                    unavailable_contact = (not (self.referral_context.get('contact') or {}).get('name') or
+                                           bool(getattr(f,'referrer_details_requested',False) and policy.get('ask_human')))
                     saved=self._saved_source_fallback(f) if referrals.SOURCE.search(label) else None
                     if referrals.SOURCE.search(label) and f.options and (not referrals._referral_option(f.options,company) or unavailable_contact):
                         source_fallback.add(f.id)
@@ -433,6 +437,8 @@ class PlannedFiller:
                 'Resolve all questions in one batch using existing fact_id/fact_ids or a supplied document source and exact quote. '
                 'Use value only for applying explicit instructions, composing supported facts, truthful prose, or rendering an equivalent offered option. '
                 'A why/motivation text question requires an explanation in complete sentences; a bare city name or Yes/No does not answer why. '
+                'A salary answer must be only the supported amount or range. A blank owner salary with instructions is a rule, not a researched number. '
+                'Use a saved literal, the published JD pay fact under the owner rule, or request the allowed web lookup and cite its actual result. Never estimate without evidence. '
                 'If a bound owner fact has tools allowing an external lookup, you may request lookup="web: query", "place: address" or "maps: origin | destination" instead of a value. '
                 'Respect section/entity, instructions, requested format and source date precision. Never invent days. '
                 'The current date is supplied in today/date_facts and fact.reference_date. For date/calendar controls apply date rules, not a rule\'s fallback for dropdown lists. '

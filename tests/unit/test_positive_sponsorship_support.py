@@ -20,6 +20,28 @@ def test_all_negative_visa_answers_leave_broader_support_unknown():
     assert resolve_routed(field(),[AUTHORIZED,now('No'),future('No')]).value is None
 
 
+@pytest.mark.parametrize('suffix',[' (Yes/No)',' [Yes / No]',' Yes or No', ' (Yes/No) *'])
+def test_answer_legend_is_not_a_negated_question(suffix):
+    d=resolve_routed(field(Q+suffix),[now('Yes'),future('No')])
+    assert d.value=='Yes' and 'sponsorship' in d.fact_id
+
+
+def test_legend_does_not_erase_actual_negation_or_change_negative_evidence():
+    assert resolve_routed(field(Q.replace('require','NOT require')+' (Yes/No)'),[now('Yes')]).value is None
+    assert resolve_routed(field(Q+' (Yes/No)'),[now('No'),future('No')]).value is None
+
+
+def test_applicant_answer_legends_do_not_trigger_the_negation_guard_either():
+    fact=Fact('sponsor',['Will you now require sponsorship? (Yes/No)'],'Yes','applicant/sponsor')
+    d=resolve_routed(field(Q+' (Yes/No)'),[fact])
+    assert d.value=='Yes' and d.fact_id==fact.id
+
+
+def test_upload_help_is_not_work_permission_support():
+    from jobagent.filling.routing import family
+    assert family('Do you need help to get your visa documents uploaded to this application?')!='immigration_support'
+
+
 @pytest.mark.parametrize('label',[
     'Do you now require employer sponsorship or assistance to obtain work authorization?',
     'Will you in the future require employer sponsorship or assistance to obtain work authorization?',

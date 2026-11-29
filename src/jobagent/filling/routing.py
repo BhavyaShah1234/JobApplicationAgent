@@ -5,6 +5,7 @@ must match their exact purpose; sharing a boolean value proves nothing.
 """
 from dataclasses import dataclass,asdict,replace
 import json,re
+from urllib.parse import urlsplit
 from rapidfuzz import fuzz
 from jobagent.tools import forms
 from .facts import norm,Decision,Fact,from_fact,choice,entity_scope,loose_entity_scope,ENTITY_COMPONENTS,scope_allows,owner_only,expanded_immigration_support,key
@@ -56,7 +57,53 @@ EMPLOYER_SUPPORT=re.compile(
 
 def employer_support_question(text):
     """Recognize a request for help obtaining or maintaining work permission."""
-    return bool(EMPLOYER_SUPPORT.search(norm(text)))
+    q=norm(text)
+    if re.search(r'\b(?:upload|uploading|uploaded|attach|attaching|attached|download)\b',q) and re.search(
+            r'\b(?:this|the|your) (?:job )?application\b',q):
+        return False
+    return bool(EMPLOYER_SUPPORT.search(q))
+
+
+def _profile_platforms(field):
+    """Return named applicant-link alternatives in caption order, never a survey."""
+    if field.kind not in ('text','url') or entity_scope(field.section):return []
+    if contact_party(field.label+' '+field.section+' '+field.help)!='applicant':return []
+    q=norm(field.label)
+    if re.search(r'\b(?:employer|company|recruiter|recommender|spouse|partner|friend|colleague|coworker|another person|someone else|their|his|her)\b',
+                 norm(field.label+' '+field.section+' '+field.help)):return []
+    if re.search(r'\b(?:how did|hear about|do you have|have you|did you|does your)\b',q):return []
+    if re.search(r'\b(?:password|passcode|user ?name|handle|id|number|describe|tell|explain|summarize|summarise|highlight|why|how)\b',q):return []
+    platforms=re.findall(r'\blinkedin\b|\bgithub\b|\bpersonal website\b|\bportfolio\b',q)
+    if not platforms:return []
+    if not (re.search(r'\b(?:link|url|profile|website|portfolio)\b',q) or
+            re.fullmatch(r'(?:your )?(?:linkedin|github)(?: optional| required)?',q) or
+            re.fullmatch(r'(?:your )?(?:linkedin|github)(?: or (?:linkedin|github))+(?: optional| required)?',q)):return []
+    return list(dict.fromkeys(platforms))
+
+
+def _profile_url_key(value,platform):
+    """Validate a saved URL and compare harmless duplicate profile spellings."""
+    try:
+        p=urlsplit(value)
+        if p.scheme not in ('http','https') or not p.hostname or p.username or p.password:return None
+        if p.port not in (None,80 if p.scheme=='http' else 443) or re.search(r'\s',value):return None
+        host=p.hostname.lower().removeprefix('www.')
+        expected={'linkedin':'linkedin.com','github':'github.com'}.get(platform)
+        if expected and host!=expected and not (platform=='linkedin' and host.endswith('.linkedin.com')):return None
+        if platform=='linkedin':host='linkedin.com'
+        return (host,p.path.rstrip('/'),p.query,p.fragment)
+    except ValueError:
+        return None
+
+
+def _platform_alias(alias,platform):
+    """A saved caption such as Portfolio / website can name a link alternative."""
+    return platform in _profile_platforms(forms.Field(0,'url',alias))
+
+
+def _without_boolean_suffix(text):
+    """Ignore a trailing answer legend while preserving negation in the question."""
+    return re.sub(r'\s+yes (?:or )?no$', '', norm(text))
 
 
 def family(text):
@@ -167,6 +214,10 @@ def field_family(field):
         Its question family; contextual status recognition requires the actual
         status choices, rather than a demographic heading alone.
     """
+    if _profile_platforms(field):return 'portfolio_link'
+    if field.kind in ('text','url') and family(field.label)=='portfolio_link' and re.search(
+            r'\b(?:password|passcode|user ?name|handle|id|number|describe|tell|explain|summarize|summarise|highlight|why|how)\b',norm(field.label)):
+        return 'other'
     options={norm(o) for o in field.options}
     if (family(field.label)=='other' and field.kind in ('radio','checkboxes','select','combobox')
             and 'disability' in norm(field.section+' '+field.help)
@@ -185,7 +236,10 @@ def field_family(field):
 
 
 def fact_family(fact):
-    return family(fact.aliases[0] if fact.aliases else fact.id)
+    primary=family(fact.aliases[0] if fact.aliases else fact.id)
+    if primary!='other':return primary
+    observed={family(a) for a in fact.aliases[1:]}-{'other'}
+    return next(iter(observed)) if len(observed)==1 else primary
 
 
 def degree_level(value):
@@ -323,12 +377,13 @@ def identifier_key(text):
 
 def contact_party(text):
     q=norm(text)
-    for party,pattern in [('emergency',r'emergency contact'),('referrer',r'\breferr\w*'),
+    for party,pattern in [('emergency',r'emergency contact'),('referrer',r'\breferr\w*|\brecommender\b'),
                           ('reference',r'\breferences?\b'),('supervisor',r'\bsupervisor\b|\bmanager\b'),
                           ('relative',r'\brelative\b|family member')]:
         if re.search(pattern,q):return party
-    if re.search(r"\b(?:their|his|her|that person s)\b.{0,45}\b(?:name|email|e mail|phone|address)\b",q):
+    if re.search(r"\b(?:their|his|her|that person s)\b.{0,45}\b(?:name|email|e mail|phone|address|linkedin|github|profile|url|website|portfolio)\b",q):
         return 'third_party'
+    if re.search(r'\b(?:friend|spouse|partner|colleague|coworker)\b.{0,45}\b(?:linkedin|github|profile|url|website|portfolio)\b',q):return 'third_party'
     return 'applicant'
 
 
@@ -396,6 +451,15 @@ def candidates(field,facts):
     projected=education_query_facts(field,facts,kind)
     if projected is not None:return projected
     allowed=[x for x in facts if scope_allows(field,x)]
+    privacy=[x for x in allowed if x.id.startswith('privacy.checkbox:') and x.target_key==key(field)]
+    if privacy:return privacy
+    if platforms:=_profile_platforms(field):
+        exact=[x for x in allowed if x.authority=='owner' and not x.record and
+               norm(field.label) in map(norm,x.aliases)]
+        if exact:return exact
+        return [x for x in allowed if x.authority=='owner' and not x.record and not x.instructions and
+                contact_party(' '.join(x.aliases)+' '+x.section)=='applicant' and
+                any(_platform_alias(a,p) and _profile_url_key(x.value,p) is not None for a in x.aliases for p in platforms)]
     if kind=='job_locality':
         from .locality import POLICY_ID
         return [x for x in allowed if x.authority=='owner' and not x.record and
@@ -411,12 +475,19 @@ def candidates(field,facts):
         explicit=[x for x in allowed if x.id.startswith('application.answer.') and norm(field.label) in map(norm,x.aliases)]
         if explicit:return explicit
         if kind=='relocation_origin':return [x for x in allowed if x.id in ('owner.residence.location','jd.job.location')]
+        from .salary import valid_value
+        literal=[x for x in allowed if x.authority=='owner' and not x.record and not x.instructions and valid_value(x.value)
+                 and fact_family(x)=='salary' and (x.source.startswith('applicant/') or
+                     x.source.startswith('learned:') and not x.source.startswith('learned:any:') and norm(field.label) in map(norm,x.aliases))]
+        profile=[x for x in literal if x.source.startswith('applicant/')]
+        if profile:return profile
         rules=[x for x in allowed if x.authority=='owner' and fact_family(x)=='salary' and x.instructions]
-        if rules:return rules
+        if rules:return rules+[x for x in allowed if x.id=='jd.job.pay_range']
+        if literal:return literal
     if kind=='owner_identifier':
         return [x for x in allowed if x.authority=='owner' and not x.record and same_qualification(field,x)]
     party=contact_party(field.label+' '+field.section+' '+field.help)
-    if kind in ('email','phone','legal_name','preferred_name','current_employer','current_title','country','location','languages','residency','clearance_held','clearance_eligibility','experience_years','work_authorization','sponsorship','pronouns','gender','race','hispanic','veteran','disability'):
+    if kind in ('email','phone','legal_name','preferred_name','portfolio_link','current_employer','current_title','country','location','languages','residency','clearance_held','clearance_eligibility','experience_years','work_authorization','sponsorship','pronouns','gender','race','hispanic','veteran','disability'):
         allowed=[x for x in allowed if contact_party(' '.join(x.aliases)+' '+x.section)==party]
     if party!='applicant':
         components={'country':{'country'},'current_title':{'job title','title'},
@@ -517,7 +588,32 @@ def route(field,facts):
 def resolve_routed(field,facts,route_info=None):
     r=route_info or route(field,facts);bank={x.id:x for x in facts};selected=[bank[i] for i in r.fact_ids]
     owner=[x for x in selected if x.authority=='owner']
-    q=norm(field.label)
+    q=_without_boolean_suffix(field.label)
+    if r.family=='salary':
+        from .salary import valid_value,amounts
+        literals=[x for x in owner if not x.record and not x.instructions]
+        if literals:
+            if (not all(valid_value(x.value) for x in literals)
+                    or len({amounts(x.value) for x in literals})!=1):
+                return Decision(None,reason='missing or conflicting salary amount')
+            decision=from_fact(field,literals[0])
+            from .salary import supported
+            return decision if decision.value is not None and supported(decision.value,literals,field) else Decision(
+                None,reason='salary amount has incompatible format, currency or period')
+        standard='the job description s range if none the median for this role in the job s county'
+        rules=[x for x in owner if norm(x.instructions)==standard]
+        pay=[x for x in selected if x.id=='jd.job.pay_range' and x.authority=='document']
+        if len(rules)==1 and len(pay)==1:
+            from .salary import supported
+            for value in [*pay[0].variants,pay[0].value]:
+                if not valid_value(value):continue
+                decision=from_fact(field,replace(pay[0],value=value))
+                if decision.value is not None and supported(decision.value,[rules[0],pay[0]],field):
+                    return Decision(decision.value,'; '.join(x.source for x in [rules[0],pay[0]]),
+                                    ','.join(x.id for x in [rules[0],pay[0]]),'published pay under the explicit owner range rule')
+        # A rule can authorize using published/researched pay; it cannot
+        # establish a number on its own. The model may request its allowed lookup.
+        return Decision(None,reason='salary rule requires published or researched pay evidence')
     if (r.family=='immigration_support' and not owner and 'sponsor' in q
             and re.search(r'\bnow\b.*\bor\b.*\bfuture\b',q)
             and not re.search(r'\b(?:not|never|without|no)\b',q)
@@ -527,7 +623,7 @@ def resolve_routed(field,facts,route_info=None):
         # above retain precedence; narrower periods require their own evidence.
         timed={}
         for fact in facts:
-            name=norm(fact.aliases[0]) if fact.aliases else ''
+            name=_without_boolean_suffix(fact.aliases[0]) if fact.aliases else ''
             if (fact.authority!='owner' or fact.record or fact.instructions or entity_scope(fact.section)
                     or not fact.source.startswith('applicant/') or fact_family(fact)!='sponsorship'
                     or not re.search(r'\b(?:will|do|would) you\b',name)
@@ -675,13 +771,16 @@ def resolve_routed(field,facts,route_info=None):
             if re.search(r'\bnot (?:a )?resident\b|\bnot reside\b',norm(field.label)):value=not value
             return Decision(choice(field,['Yes' if value else 'No']),state[0].source,state[0].id)
         return Decision(None,reason='explicit residency evidence missing')
-    if field.kind in ('text','url') and re.search(r'(?i)linkedin.*(?:github|portfolio|website)',field.label):
+    if platforms:=_profile_platforms(field):
         # The question explicitly accepts alternative links. Keep its stated
         # order and use a saved literal, never a discovered lookalike profile.
-        for platform in re.findall(r'(?i)linkedin|github|personal website|portfolio',field.label):
-            matches=[x for x in facts if x.authority=='owner' and not x.record and not x.instructions and
-                any(norm(a)==norm(platform) for a in x.aliases) and re.fullmatch(r'https?://\S+',x.value)]
-            if len(matches)==1:return Decision(matches[0].value,matches[0].source,matches[0].id)
+        for platform in platforms:
+            matches=[x for x in owner if not x.record and not x.instructions and
+                any(_platform_alias(a,platform) or norm(a)==norm(field.label) for a in x.aliases) and _profile_url_key(x.value,platform) is not None]
+            if matches and len({_profile_url_key(x.value,platform) for x in matches})==1:
+                return Decision(matches[0].value,matches[0].source,matches[0].id)
+            if matches:return Decision(None,reason='conflicting saved platform links')
+        return Decision(None,reason='saved applicant profile link missing or invalid')
     if r.family=='languages':
         values=[];bound=[]
         for x in facts:
@@ -747,6 +846,9 @@ def evidence_allows(field,fact,route_info):
 def binding_valid(field,bound,value,route_info):
     if any(x.id not in route_info.fact_ids for x in bound):return False
     if not all(evidence_allows(field,x,route_info) for x in bound):return False
+    if route_info.family=='salary':
+        from .salary import supported
+        if not supported(value,bound,field):return False
     if route_info.family=='why_company' and field.kind in ('text','textarea') and len(re.findall(r'\b\w+\b',value))<5:
         return False
     if (route_info.family=='other' and norm(value) in ('yes','no','true','false') and
@@ -788,6 +890,11 @@ def personal_facts(ctx):
         address=next((entry.get('answer') for _,entry in applicant.entries(ctx.get('_applicant') or {})
                       if entry.get('question')=='Current address'),None)
     result=[]
+    pay=(ctx.get('_jd') or {}).get('pay_range') or {}
+    if isinstance(pay,dict) and pay.get('min') is not None and pay.get('max') is not None:
+        value=f"{pay.get('currency') or ''} {pay['min']} - {pay['max']} {pay.get('period') or ''}".strip()
+        result.append(Fact('jd.job.pay_range',['Published pay range'],value,'jd/pay_range',authority='document',
+                           variants=[pay['raw']] if pay.get('raw') else []))
     if isinstance(address,dict) and address.get('country'):
         result.append(Fact('owner.residence.country',['Country of residence','Current country of residence'],str(address['country']),'personal/address/country'))
     if isinstance(address,dict) and address.get('state'):

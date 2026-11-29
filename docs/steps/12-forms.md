@@ -186,3 +186,14 @@ A field-less page with no safe button is still a blocker. Tests: `tests/unit/tes
 - **Identity verification stop (Amazon).** After Work Eligibility, Amazon shows "Identity verification": the consent checkbox is filled from the applicant file, and
   the only way on is "Begin identity verification", which opens a verification portal asking for a government ID photo and a selfie. That needs the candidate; the agent
   never starts it and reports the run as stopped at that step with all earlier fields verified.
+
+
+## Source and saved-answer corrections (2026-11-29)
+
+- Named applicant LinkedIn/GitHub/portfolio links resolve from unambiguous saved URLs. Other people, descriptive questions, identifiers and non-URL values cannot use that shortcut. Equivalent duplicate links are not conflicts.
+- A generic saved heading can use one unambiguous typed seen-alias; an already recognized primary purpose is never remapped. Closed dated confirmation/scope notes do not turn an explicit answer into a new instruction. Conditional or operative notes still require validation.
+- The complete, unique three-checkbox CC-305 layout can project the current explicit disability nondisclosure preference into control states. The refusal is checked and the other two boxes unchecked; this does not infer disability history. Incomplete/cross-frame groups and stale learned preferences cannot trigger the projection.
+- Employee Referral requires a named company contact. Without one, the source policy uses the offered company careers-site choice, then Other, then clarification; details must match the selected source. An authorized current human/application answer retains precedence.
+- Salary values are concise sourced amounts/ranges. A current JD/local-median rule outranks an old company-only amount with no job identity. A rule alone cannot prove a number; published pay or actual allowed lookup evidence is required. Numeric periods/currencies and attached K/M suffixes are checked.
+
+The integration gate passed 388 tests, including real local Chrome fixtures. Native portal reruns, their sources and optional-field skips are separate acceptance evidence; no submission was authorized.

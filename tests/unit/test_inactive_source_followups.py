@@ -24,7 +24,7 @@ def test_optional_other_is_cleared_without_demanding_a_referrer_or_human():
 
 def test_parent_changes_invalidate_the_old_policy_answer_in_both_directions():
     parent,child=fields('Other');referrals.contextualize([parent,child]);agent=filler()
-    old=agent.plan([child])[2];assert old.value=='Referred by employee'
+    old=agent.plan([child])[2];assert old.value=='Company careers website'  # no referrer on file (D1)
     agent.cache[key(child)]=old
     parent.value='Employee Referral';referrals.contextualize([parent,child])
     assert not agent.can_reuse(child)
@@ -33,7 +33,7 @@ def test_parent_changes_invalidate_the_old_policy_answer_in_both_directions():
     agent.cache[key(child)]=clear
     parent.value='Other';referrals.contextualize([parent,child])
     assert not agent.can_reuse(child)
-    assert agent.plan([child])[2].value=='Referred by employee'
+    assert agent.plan([child])[2].value=='Company careers website'
 
 
 def test_a_specific_source_category_keeps_the_other_followup_bound():
@@ -62,7 +62,7 @@ def test_an_unexpected_required_other_field_is_not_cleared():
 @pytest.mark.parametrize('value',['Other (please specify)','Other - Please specify','Internet > Other'])
 def test_qualified_other_choices_still_activate_the_followup(value):
     parent,child=fields(value);referrals.contextualize([parent,child])
-    assert referrals.answer_for(child,{})['value']=='Referred by employee'
+    assert referrals.answer_for(child,{})['value']=='Company careers website'  # no referrer on file (D1)
 
 
 def test_parent_selection_is_part_of_adaptive_question_identity():

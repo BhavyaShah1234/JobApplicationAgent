@@ -303,12 +303,19 @@ def declaration_notes_only(instructions):
     The original instructions remain on the fact for audit and model context.
     """
     if not instructions:return False
+    operative_words=r'(?i)\b(?:if|unless|except|otherwise|instead|until|when|must|use|enter|answer|select|choose|leave|change|replace)\b'
+    # A dated declaration plus a closed scope caution records what was
+    # confirmed; it does not command a different answer. Preserve .NET etc.
+    if (re.fullmatch(r'Owner statement \d{4}-\d{2}-\d{2}: (?:yes|no), has [^;\n]+?\.\s+'
+                     r'Covers [^;\n]+;\s+says nothing about [^\n]+',instructions,re.I)
+            and not re.search(operative_words,instructions)):
+        return True
     clauses=[x.strip() for x in re.split(r'[.;\n]+',instructions) if x.strip()]
     confirmation=r'Owner(?:[ -])(?:has )?confirmed'
     reference=r'use (?:this|the) (?:shorter|confirmed|saved|provided) (?:name|value|answer)'
     if not clauses or not any(re.match(r'(?i)^'+confirmation+r'\b',x) for x in clauses):return False
     operative=' '.join(x for x in clauses if not re.fullmatch(reference,x,re.I))
-    if re.search(r'(?i)\b(?:if|unless|except|otherwise|instead|until|when|must|use|enter|answer|select|choose|leave|change|replace)\b',operative):return False
+    if re.search(operative_words,operative):return False
     return all(re.fullmatch(r'(?i)(?:'+confirmation+r'\s+.+|Do not (?:invent|guess|fabricate)\s+.+'
                             r'|'+reference+r')',x)
                for x in clauses)

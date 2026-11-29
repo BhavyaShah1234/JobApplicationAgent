@@ -300,6 +300,8 @@ def fill_page(page,ctx,files,model,log,record,page_no,env,known=None,errors=()):
             ('.dayforcehcm.com','.dayforce.com')) for frame in view.frames.values()))
         facts=_split_name_for_middle_field(facts,fields,split_first_name=dayforce)
         facts = facts+list(ctx.get('_experimental_learned_facts',{}).values())
+        from .privacy import checkbox_facts
+        facts+=checkbox_facts(fields,facts)
         return selection_context(_portal_education_facts(recent_employment_facts(facts, view), view), view)
 
     def sources(fields,decisions):
