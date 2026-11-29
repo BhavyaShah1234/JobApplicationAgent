@@ -867,6 +867,7 @@ class PlannedFiller:
                     if changed or {key(f) for f in post.fields}!={key(f) for f in view.fields} or any(
                             key(f) in attempted and 0<self.failures.get(key(f),0)<2 for f in post.fields):continue
                     def current_rebound_upload(field):
+                        """Require one current owned upload proof after parser document replacement."""
                         if field.kind != 'file':return False
                         try:
                             element = forms.locate(post, field)

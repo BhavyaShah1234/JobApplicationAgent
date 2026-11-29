@@ -9,11 +9,27 @@ DECLARATION_PREFIX='application.locality.'
 
 
 def enabled(ctx):
+    """Check the owner's explicit opt-in for the application-address locality basis.
+
+    Args:
+        ctx: Application context containing the owner's application policies.
+
+    Returns:
+        Whether the selected application address may support locality answers.
+    """
     policies=(ctx.get('_applicant') or {}).get('application_policies') or {}
     return isinstance(policies,dict) and policies.get('job_locality_basis')=='selected_application_address'
 
 
 def question(label):
+    """Recognize current locality questions without reclassifying protected history.
+
+    Args:
+        label: The original question caption.
+
+    Returns:
+        Whether the caption asks about being local or within commuting distance.
+    """
     q=norm(label)
     if re.search(r'\b(?:ever|previously|formerly|tax|legal residence|permanent residence|permanent residency|citizenship|citizen|nationality|passport|sponsor|visa|born|authorized|authorization|clearance|criminal|felony|disability)\b|\bpast \d|\blast \d',q):return False
     return bool(re.search(r'\bare you (?:currently |presently |already |now )?local to\b|'
@@ -22,6 +38,14 @@ def question(label):
 
 
 def applies(field):
+    """Restrict locality policy to supported controls about the applicant.
+
+    Args:
+        field: The discovered form field and its section and help context.
+
+    Returns:
+        Whether the field is an applicant locality declaration outside history rows.
+    """
     from .routing import contact_party
     return (field.kind in ('select','combobox','radio','buttons','text') and
             not entity_scope(field.section) and
