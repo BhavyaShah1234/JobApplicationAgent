@@ -2031,6 +2031,7 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
             view = forms.read_page(page)
         if registration_credentials is not None and _account_with_application(view) and registration_credentials(view):
             view = forms.read_page(page)
+        starting_questions={(f.frame,f.kind,f.label,f.section) for f in view.fields}
         try:
             if strategy in ('experimental','adaptive'):
                 from jobagent.filling.adapter import fill_page as planned_page
@@ -2057,6 +2058,18 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
             checkpoint()
             break
         checkpoint()
+        verified_questions={(e.get('frame',0),e['kind'],e['label'],e.get('section',''))
+                            for e in done.values() if e.get('verified')}
+        late_required=[f for f in view.fields if f.required
+                       and (f.frame,f.kind,f.label,f.section) not in starting_questions
+                       and (f.frame,f.kind,f.label,f.section) not in verified_questions]
+        if late_required:
+            # A render can arrive between the filler declaring completion and
+            # the adapter's final inventory. Plan those controls on this same
+            # logical page before sending an avoidable invalid Next request.
+            known,errors,same=done,[],0
+            log(f"apply: {len(late_required)} new required follow-up(s); filling before Next")
+            continue
         before = wizard.state_of(page, view)          # F16: address, step marker, field schema - not just headings
         shot = out_dir / f"page-{page_no}.png"
         screenshot(page, str(shot))
