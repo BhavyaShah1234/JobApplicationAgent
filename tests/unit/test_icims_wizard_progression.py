@@ -34,7 +34,7 @@ def chrome():
 ])
 def test_only_proven_intermediate_saves_are_clicked(chrome,case,expected):
     stage=2 if case=='questions' else 3 if case in ('final','final_continue') else 1
-    html=document(stage, 'Submit Profile' if case=='new_profile' else 'Submit Application' if case=='application_caption' else 'Continue' if case=='final_continue' else None)
+    html=document(stage, 'Submit Profile' if case=='new_profile' else 'Submit Application' if case=='application_caption' else 'Continue' if case=='final_continue' else 'Submit' if case=='no_later_confirmation' else None)
     if case=='no_tracker':html=html[html.index('<h2>'):]
     if case=='ambiguous_current':html=html.replace('iCIMS_Steps_NotCurrent','iCIMS_Steps_Current')
     if case=='inconsistent_count':html=html.replace('Step 2 of 3','Step 2 of 4')
@@ -53,6 +53,38 @@ def test_only_proven_intermediate_saves_are_clicked(chrome,case,expected):
         page.goto(URL)
         clicked=forms.advance(page,forms.read_page(page))
         assert bool(clicked) is expected
+        assert page.evaluate('window.sent===true') is expected
+    finally:page.close()
+
+
+@pytest.mark.parametrize('case,expected',[
+    ('submit_profile',True),('update_profile',True),('input_profile',True),
+    ('generic_submit',False),('submit_application',False),
+    ('no_questions',False),('wrong_current_label',False),('questions_current',False),
+    ('different_job',False),('external_action',False),('get',False),('override',False),
+])
+def test_profile_save_can_precede_questions_without_a_named_confirmation(chrome,case,expected):
+    # SAS's real tracker ends in EEO/disclosure rather than Confirm Application.
+    labels=['Candidate Profile','Candidate Questions','EEO','Voluntary Disclosure Forms']
+    if case=='no_questions':labels[1]='Email Preferences'
+    if case=='wrong_current_label':labels[0]='Application Certification'
+    current=2 if case=='questions_current' else 1
+    steps=''.join(f'<li id="Step_{i}" class="iCIMS_Steps_{"Current" if i==current else "NotCurrent"}">'
+        f'Step {i} of 4. {label}({"Current" if i==current else "Incomplete"} Step)</li>'
+        for i,label in enumerate(labels,1))
+    caption={'update_profile':'Update Profile','generic_submit':'Submit',
+             'submit_application':'Submit Application'}.get(case,'Submit Profile')
+    action=URL.replace('/42/','/99/') if case=='different_job' else 'https://other.example.test/jobs/42/role/candidate' if case=='external_action' else URL
+    method='get' if case=='get' else 'post'
+    override=' formmethod=get' if case=='override' else ''
+    control=f'<input type=submit value="{caption}">' if case=='input_profile' else f'<button{override}>{caption}</button>'
+    html=f'<ol>{steps}</ol><form method={method} action="{action}"><label>Email<input type=email value=owner@example.test></label>{control}</form>'
+    html+='<script>document.querySelector("form").onsubmit=e=>{e.preventDefault();window.sent=true}</script>'
+    page=chrome.new_page()
+    try:
+        page.route('**/*',lambda r:r.fulfill(content_type='text/html',body=html))
+        page.goto(URL)
+        assert bool(forms.advance(page,forms.read_page(page))) is expected
         assert page.evaluate('window.sent===true') is expected
     finally:page.close()
 

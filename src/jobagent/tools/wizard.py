@@ -35,6 +35,8 @@ ICIMS_STEP_JS = r"""() => {
      new Set(steps.map(s=>s.current)).size!==total||steps.some(s=>s.current<1||s.current>total))return null;
   const current=steps.find(s=>s.active),last=steps.find(s=>s.current===total);
   return {...current,final_label:last.label,
+    profile_continuation:/^candidate profile$/i.test(current.label)&&steps.some(s=>
+      s.current>current.current&&/^(?:candidate|job specific|application) questions$/i.test(s.label)),
     final_confirmation:/^(?:confirm|review)(?: your| my| the)? application$/i.test(last.label)};
 }"""
 
@@ -54,8 +56,9 @@ def icims_step(page):
 def advance_icims_intermediate(page, view):
     """Save an explicitly nonterminal iCIMS step; never click the final confirmation action.
 
-    The tracker must name a later Confirm/Review Application step. The selected
-    control must post its own form to this same job document, without overrides.
+    Generic Submit requires a later Confirm/Review Application step. A narrowly
+    named profile save can also precede explicit candidate questions. The control
+    must post its own form to this same job document, without overrides.
     """
     from jobagent.tools import challenge
     challenge.guard(page)
@@ -64,7 +67,10 @@ def advance_icims_intermediate(page, view):
         for button in forms._visible_buttons(view,text):
             try:
                 safe=button.evaluate('(button)=>{const step=('+ICIMS_STEP_JS+r''')();
-                  if(!step||!step.final_confirmation||step.current>=step.total)return false;
+                  if(!step||step.current>=step.total)return false;
+                  const caption=(button.innerText||button.value||'').trim();
+                  if(!step.final_confirmation&&!(step.profile_continuation&&
+                    /^(?:update|submit) profile$/i.test(caption)))return false;
                   const form=button.form;
                   if(!form||(form.getAttribute('method')||'get').toLowerCase()!=='post'||button.hasAttribute('formaction')||
                      button.hasAttribute('formtarget')||button.hasAttribute('formmethod')||
