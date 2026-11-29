@@ -1744,6 +1744,12 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
             raise challenge.Blocked("Form changed after verification; field requires review")
         f = matches[0]
     frame, loc = view.frames[f.frame], locate(view, f)
+    if HUMAN_CHECK.search(f.label):
+        # A completed human check may be read back, but never answered or
+        # changed by an automated writer, including a text-based initials check.
+        current = ('checked' if loc.is_checked() else '') if f.kind=='checkbox' else loc.input_value() if f.kind in TEXT_KINDS else ''
+        if current.strip() and current.strip()==str(answer).strip():return current
+        raise FillError('Human verification must be completed by the candidate in the browser; automated changes are disabled')
     if f.kind=='combobox' and f.multiple:answer='; '.join(selection_parts(answer,f.label))
     tagged=loc.get_attribute('data-jf')
     if tagged is not None and tagged.isdigit() and int(tagged)!=f.id:f=replace(f,id=int(tagged))
@@ -2214,7 +2220,7 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
 # --- buttons -------------------------------------------------------------------------------------------------------
 
 HUMAN_CHECK = re.compile(r"(?i)\bI'?\s?a?m a human\b|\bI am (a )?human\b|verify (that )?you('re| are) (a )?human|"
-                         r"not a robot")
+                         r"not a robot|\bconfirm\b.{0,80}\bcompleted by (?:a )?human\b")
 
 
 def human_check(page: Page) -> str:

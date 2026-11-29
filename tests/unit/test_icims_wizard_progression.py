@@ -119,3 +119,24 @@ def test_embedded_three_step_flow_saves_profile_and_questions_but_stops_at_confi
         assert forms.advance(page,forms.read_page(page)) is None
         assert len(posts)==2
     finally:page.close()
+
+
+@pytest.mark.parametrize('current,caption,external,expected',[
+    (2,'Submit',False,True),(3,'Submit',False,True),
+    (2,'Submit Questions',False,True),(2,'Submit Application',False,False),
+    (2,'Submit',True,False),(4,'Submit',False,False),(5,'Submit',False,False),
+])
+def test_early_profile_questions_can_save_only_before_explicit_job_questions(chrome,current,caption,external,expected):
+    labels=['Candidate Profile','Candidate Questions','EEO','Job Specific Questions','Voluntary Disclosure Forms']
+    steps=''.join(f'<li id="Step_{i}" class="iCIMS_Steps_{"Current" if i==current else "NotCurrent"}">'
+        f'Step {i} of 5. {label}({"Current" if i==current else "Incomplete"} Step)</li>'
+        for i,label in enumerate(labels,1))
+    action='https://other.example.test/jobs/42/role/candidate' if external else URL
+    html=f'<ol>{steps}</ol><form method=post action="{action}"><label>Qualified<select><option>Yes</option></select></label><button>{caption}</button></form>'
+    html+='<script>document.querySelector("form").onsubmit=e=>{e.preventDefault();window.sent=true}</script>'
+    page=chrome.new_page()
+    try:
+        page.route('**/*',lambda r:r.fulfill(content_type='text/html',body=html));page.goto(URL)
+        assert bool(forms.advance(page,forms.read_page(page))) is expected
+        assert page.evaluate('window.sent===true') is expected
+    finally:page.close()

@@ -37,8 +37,26 @@ ICIMS_STEP_JS = r"""() => {
   return {...current,final_label:last.label,
     profile_continuation:/^candidate profile$/i.test(current.label)&&steps.some(s=>
       s.current>current.current&&/^(?:candidate|job specific|application) questions$/i.test(s.label)),
+    early_questions:/^(?:candidate questions|eeo)$/i.test(current.label)&&steps.some(s=>
+      s.current>current.current&&/^job specific questions$/i.test(s.label)),
     final_confirmation:/^(?:confirm|review)(?: your| my| the)? application$/i.test(last.label)};
 }"""
+
+
+ICIMS_SAVE_JS = '(button)=>{const step=('+ICIMS_STEP_JS+r''')();
+  if(!step||step.current>=step.total)return false;
+  const caption=(button.innerText||button.value||'').trim();
+  if(!step.final_confirmation&&!(step.profile_continuation&&
+    /^(?:update|submit) profile$/i.test(caption))&&!(step.early_questions&&
+    /^submit(?: answers| questions)?$/i.test(caption)))return false;
+  const form=button.form;
+  if(!form||(form.getAttribute('method')||'get').toLowerCase()!=='post'||button.hasAttribute('formaction')||
+     button.hasAttribute('formtarget')||button.hasAttribute('formmethod')||
+     !['','_self'].includes(form.getAttribute('target')||''))return false;
+  const action=new URL(form.getAttribute('action')||location.href,document.baseURI),here=new URL(location.href);
+  return action.protocol==='https:'&&action.origin===here.origin&&
+    action.pathname===here.pathname&&/^\/jobs\/\d+(?:\/|$)/.test(here.pathname);
+}'''
 
 
 def icims_step(page):
@@ -53,12 +71,30 @@ def icims_step(page):
     return found[0] if len(found)==1 else None
 
 
+def _pending_icims_profile_save(page):
+    """Observe a disabled, owned profile POST; never click or infer completion."""
+    step=icims_step(page)
+    if not step or not step.get('profile_continuation'):return False
+    script=r'''() => [...document.querySelectorAll('button,input[type=submit]')].some(button => {
+      const r=button.getBoundingClientRect();
+      return button.matches(':disabled')&&r.width>0&&r.height>0&&
+        /^(?:update|submit) profile$/i.test((button.innerText||button.value||'').trim())&&
+        ('''+ICIMS_SAVE_JS+''')(button);
+    })'''
+    for frame in getattr(page,'frames',()):
+        try:
+            if re.match(r'^/jobs/\d+(?:/|$)',urlsplit(frame.url).path) and frame.evaluate(script):return True
+        except Exception:continue
+    return False
+
+
 def advance_icims_intermediate(page, view):
     """Save an explicitly nonterminal iCIMS step; never click the final confirmation action.
 
-    Generic Submit requires a later Confirm/Review Application step. A narrowly
-    named profile save can also precede explicit candidate questions. The control
-    must post its own form to this same job document, without overrides.
+    Generic Submit requires a later Confirm/Review Application or job-specific
+    questionnaire. A narrowly named profile save can precede candidate questions.
+    Disclosure forms alone do not prove that Submit is an intermediate save.
+    The control must post to this same job document, without overrides.
     """
     from jobagent.tools import challenge
     challenge.guard(page)
@@ -66,19 +102,7 @@ def advance_icims_intermediate(page, view):
         if not re.fullmatch(r'(?:update profile|submit profile|submit(?: answers| questions)?)',text.strip(),re.I):continue
         for button in forms._visible_buttons(view,text):
             try:
-                safe=button.evaluate('(button)=>{const step=('+ICIMS_STEP_JS+r''')();
-                  if(!step||step.current>=step.total)return false;
-                  const caption=(button.innerText||button.value||'').trim();
-                  if(!step.final_confirmation&&!(step.profile_continuation&&
-                    /^(?:update|submit) profile$/i.test(caption)))return false;
-                  const form=button.form;
-                  if(!form||(form.getAttribute('method')||'get').toLowerCase()!=='post'||button.hasAttribute('formaction')||
-                     button.hasAttribute('formtarget')||button.hasAttribute('formmethod')||
-                     !['','_self'].includes(form.getAttribute('target')||''))return false;
-                  const action=new URL(form.getAttribute('action')||location.href,document.baseURI),here=new URL(location.href);
-                  return action.protocol==='https:'&&action.origin===here.origin&&
-                    action.pathname===here.pathname&&/^\/jobs\/\d+(?:\/|$)/.test(here.pathname);
-                }''')
+                safe=button.evaluate(ICIMS_SAVE_JS)
                 if safe:
                     forms._press(page,button)
                     return text
@@ -124,10 +148,14 @@ def field_key(f) -> tuple:
 
 
 def step_marker(page) -> tuple:
+    markers=[]
     try:
-        return tuple(sorted(page.evaluate(STEP_JS)))
+        markers.extend(page.evaluate(STEP_JS))
     except Exception:          # a page in the middle of navigation: no marker this time
-        return ()
+        pass
+    if stage:=icims_step(page):
+        markers.append(f"icims:{stage['current']}/{stage['total']}:{stage['label']}")
+    return tuple(sorted(markers))
 
 
 def state_of(page, view) -> PageState:
@@ -162,13 +190,17 @@ def wait_for_progress(page, before: PageState, *, attempts: int = 10, wait_ms: i
     """After clicking Next: wait for the next step to load (Workday shows a placeholder first). Returns
     (verdict, view, state, why); `verdict` is "advanced" or "same" (the site refused, or answered with an error banner)."""
     view, state, verdict, why = None, before, "same", "nothing changed"
-    for _ in range(attempts):
+    pending_waits=0
+    for attempt in range(attempts+10 if attempts>0 else 0):
         page.wait_for_timeout(wait_ms)
         view = forms.read_page(page)
         state = state_of(page, view)
         verdict, why = judge(before, state)
         if view.errors or (verdict == "advanced" and (view.fields or any(forms.NEXT.search(b) or forms.SUBMIT.search(b) for b in view.buttons))):
             break
+        if attempt+1>=attempts:
+            if pending_waits>=10 or not _pending_icims_profile_save(page):break
+            pending_waits+=1  # bounded server/verification wait; never dispatch the save again
     page.wait_for_timeout(settle_ms)
     view = forms.read_page(page)
     state = state_of(page, view)
