@@ -371,7 +371,12 @@ FIELDS_JS = r"""(start) => {
       !!multi ||
       (!!e.closest('[data-uxi-widget-type=multiselect]')&&/\bskills\b|(?:select|check|choose) all/i.test(f.label));
     f.required=!!f.required || required(e,f.label);
-    f.calendar=e.type!=='date' && e.tagName==='INPUT' &&
+    // A picker whose own placeholder advertises month and year but no day
+    // (Workable's MM/YYYY) is a month field, never a day calendar: choosing a
+    // day there would invent one. Full-day pickers keep the calendar path.
+    const advertised=(e.placeholder||'').trim();
+    const monthOnly=/\bMM\b/i.test(advertised) && /\bYY(?:YY)?\b/i.test(advertised) && !/\bDD\b/i.test(advertised);
+    f.calendar=e.type!=='date' && e.tagName==='INPUT' && !monthOnly &&
       (!!e.closest('.react-datepicker-wrapper,[data-datepicker]') || /(?:^|[\s_-])(?:datepicker|date-picker|input[-_]date|date[-_]input)(?:[\s_-]|$)/i.test(e.className||''));
     if(f.calendar && !f.format)f.format='YYYY-MM-DD';
     if(!f.format && /\b(MM|YYYY|YY|DD)\b/i.test(e.placeholder||''))f.format=e.placeholder;
@@ -585,6 +590,58 @@ FIELDS_JS = r"""(start) => {
       }
     }
     adds.push({id: adds.length, text: tx, section: ownedSection, help}); }
+  // Inline single-editor collections (observed on Workable's Education): a
+  // bare "+ Add" control whose accessible name states the entity sits beside
+  // that collection's own caption. One Add opens ONE editor; its local Update
+  // collapses the editor into an owned summary card (LI of DL/DT/DD). These are
+  // never directly repeated rows, so they never enter the generic Add queue.
+  const collections=[];
+  const entityCaption=t=>clean(t).replace(/\s*\((?:optional|required)\)\s*$/i,'').replace(/\s*[*✱]\s*$/,'').trim().toLowerCase();
+  for (const b of all('button, [role=button]')) {
+    if (b.hasAttribute('data-jf-add') || b.hasAttribute('data-jf')) continue;   // directly repeated rows keep their own path
+    const intent=clean(b.getAttribute('aria-label')).match(/^add (education)$/i);
+    // Workable disables Add while its single editor is open: the collection
+    // stays owned and readable, but a disabled Add is never clicked.
+    if (!intent || !/^\+?\s*add$/i.test(clean(b.innerText)) || !vis(b) || !shown(b)) continue;
+    const addEnabled=!b.disabled && b.getAttribute('aria-disabled')!=='true';
+    const entity=intent[1].toLowerCase();
+    let header=null, cap=null;
+    for (let a=b.parentElement, k=0; a && k<3 && !a.matches('form,body,html'); a=a.parentElement, k++) {
+      const caps=[...a.querySelectorAll('p,h2,h3,h4,h5,h6,legend,label,[role=heading]')]
+        .filter(x=>!x.contains(b) && vis(x) && entityCaption(caption(x))===entity);
+      if (caps.length>1) break;
+      if (caps.length===1) { header=a; cap=caps[0]; break; }
+    }
+    const owner=header && header.parentElement;
+    if (!owner || owner.matches('form,body,html') || owner.querySelector('input[type=file]')) continue;
+    const named=[...owner.querySelectorAll('button,[role=button]')].filter(x=>/^add\b/i.test(clean(x.getAttribute('aria-label'))));
+    if (named.length!==1) continue;
+    const ownerKey='collection:'+entity+':'+(cap.id || 'caption');
+    b.setAttribute('data-jf-collection-add', ownerKey);
+    owner.setAttribute('data-jf-collection-owner', ownerKey);   // re-checked at dispatch: the action must still be inside it
+    const cards=[...owner.querySelectorAll('li')].filter(li=>vis(li) && !li.querySelector(CONTROLS)).map((li,index)=>{
+      const components=[...li.querySelectorAll('dl')].map(dl=>{
+        const dt=dl.querySelectorAll('dt'), dd=dl.querySelectorAll('dd');
+        return dt.length===1 && dd.length===1 ? {label: clean(caption(dt[0])), value: clean(caption(dd[0]))} : null; });
+      const actions=[...li.querySelectorAll('button,[role=button],a')].map(x=>clean(x.getAttribute('aria-label') || x.innerText)).filter(Boolean);
+      return {index, components: components.filter(Boolean), malformed: components.some(x=>!x), actions}; });
+    const carded=new Set([...owner.querySelectorAll('li dl')]);
+    const stray=[...owner.querySelectorAll('dl')].filter(x=>!carded.has(x)).length;
+    const editor=[...owner.querySelectorAll(CONTROLS)].filter(c=>!header.contains(c) && !c.closest('li') && !concealed(c) && vis(c));
+    const draftIds=new Set(editor.map(c=>c.getAttribute('data-jf')).filter(x=>x!==null));
+    const unread=editor.filter(c=>c.getAttribute('data-jf')===null).length;
+    const actions=[...owner.querySelectorAll('button,[role=button]')].filter(x=>!header.contains(x) && !x.closest('li') && vis(x) && shown(x));
+    const updates=actions.filter(x=>/^(?:update|save)$/i.test(clean(x.innerText || x.getAttribute('aria-label'))));
+    const cancels=actions.filter(x=>/^cancel$/i.test(clean(x.innerText || x.getAttribute('aria-label'))));
+    // A submitter would send the application, never save one local row.
+    const submits=x=>x.tagName==='BUTTON' && !!x.form && x.type!=='button';
+    if (updates.length===1 && !submits(updates[0]) && editor.length) updates[0].setAttribute('data-jf-collection-update', ownerKey);
+    const unbound=intent[1][0].toUpperCase()+intent[1].slice(1).toLowerCase()+' (unbound inline editor)';
+    for (const f of out) if (draftIds.has(String(f.id))) { f.collection=ownerKey; f.section=unbound; }
+    collections.push({key: ownerKey, entity, caption: clean(caption(cap)), optional: /\(optional\)/i.test(caption(cap)),
+      add_submits: submits(b), add_enabled: addEnabled, editor_open: editor.length>0, editor_fields: [...draftIds].map(Number), unread_editor_controls: unread,
+      update_count: updates.length, update_submits: updates.some(submits), cancel_count: cancels.length, cards, stray_summaries: stray});
+  }
   const successfulUploadAlert=e=>{
     if(e.getAttribute('role')!=='alert' || e.getAttribute('aria-invalid')==='true' || e.getAttribute('aria-busy')==='true')return false;
     // Informational upload toasts are not validation errors. Attachment bytes
@@ -644,7 +701,7 @@ FIELDS_JS = r"""(start) => {
     const r = h.getBoundingClientRect();
     if (r.width >= 120 && r.height >= 24) opaque.push(h.tagName.toLowerCase());
   }
-  return {shadowRoots: roots.length - 1, shadowFields, opaque: [...new Set(opaque)].slice(0, 10), fields: out, next: n, adds, buttons: [...new Set(buttons)].slice(0, 60), errors: [...new Set(errors)].slice(0, 20), headings};
+  return {shadowRoots: roots.length - 1, shadowFields, opaque: [...new Set(opaque)].slice(0, 10), fields: out, next: n, adds, collections, buttons: [...new Set(buttons)].slice(0, 60), errors: [...new Set(errors)].slice(0, 20), headings};
 }""".replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS)
 
 
@@ -677,6 +734,7 @@ class Field:
     source_other_only: bool = False
     source_parent_value: str = ''
     initial_value: str | None = None  # original generated application metadata; never generic evidence for personal answers
+    collection: str = ''   # key of the inline single-editor collection whose open editor owns this control
 
     def brief(self) -> str:
         opts = ""
@@ -729,6 +787,7 @@ class PageView:
     frames: dict[int, Frame]
     adds: list[dict] = field(default_factory=list)
     coverage: Coverage = field(default_factory=Coverage)
+    collections: list[dict] = field(default_factory=list)   # inline single-editor collections and their saved summary cards
 
 
 READABLE_FRAME = ("http", "about:srcdoc", "about:blank", "data:", "blob:")
@@ -809,7 +868,7 @@ def merge_linked_uploads(fields: list) -> list:
 
 def read_page(page: Page) -> PageView:
     """Every visible field on the page and in its iframes, numbered across frames, plus how much of the page was read."""
-    fields, buttons, errors, headings, frames, n, adds = [], [], [], [], {}, 0, []
+    fields, buttons, errors, headings, frames, n, adds, collections = [], [], [], [], {}, 0, [], []
     cov = Coverage()
     read, challenge = classify_frames(page)
     cov.challenge_frames = [_where(f.url) for f in challenge]
@@ -820,8 +879,10 @@ def read_page(page: Page) -> PageView:
                 if hasattr(getattr(page, 'context', None), 'new_cdp_session'):
                     from jobagent.tools.shadow import prepare
                     prepare(f)
-                f.evaluate("() => { const w = r => { r.querySelectorAll('[data-jf], [data-jf-opt], [data-jf-add]').forEach(e => "
-                           "{e.removeAttribute('data-jf'); e.removeAttribute('data-jf-opt'); e.removeAttribute('data-jf-add')}); "
+                f.evaluate("() => { const w = r => { r.querySelectorAll('[data-jf], [data-jf-opt], [data-jf-add], [data-jf-collection-add], "
+                           "[data-jf-collection-update], [data-jf-collection-owner]').forEach(e => {e.removeAttribute('data-jf'); "
+                           "e.removeAttribute('data-jf-opt'); e.removeAttribute('data-jf-add'); e.removeAttribute('data-jf-collection-add'); "
+                           "e.removeAttribute('data-jf-collection-update'); e.removeAttribute('data-jf-collection-owner')}); "
                            "r.querySelectorAll('*').forEach(h => { const s=h.shadowRoot||window.__jobagentClosedRoots?.get(h); if(s)w(s); }); }; w(document); }")
                 snap = f.evaluate(FIELDS_JS, n)
                 break
@@ -854,8 +915,10 @@ def read_page(page: Page) -> PageView:
                                 identity=x.get('identity',''),frame_identity=x.get('frame_identity',''),invalid=bool(x.get('invalid')),
                                 calendar=bool(x.get('calendar')),locator_ref=x.get('locator_ref',''),
                                 options_state=x.get('options_state','partial' if x['kind']=='combobox' else 'complete'),
-                                option_values=x.get('option_values',[]),initial_value=x.get('initial_value')))
+                                option_values=x.get('option_values',[]),initial_value=x.get('initial_value'),
+                                collection=x.get('collection','')))
         adds += [{**a, "frame": k} for a in snap.get("adds", [])]
+        collections += [{**c, "frame": k} for c in snap.get("collections", [])]
         buttons += snap["buttons"]
         errors += snap["errors"]
         headings += snap["headings"]
@@ -879,7 +942,7 @@ def read_page(page: Page) -> PageView:
             k2 = (g.frame, g.label.rsplit(" / ", 1)[-1])
             g.slot, seen[k2] = seen.get(k2, 0), seen.get(k2, 0) + 1
     return PageView(fields, list(dict.fromkeys(buttons)), list(dict.fromkeys(errors)), list(dict.fromkeys(headings)),
-                    frames, adds, cov)
+                    frames, adds, cov, collections)
 
 
 # --- option matching ------------------------------------------------------------------------------------------------
@@ -1352,6 +1415,16 @@ def fill_calendar(page,view,f,answer):
         nav.click(timeout=3000);page.wait_for_timeout(100)
     page.keyboard.press('Escape')
     raise FillError('No unique accessible day for the source-backed date')
+
+
+def month_year_mask(fmt: str, answer: str) -> bool:
+    """A month-and-year-only format (MM/YYYY, MM-YYYY, YYYY/MM, MM/YY) and an answer already rendered in exactly that shape."""
+    fmt = (fmt or '').strip().upper()
+    if not re.fullmatch(r'MM[/.\- ]YY(?:YY)?|YYYY[/.\- ]MM', fmt):
+        return False
+    pattern = re.sub(r'YYYY|YY|MM', lambda m: {'YYYY': r'\d{4}', 'YY': r'\d{2}', 'MM': r'(?:0[1-9]|1[0-2])'}[m[0]],
+                     re.escape(fmt).replace('\\-', '-'))
+    return bool(re.fullmatch(pattern, (answer or '').strip()))
 
 
 def locate(view: PageView, f: Field):
@@ -1939,6 +2012,18 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
                 return current
         loc.fill(answer, timeout=8000)
         loc.blur() if hasattr(loc, "blur") else None
+        if f.kind == 'text' and month_year_mask(f.format, answer):
+            # A masked month-year picker (Workable's MM/YYYY) discards a value
+            # inserted at once but keeps the SAME value typed key by key. Retry
+            # once with real keystrokes; never pick a day or alter the value.
+            shown = loc.input_value()
+            if shown != answer:
+                if shown:
+                    loc.fill('', timeout=8000)
+                    if loc.input_value():
+                        raise FillError('The month-year field kept a different value and could not be cleared')
+                loc.press_sequentially(answer, delay=40, timeout=8000)
+                loc.press('Tab', timeout=8000)
         return answer
     if f.kind == "date_parts":  # Workday's date: click its first box and type the digits; it moves on by itself
         digits = re.sub(r"\D", "", answer)

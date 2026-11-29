@@ -438,6 +438,15 @@ def fill_page(page,ctx,files,model,log,record,page_no,env,known=None,errors=()):
         if f.kind=='password' and forms.has_value(f):
             row['flag']=''  # presence only; never expose or claim source-verification of the secret
         record.append(row);done[key(f)]=row
+    # A closed inline editor leaves no controls, only its saved summary card.
+    # Its verified values stay in the report, re-read from that card now.
+    inline=getattr(filler,'inline',None)
+    if inline is not None:
+        inline_rows,inline_blockers=inline.report_rows(filler.step,view,filler.facts,page_no)
+        record.extend(inline_rows)
+        missing=[x for x in inline_blockers if x not in result['blockers']]
+        if missing:
+            result.update(state='blocked',ready=False,blockers=result['blockers']+missing)
     # A widget can disappear after dispatch, and its native required marker may
     # be absent even when the visible form requires a resume. Neither situation
     # makes a provided, recognised document optional to our verification.

@@ -39,6 +39,8 @@ def read_view(page):
                 (g.frame,norm(g.section),norm(g.label),g.kind)==semantic for g in view.fields)==1:
             f.identity='question:'+repr(semantic[1:])
     number_repeated_rows(view)
+    from .inline_collections import bind
+    bind(page,view)
     return view
 
 
@@ -275,6 +277,12 @@ class PlannedFiller:
         self.lookup_resolver=None;self.lookup_cache={}
         self.dom_reads=0;self.routes=[];self.technical_failures={};self.session_facts={};self.session_fact_steps={}
         self.record_contexts={}
+
+    def inline_collections(self):
+        """Receipts and open-editor bindings of inline single-editor collections (Workable-style Education)."""
+        from .inline_collections import InlineCollections
+        if getattr(self,'inline',None) is None:self.inline=InlineCollections()
+        return self.inline
 
     def _report_progress(self, view):
         # Observability must never turn an accepted field into a fill failure.
@@ -600,8 +608,14 @@ class PlannedFiller:
             if any(norm(f.label) and norm(f.label) in norm(e) for e in errors):
                 self.cache.pop(key(f),None);self.rendered.pop(key(f),None)
         live=self.live_view_class(page,read_view);self._live=live
+        inline=self.inline_collections();inline_start=inline.actions
         try:
-            for round_no in range(max_rounds):
+            round_no=-1
+            while True:
+                round_no+=1
+                # Each inline Add/Update is clicked at most once per record; only
+                # the actions taken during THIS fill extend its round budget.
+                if round_no>=max_rounds+(inline.actions-inline_start):break
                 view=live.capture()
                 from jobagent.tools import disclosures
                 if disclosures.expand(page,view,getattr(self,'log',lambda _:None)):
@@ -717,7 +731,12 @@ class PlannedFiller:
                     return forms.same_value(self.rendered.get(key(f),decision.value),f.value,f.kind,f.label,f.multiple)
                 # A password is never filled or asked about: on an application page that merely contains account fields they stay for the candidate
                 todo=[f for f in view.fields if f.kind!='password' and not unchanged(f) and self.failures.get(key(f),0)<2]
+                # An inline editor not opened for a known source record is never filled.
+                todo=[f for f in todo if not inline.excluded(f)]
                 self.trace(ev='round',n=round_no,fields=len(view.fields),todo=len(todo),labels=[f.label[:24] for f in todo][:14])
+                # Save a fully verified inline editor with its own Update, or
+                # open the next source record's editor (after any resume upload).
+                if inline.step(self,page,live,view,todo,unchanged,pending_resume):continue
                 if todo or potential:
                     forms.discover_options(page,view,fields=todo)
                     live.remember_options(todo)
@@ -918,6 +937,9 @@ class PlannedFiller:
                 if unknown:
                     self.save_unresolved_evidence(page,[x for x in inventory['fields'] if x['label'] in unknown])
                     return self.result('blocked',records,started,['unresolved potential field: '+x for x in unknown])
+                # Closed inline rows are re-read from their saved cards against the current source.
+                _,inline_blockers=inline.verify(self.step,view,self.facts)
+                if inline_blockers:return self.result('blocked',records,started,inline_blockers)
                 if not advance_pages:return self.result('page_complete',records,started,[])
                 before=wizard.state_of(page,view)
                 if forms.advance(page,view):
@@ -947,6 +969,9 @@ class PlannedFiller:
 
     def result(self,state,records,started,blockers):
         failures=list(getattr(self,'_row_failures',[]))
+        inline=getattr(self,'inline',None)
+        if inline is not None:
+            failures+=[inline.label(ident)+': '+reason for (step,ident),reason in inline.failed.items() if step==self.step]
         if failures:                     # a page missing entries is never complete or ready, whatever else was filled
             blockers=[*blockers,*[x for x in failures if x not in blockers]]
             if state in ('review','page_complete'):state='blocked'
