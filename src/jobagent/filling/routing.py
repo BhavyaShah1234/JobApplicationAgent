@@ -132,7 +132,22 @@ class Route:
 
 
 def field_family(field):
-    """Use explicit office guidance to disambiguate a bare contact-style Location."""
+    """Disambiguate generic captions from their own guidance and offered choices.
+
+    Args:
+        field: The owned control's caption, section, help and offered options.
+
+    Returns:
+        Its question family; contextual status recognition requires the actual
+        status choices, rather than a demographic heading alone.
+    """
+    options={norm(o) for o in field.options}
+    if (family(field.label)=='other' and field.kind in ('radio','checkboxes','select','combobox')
+            and 'disability' in norm(field.section+' '+field.help)
+            and {'yes i have a disability or have had one in the past',
+                 'no i do not have a disability and have not had one in the past'} <= options
+            and any(forms.is_disclosure_refusal(o) for o in field.options)):
+        return 'disability'
     if norm(field.section)=='position details':
         if norm(field.label)=='position title':return 'posting_title'
         if re.fullmatch(r'application date (?:month|day|year)',norm(field.label)):return 'application_date'
@@ -399,9 +414,16 @@ def candidates(field,facts):
         date_facts=[x for x in allowed if x.id.endswith(('/end','/to') if end else ('/start','/from'))]
         if date_facts:return date_facts
     exact=[x for x in allowed if norm(field.label) in [norm(a) for a in x.aliases]]
+    sheet=[x for x in exact if x.id.startswith('application.answer.')]
+    if sheet:return sheet
+    if kind in ('gender','race','veteran','disability','hispanic'):
+        current=[x for x in allowed if x.source.startswith('applicant/') and not x.record
+                 and fact_family(x)==kind and same_qualification(field,x)]
+        if current:
+            # An old exact-caption learned reply must not hide the current
+            # same-purpose profile preference, including an explicit opt-out.
+            return current
     if exact:
-        sheet=[x for x in exact if x.id.startswith('application.answer.')]
-        if sheet:return sheet
         if kind in PURPOSE_BOUND:
             # An observed alias is not permission to hide a conflicting global
             # declaration covering exactly the same predicate and parameters.
