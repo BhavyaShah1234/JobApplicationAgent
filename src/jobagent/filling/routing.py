@@ -517,6 +517,35 @@ def route(field,facts):
 def resolve_routed(field,facts,route_info=None):
     r=route_info or route(field,facts);bank={x.id:x for x in facts};selected=[bank[i] for i in r.fact_ids]
     owner=[x for x in selected if x.authority=='owner']
+    q=norm(field.label)
+    if (r.family=='immigration_support' and not owner and 'sponsor' in q
+            and re.search(r'\bnow\b.*\bor\b.*\bfuture\b',q)
+            and not re.search(r'\b(?:not|never|without|no)\b',q)
+            and not expanded_immigration_support(field.label)):
+        # A visa need proves SOME employer support is needed in this combined
+        # period. A visa No cannot exclude OPT paperwork. Exact support answers
+        # above retain precedence; narrower periods require their own evidence.
+        timed={}
+        for fact in facts:
+            name=norm(fact.aliases[0]) if fact.aliases else ''
+            if (fact.authority!='owner' or fact.record or fact.instructions or entity_scope(fact.section)
+                    or not fact.source.startswith('applicant/') or fact_family(fact)!='sponsorship'
+                    or not re.search(r'\b(?:will|do|would) you\b',name)
+                    or re.search(r'\b(?:not|never|without|no|ever|past|previous|formerly|prior|ago)\b',name)
+                    or expanded_immigration_support(name) or norm(fact.value) not in {'yes','no','true','false'}):continue
+            period=('now' in name.split(),'future' in name.split())
+            if any(period):timed.setdefault(period,[]).append(fact)
+        if any(len({norm(f.value) in {'yes','true'} for f in group})>1 for group in timed.values()):
+            return Decision(None,reason='conflicting owner declarations')
+        periods={p:norm(group[0].value) in {'yes','true'} for p,group in timed.items()}
+        if ((periods.get((True,True)) is False and any(v for p,v in periods.items() if p!=(True,True)))
+                or (periods.get((True,True)) is True and periods.get((True,False)) is False
+                    and periods.get((False,True)) is False)):
+            return Decision(None,reason='conflicting owner declarations')
+        positive=[f for group in timed.values() for f in group if norm(f.value) in {'yes','true'}]
+        if positive:
+            return Decision(choice(field,['Yes']),'; '.join(f.source for f in positive),
+                            ','.join(f.id for f in positive),'owner sponsorship Yes entails named now-or-future support')
     if r.family=='job_locality':
         from .locality import POLICY_ID,DECLARATION_PREFIX
         policy=any(x.id==POLICY_ID and x.value=='selected_application_address' for x in owner)

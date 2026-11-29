@@ -927,7 +927,7 @@ def enforce(todo: list[forms.Field], answers: dict, ctx: dict, log) -> None:
     company = ctx.get("_jd", {}).get("company", "")
     from jobagent.filling.facts import compile_facts,resolve as resolve_fact
     evidence=compile_facts(ctx.get('_applicant') or {},ctx.get('_jd_text',''),ctx.get('TODAY',''))
-    from jobagent.filling.routing import route,resolve_routed,personal_facts,answer_sheet_facts,contact_party
+    from jobagent.filling.routing import family,route,resolve_routed,personal_facts,answer_sheet_facts,contact_party
     application_facts=answer_sheet_facts(ctx.get('ANSWERS_FOR_THIS_APPLICATION',''))
     from jobagent.filling import locality
     application_facts+=locality.declarations(ctx,todo)
