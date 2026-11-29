@@ -83,7 +83,7 @@ def application_only(question: str) -> bool:
 
 def reusable(entry: dict, question: str = '') -> bool:
     """Explicit instructions can evaluate each JD; an old aggregate literal cannot."""
-    return bool(entry.get('instructions')) or not any(application_only(q) for q in
+    return bool(entry.get('instructions')) or not any(application_only(q) or _clean(q) in {'type','number'} for q in
         [question, entry['question'], *(entry.get('seen') or [])])
 
 
@@ -98,7 +98,7 @@ def add(question: str, options: list[str], answer: str, company: str, portal: st
                 "company": company, "portal": portal, "date": now().strftime("%Y-%m-%d")}
         if policy_context:
             item['policy_context'] = policy_context
-        if application_only(question):
+        if application_only(question) or _clean(question) in {'type','number'}:
             return {**item, 'scope': 'current_application', 'stored': False}
     with _locked():
         entries = [e for e in load() if not (e["question"] == question and e.get("company") == item["company"])]

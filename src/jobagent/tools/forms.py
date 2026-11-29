@@ -757,6 +757,23 @@ def clean_label(label: str) -> str:
     return COUNTER.sub("", label or "").strip()
 
 
+def contact_component_label(label: str, identity: str) -> str:
+    """Disambiguate a bare contact caption using its own authored control ID."""
+    if not identity.startswith('id:'):
+        return label
+    component = re.sub(r'([a-z])([A-Z])', r'\1 \2', identity[3:])
+    component = re.sub(r'[^a-z]+', ' ', component.lower()).strip()
+    caption = label.strip(' *:').casefold()
+    if caption == 'type':
+        if re.search(r'(?:^| )(?:phone|telephone)(?: device)? type$', component):
+            return 'Phone Device Type'
+        if re.search(r'(?:^| )address type$', component):
+            return 'Address Type'
+    if caption == 'number' and re.search(r'(?:^| )(?:phone|telephone) number$', component):
+        return 'Phone Number'
+    return label
+
+
 PLACEHOLDER_VALUE = re.compile(r"(?i)^\s*[-\u2013\u2014 ]*(please\s+)?(select|choose|pick)\b[^a-z0-9]*(an?\s+)?(one|option|answer|value|item)?[^a-z0-9]*[-\u2013\u2014 ]*$")
 
 
@@ -818,7 +835,7 @@ def read_page(page: Page) -> PageView:
             cov.unreadable.append({"url": _where(f.url), "reason": f"section discovery failed: {type(exc).__name__}"})
         n = snap["next"]
         for x in snap["fields"]:
-            fields.append(Field(id=x["id"], kind=x["kind"], label=clean_label(x["label"]), required=bool(x.get("required")),
+            fields.append(Field(id=x["id"], kind=x["kind"], label=contact_component_label(clean_label(x["label"]), x.get('identity','')), required=bool(x.get("required")),
                                 value=x.get("value") or "", options=x.get("options") or [], section=x.get("section", ""),
                                 frame=k, multiple=bool(x.get("multiple")), accept=x.get("accept", ""),
                                 maxlength=x.get("maxlength"), format=x.get("format", ""), help=x.get("help", ""),
