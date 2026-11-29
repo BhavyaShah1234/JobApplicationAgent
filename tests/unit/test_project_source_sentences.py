@@ -280,6 +280,11 @@ def test_a_hidden_ranked_project_with_unbound_prose_is_reported_before_a_layout_
 
 def test_refresh_cannot_leave_an_old_freeform_packet_marked_usable(tmp_path, monkeypatch):
     from test_documents import GOOD_RESUME, assess, job
+    # A truly valid start must carry template provenance: build it from the very template normal_job installs, not ambient DATA_DIR.
+    (tmp_path / "data" / "templates").mkdir(parents=True)
+    (tmp_path / "data" / "templates" / "resume.tex").write_text(TEMPLATE)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    get_settings.cache_clear()
     d = job(tmp_path)
     D.save(d, assess(d, resume=GOOD_RESUME))
     assert D.load(d)["valid"] is True

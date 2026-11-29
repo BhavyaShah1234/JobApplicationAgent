@@ -48,7 +48,7 @@ def normal_job(tmp_path, monkeypatch, state, d=None):
         d = tmp_path / "job"
         d.mkdir()
         (d / "resume.pdf").write_bytes(b"%PDF")
-    (tmp_path / "data" / "templates").mkdir(parents=True)
+    (tmp_path / "data" / "templates").mkdir(parents=True, exist_ok=True)
     (tmp_path / "data" / "templates" / "resume.tex").write_text("%")
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("STATE_DIR", str(tmp_path / "state"))
@@ -96,6 +96,11 @@ def test_evidence_saved_under_another_repository_cannot_stand_in(tmp_path, monke
 @pytest.mark.parametrize("evidence, expected", [(True, "claims a restriction"), (False, "no saved source evidence")])
 def test_refresh_cannot_leave_an_old_bad_packet_marked_usable(tmp_path, monkeypatch, evidence, expected):
     from test_documents import GOOD_RESUME, assess, job
+    # A truly valid start must carry template provenance: build it from the very template normal_job installs, not ambient DATA_DIR.
+    (tmp_path / "data" / "templates").mkdir(parents=True)
+    (tmp_path / "data" / "templates" / "resume.tex").write_text("%")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    get_settings.cache_clear()
     d = job(tmp_path)
     D.save(d, assess(d, resume=GOOD_RESUME))                                  # the build recorded it as valid
     assert D.load(d)["valid"] is True

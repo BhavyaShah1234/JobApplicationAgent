@@ -60,8 +60,11 @@ def test_away_replay_keeps_same_label_answers_bound_to_their_sections(tmp_path):
     from jobagent.tools import presence
     from jobagent.tools.hitl import Hitl
     job = tmp_path / 'outputs' / 'example' / '123'
-    qs = [question(id=7, label='City', section='Work Experience 1', kind='text', help=''),
-          question(id=8, label='City', section='Work Experience 2', kind='text', help='')]
+    # Ordinal rows are replayed only when bound to the actual employer and title (record_context), as the filler sends them.
+    qs = [question(id=7, label='City', section='Work Experience 1', kind='text', help='',
+                   record_context={'type': 'employment', 'employer': 'First Co', 'title': 'First Title'}),
+          question(id=8, label='City', section='Work Experience 2', kind='text', help='',
+                   record_context={'type': 'employment', 'employer': 'Second Co', 'title': 'Second Title'})]
     S.record(job, qs, {S.key_of(qs[0]): 'Tempe', S.key_of(qs[1]): 'Phoenix'})
     current = [{**qs[0], 'id': 30}, {**qs[1], 'id': 47}]
     presence.set_available(False, state_dir=tmp_path)
@@ -72,6 +75,29 @@ def test_away_replay_keeps_same_label_answers_bound_to_their_sections(tmp_path):
     assert not list(h.pending.glob('*.json'))
     assert not (tmp_path / 'hitl' / 'deferrals.jsonl').exists()
 
+
+
+@pytest.mark.parametrize('context', [None, {'type': 'employment', 'employer': 'First Co'},
+                                     {'type': 'employment', 'employer': 'Other Co', 'title': 'First Title'},
+                                     {'type': 'employment', 'employer': 'First Co', 'title': 'Other Title'}])
+def test_away_replay_refuses_the_same_ordinal_row_without_its_saved_employer_and_title(tmp_path, context):
+    """Same label and section number, but the anchor is missing, incomplete or names a different employer/title: not replayed."""
+    from jobagent import progress
+    from jobagent.tools import presence
+    from jobagent.tools.hitl import CandidateAway, Hitl
+    job = tmp_path / 'outputs' / 'example' / '123'
+    saved = question(id=7, label='City', section='Work Experience 1', kind='text', help='',
+                     record_context={'type': 'employment', 'employer': 'First Co', 'title': 'First Title'})
+    S.record(job, [saved], {S.key_of(saved): 'Tempe'})
+    current = {k: v for k, v in saved.items() if k != 'record_context'}
+    if context is not None:
+        current['record_context'] = context
+    current['id'] = 30
+    presence.set_available(False, state_dir=tmp_path)
+    h = Hitl(tmp_path / 'hitl', lambda _: pytest.fail('Away owner must not receive a notification'))
+    with progress.execution(new=True, job_dir=str(job), url='https://example.test/jobs/123'):
+        with pytest.raises(CandidateAway):
+            h.ask('Example application needs these answers. Reply with JSON\n' + json.dumps([current]), timeout_s=.1)
 
 @pytest.mark.parametrize('change', [{'help': 'Including OPT documentation'}, {'options': ['Yes', 'No', 'Some']},
                                     {'required': True}])
@@ -95,14 +121,26 @@ def test_native_filler_replays_distinct_employer_answers_while_owner_is_away(wor
     from jobagent.steps import apply
     from jobagent.tools import forms, presence
     from jobagent.tools.hitl import Hitl
-    world.setup('''<fieldset><legend>Work Experience (1)</legend><label for=a>City</label><input id=a required></fieldset>
-      <fieldset><legend>Work Experience (2)</legend><label for=b>City</label><input id=b required></fieldset>
+    from jobagent.filling.planned import PlannedFiller
+    world.data['Experience'] = [{'question': 'Work history', 'answer': [
+        {'company': 'First Co', 'title': 'First Title'}, {'company': 'Second Co', 'title': 'Second Title'}]}]
+    world.setup('''<fieldset><legend>Work Experience (1)</legend>
+        <label for=e1>Employer</label><input id=e1 value="First Co"><label for=t1>Title</label><input id=t1 value="First Title">
+        <label for=a>City</label><input id=a required></fieldset>
+      <fieldset><legend>Work Experience (2)</legend>
+        <label for=e2>Employer</label><input id=e2 value="Second Co"><label for=t2>Title</label><input id=t2 value="Second Title">
+        <label for=b>City</label><input id=b required></fieldset>
       <button type=button onclick="window.sent=true">Apply</button>''')
     world.page.goto('https://fixture.test/apply')
     fields = forms.read_page(world.page).fields
-    qs = [{name: getattr(f, name) for name in ('id', 'label', 'section', 'kind', 'required', 'options', 'help', 'format')}
-          for f in fields]
+    cities = [f for f in fields if f.label == 'City']
+    # The record context is derived from the employer/title the page shows, exactly as the filler derives it when it asks.
+    qs = [{**{name: getattr(f, name) for name in ('id', 'label', 'section', 'kind', 'required', 'options', 'help', 'format')},
+           'record_context': PlannedFiller([], None).question_record_context(f, fields, prefer_live=False)} for f in cities]
     assert [q['section'] for q in qs] == ['Work Experience 1', 'Work Experience 2']
+    assert [q['record_context'] for q in qs] == [
+        {'type': 'employment', 'employer': 'First Co', 'title': 'First Title'},
+        {'type': 'employment', 'employer': 'Second Co', 'title': 'Second Title'}]
     S.record(world.job, qs, {S.key_of(qs[0]): 'Tempe', S.key_of(qs[1]): 'Phoenix'})
     state = get_settings().state_dir
     presence.set_available(False, state_dir=state)
@@ -113,6 +151,8 @@ def test_native_filler_replays_distinct_employer_answers_while_owner_is_away(wor
     assert result['state'] == 'review', result.get('reason')
     assert world.page.locator('#a').input_value() == 'Tempe'
     assert world.page.locator('#b').input_value() == 'Phoenix'
+    assert [world.page.locator(x).input_value() for x in ('#e1', '#t1', '#e2', '#t2')] == [
+        'First Co', 'First Title', 'Second Co', 'Second Title']
     assert not world.page.evaluate('!!window.sent')
 
 
