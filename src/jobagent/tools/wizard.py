@@ -189,10 +189,14 @@ def judge(before: PageState, after: PageState) -> tuple[str, str]:
 def wait_for_progress(page, before: PageState, *, attempts: int = 10, wait_ms: int = 3000, settle_ms: int = 1500):
     """After clicking Next: wait for the next step to load (Workday shows a placeholder first). Returns
     (verdict, view, state, why); `verdict` is "advanced" or "same" (the site refused, or answered with an error banner)."""
+    from jobagent.tools import challenge
     view, state, verdict, why = None, before, "same", "nothing changed"
     pending_waits=0
     for attempt in range(attempts+10 if attempts>0 else 0):
         page.wait_for_timeout(wait_ms)
+        # A verification opened by Next must use the existing human handler
+        # before the ordinary transition polling budget can expire.
+        challenge.guard(page)
         view = forms.read_page(page)
         state = state_of(page, view)
         verdict, why = judge(before, state)
