@@ -105,9 +105,20 @@ def non_experience_category(text: str) -> str | None:
         The appropriate non-experience category, or None to retain the original.
     """
     low = ' '.join(text.casefold().replace('’', "'").split())
+    # Employer compensation notices can mention experience as a pay factor;
+    # that does not make the notice an applicant qualification.
+    if re.match(r'(?:(?:the|our) )?(?:base )?(?:salary|pay|compensation) range (?:for|is|of)\b',low):
+        return 'benefits'
     if re.search(r'\b(?:\d+(?:\.\d+)?\+?\s+years?|experience\s+(?:with|in|developing)|'
                  r'proficien\w*|expertise|must\b|certif\w*|bachelor\w*|master\w*|degree|knowledge of)\b', low):
         return None
+    if (len(low)<=180 and re.fullmatch(
+            r'(?:[a-z0-9 .,()/\-]+?\s*[-–:]\s*)?[$£€]?\d[\d,.]*k?\s*[-–]\s*'
+            r'[$£€]?\d[\d,.]*k?\s*(?:usd|cad|aud|gbp|eur)\s*'
+            r'(?:annually|yearly|hourly|per (?:year|hour)|a (?:year|hour))\.?',low)):
+        return 'benefits'
+    if re.match(r'(?:we|the company) (?:offer|offers|provide|provides)\b.{0,100}\bbenefits\b',low):
+        return 'benefits'
     if re.match(r'(?:champion|embody|uphold|embrace|exemplify|role model)\b', low) and re.search(
             r'\b(?:cultural principles|(?:company|corporate|organizational|core) values)\b', low):
         # Recruiting values are not evidence of work at the target employer.

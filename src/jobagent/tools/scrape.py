@@ -189,6 +189,21 @@ def _retain_heading_grade(jd: JobDescription, headings: list[str]) -> None:
 
 def _best_text(page: Page, remembered: str | None) -> tuple[str | None, str]:
     """Return (selector, text) of the richest visible block, trying the remembered selector first."""
+    # This published layout keeps recommendations beside the complete posting.
+    # A cached broad container must not make rotating other-job cards part of
+    # extraction context or exact-text ATS fingerprint. Require the own headings.
+    own='#job-detail-body .content'
+    try:
+        narrow=page.locator(own)
+        if (narrow.count()==1 and narrow.is_visible() and
+                not narrow.evaluate("e=>!!e.closest('[hidden],[aria-hidden=true]')")):
+            headings={h.strip().casefold() for h in narrow.locator('h2,h3').all_text_contents()}
+            text=narrow.inner_text(timeout=3000).strip()
+            if ('description' in headings and {'basic qualifications','preferred qualifications'} & headings
+                    and len(text)>=MIN_TEXT):
+                return own,text
+    except Exception:
+        pass  # an absent/changed layout falls back to the ordinary selector search
     tried = ([remembered] if remembered else []) + [s for s in CANDIDATE_SELECTORS if s != remembered]
     best: tuple[str | None, str] = (None, "")
     for sel in tried:
@@ -284,7 +299,7 @@ def completeness_problems(jd: JobDescription, secs: list, labels: dict[int, str]
     """Checks that don't trust the model's own labels."""
     problems = []
     reqs = len(jd.basic_qualifications) + len(jd.preferred_qualifications)
-    labelled = sum(sum(jdtext.non_experience_category(t) is None for t in s.items)
+    labelled = sum(sum(jdtext.non_experience_category(t) is None and not _BOILERPLATE.search(t) for t in s.items)
                    for i, s in enumerate(secs) if labels.get(i) in
                    ("basic_qualifications", "preferred_qualifications"))
     if labelled and reqs < labelled:
@@ -433,7 +448,8 @@ def ground_lists(jd: JobDescription, secs: list, labels: dict[int, str], jd_text
         items = [_BULLET.sub("", t).strip() for t in getattr(jd, cat)]
         setattr(jd, cat, [t for t in dict.fromkeys(items) if t])
     for cat in ("basic_qualifications", "preferred_qualifications", "responsibilities"):
-        kept = [t for t in getattr(jd, cat) if not _BOILERPLATE.search(t)]
+        kept = [t for t in getattr(jd, cat) if not _BOILERPLATE.search(t) and
+                not (cat!='responsibilities' and jdtext.non_experience_category(t)=='benefits')]
         removed += [f"{cat}: boilerplate {t[:60]!r}" for t in getattr(jd, cat) if t not in kept]
         setattr(jd, cat, kept)
     page_lists = {labels.get(i) for i, s in enumerate(secs) if s.items}
@@ -502,7 +518,7 @@ def extraction_source(headings: list[str], header_text: list[str], posting: dict
 
 HEADER_PANES = ['[class*="ashby-job-posting-left-pane"]', ".posting-headline", ".posting-categories",
                 '[data-automation-id="jobPostingHeader"]', '[data-automation-id="locations"]',
-                '[data-automation-id="time"]']
+                '[data-automation-id="time"]', '#job-detail-body .sidebar .associations']
 
 
 def _header_text(page: Page) -> list[str]:
