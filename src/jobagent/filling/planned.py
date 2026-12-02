@@ -452,6 +452,7 @@ class PlannedFiller:
                 'Resolve all questions in one batch using existing fact_id/fact_ids or a supplied document source and exact quote. '
                 'Use value only for applying explicit instructions, composing supported facts, truthful prose, or rendering an equivalent offered option. '
                 'A why/motivation text question requires an explanation in complete sentences; a bare city name or Yes/No does not answer why. '
+                'Follow the harness-generated writing_policy for hiring-team messages, adapting the current-job cover letter when supplied. '
                 'A salary answer must be only the supported amount or range. A blank owner salary with instructions is a rule, not a researched number. '
                 'Use a saved literal, the published JD pay fact under the owner rule, or request the allowed web lookup and cite its actual result. Never estimate without evidence. '
                 'If a bound owner fact has tools allowing an external lookup, you may request lookup="web: query", "place: address" or "maps: origin | destination" instead of a value. '

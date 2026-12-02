@@ -184,6 +184,10 @@ Rules:
   individual values. A combined response includes the name and email.
   Never invent missing names, emails, or employee IDs.
 - A "Cover letter" text box (not an upload): the COVER_LETTER text, as it is (from its greeting to the signature).
+- A "Message to the hiring team" or equivalent interest-in-working-here field: adapt the current-job COVER_LETTER body
+  into a personal first-person message connecting specific supported experience to this role and company. Omit postal headers,
+  generic mission/enthusiasm filler and template placeholders; obey the field's length limit. When COVER_LETTER is empty,
+  compose from the current JD, company research and applicant/resume evidence; never reuse a different job's letter.
 - File fields: value 'resume' for a resume / CV upload, 'cover_letter' for a cover letter upload, '' otherwise.
 - A field with a current value that is already right: repeat it with source already_filled. Wrong: correct it.
 - Answer every listed field id exactly once."""
@@ -308,7 +312,8 @@ def context(job_dir: Path, company: str, docs_dir: Path | None = None) -> dict:
         "JD": jd_for_planning(*posting_text(job_dir)),
         "_jd_text": posting_text(job_dir)[0],
         "COMPANY": (comp.read_text() if comp.exists() else "")[:3000],
-        "COVER_LETTER": cover_letter_text(docs),
+        # Borrowed PDFs are upload fixtures, not a letter for this employer/role.
+        "COVER_LETTER": cover_letter_text(docs) if docs.resolve() == job_dir.resolve() else "",
         # the candidate's own answers for THIS application (application/answers.md, written or edited by them)
         "ANSWERS_FOR_THIS_APPLICATION": (job_dir / "application" / "answers.md").read_text()[:6000]
         if (job_dir / "application" / "answers.md").exists() else "(none)",

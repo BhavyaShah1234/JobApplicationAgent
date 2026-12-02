@@ -212,6 +212,15 @@ class Route:
     reason:str=''
 
 
+def hiring_message(field):
+    """Recognize an applicant's open message to the hiring team, not a declaration about it."""
+    if field.kind not in ('text', 'textarea'):
+        return False
+    caption = norm(field.label)
+    return bool(re.match(r'^(?:your )?(?:message|note) (?:to|for) (?:the )?(?:hiring team|hiring manager|recruiter)\b', caption) or
+                re.match(r'^(?:let (?:the company|us) know|tell (?:the company|the hiring team|us))\b.*\byour interest\b.*\b(?:working|work|joining|join)\b', caption))
+
+
 def field_family(field):
     """Disambiguate generic captions from their own guidance and offered choices.
 
@@ -222,6 +231,7 @@ def field_family(field):
         Its question family; contextual status recognition requires the actual
         status choices, rather than a demographic heading alone.
     """
+    if hiring_message(field):return 'why_company'
     if _profile_platforms(field):return 'portfolio_link'
     caption=norm(field.label)
     guidance=norm(field.help)
@@ -746,6 +756,8 @@ def resolve_routed(field,facts,route_info=None):
             return Decision('NA',origin.source+'; '+job.source,origin.id+','+job.id,'same recorded residence and job city')
         return from_fact(field,origin)
     if r.family in ('why_company','project','technical_experience','technical_interests'):
+        if hiring_message(field):
+            return Decision(None, reason='compose a personalized hiring-team message for this job')
         exact=[x for x in owner if not x.record and not x.instructions and norm(field.label) in map(norm,x.aliases)]
         if len(exact)==1:return from_fact(field,exact[0])
         return Decision(None,reason='contextual narrative composition required')
@@ -929,6 +941,15 @@ def binding_valid(field,bound,value,route_info):
 
 def field_packet(field):
     out=asdict(field)
+    if hiring_message(field):
+        out['writing_policy'] = (
+            'Write a personalized message to this hiring team for the current role. '
+            'Adapt the supplied current-job cover-letter body when present; otherwise compose from the current JD, '
+            'company research and supported applicant/resume experience. Connect specific relevant work to the role '
+            'and a concrete reason for this company. Preserve supplied facts; invent no achievements, figures or relationships. '
+            'Use direct first-person prose, without postal headers or template placeholders. '
+            'Prefer two or three short paragraphs when space permits; obey the field length and word limits. '
+            'A generic enthusiasm/mission paragraph or a message reused for another role is insufficient.')
     # Exact factual matches are resolved locally. When a model is needed, it
     # receives the full available catalogue and its completeness state. A marker
     # asking for a catalogue search without an actual search tool is unusable.
