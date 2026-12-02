@@ -8,6 +8,8 @@ specific application.** Human challenges (CAPTCHA, Cloudflare, phone/Google chec
 > Status is tracked in [`PROJECT_STATUS.md`](PROJECT_STATUS.md) (steps, substeps, limits) and [`PORTAL_VALIDATION.md`](PORTAL_VALIDATION.md)
 > (per-portal evidence). One passing application does not mean every employer on that portal works. Read those before trusting a portal.
 
+**Verification checkpoint — 2 December 2026:** step 7 includes the owner's five-JD review; the skill graph retains its bounded acceptance, and Dayforce/Workable passed their recorded portal matrices. Account/filling coverage remains partial overall; the current ATS panel has four of five numeric scores, so its average is unavailable. SAP's SmartRecruiters flow is incomplete and all SmartRecruiters employers are on hold after an explicit access restriction. The latest fast tier on `5531ec0` returned **3,159 passed, one failed** (a color assertion under `NO_COLOR=1`); the full release suite and production deployment are pending. These are version-bound results, not a claim that the current image is deployed. The status tables linked above hold the detailed evidence and remaining gates.
+
 ## Contents
 1. [How it works](#how-it-works) · 2. [Install](#install) · 3. [Your files](#your-files-what-is-mounted) · 4. [Models and VPN](#models-and-vpn)
 5. [Everyday commands](#everyday-commands) · 6. [Filling strategies and document strategies](#filling-strategies-and-document-strategies)
@@ -47,6 +49,9 @@ scripts/agentctl setup                       # creates .env with a NEW random VA
 if [ ! -f data/applicant.yaml ]; then
   cp data/applicant.example.yaml data/applicant.yaml
 fi                                             # fill your actual files before running jobs
+if [ ! -e asu_contacts.csv ]; then
+  printf 'company,contact_name,contact_email,referral_consent\n' > asu_contacts.csv
+fi                                             # optional contacts; Compose still requires a file to mount
 export OPENAI_API_KEY=...                    # key for the model endpoint; compose refuses to start without it
 scripts/agentctl build                       # host-network build (works behind a VPN); labelled with the commit
 scripts/agentctl up                          # starts container `jobagent`, prints the dashboard address
@@ -54,6 +59,7 @@ scripts/agentctl doctor                      # docker, keys, folders, ports, ima
 ```
 Daily commands: `scripts/agentctl status`, `scripts/agentctl url`, `scripts/agentctl logs`, `scripts/agentctl shell`, `scripts/agentctl down`. Update: `git pull && scripts/agentctl update` (health check, backup,
 build, recreate, smoke test, automatic rollback on failure; refuses while a job is running unless `--force`). More: [`docs/deploy.md`](docs/deploy.md).
+The first container start seeds missing personal files and LaTeX templates from the committed examples without replacing existing files. Fill in `master_profile.yaml`, role/preferences files and both templates before generating documents; seeded examples are not your verified personal information. Keep an existing contact CSV unchanged; the empty header above enables startup without inventing a referrer.
 `VAULT_KEY` lives only in `.env` (mode 600) and your own safe copy; **backups deliberately exclude it**: without it `state/vault.enc` is unreadable.
 
 Ports (127.0.0.1 only): **6080** the agent's browser (noVNC) — where you solve challenges; **8765** the dashboard.
@@ -81,8 +87,8 @@ docker exec -it jobagent jobagent step gmail --existing agent@example.com
 Replace the example email with the agent's mailbox. Gmail uses IMAP/SMTP with an app password; automated Google account creation/sign-in is not a guaranteed feature. Mailbox checks can send real verification mail; they are not offline unit tests.
 
 ## Models and VPN
-Document writers use the ASU Voyager endpoint (`OPENAI_BASE_URL`, OpenAI-compatible; the default writer model is `devstral2-123b`
-via `model_writer`; form planning also defaults to the configured writer. Separate planner/vision/fast/embedding roles are `MODEL_*` in `.env`). Classification and embedding roles can fall back to a
+Document writers use the OpenAI-compatible ASU Voyager endpoint (`OPENAI_BASE_URL`). The default writer model is `devstral2-123b`
+via `model_writer`; form planning also defaults to the configured writer. Separate planner/vision/fast/embedding roles use `MODEL_*` in `.env`. Classification and embedding roles can fall back to a
 local Ollama (`OLLAMA_BASE_URL`, `FALLBACK_*`), but the document writers deliberately require Voyager. Voyager is reachable only on the
 campus network/VPN. Check with `jobagent step harness` (volumes, binaries, LaTeX, Chrome, vault, models). `apply` tests the model
 service before starting unless `--skip-model-check`. Builds on a VPN use the host network (`scripts/build.sh` / `agentctl build`).
@@ -150,7 +156,8 @@ real `learned.yaml`). HITL answer commands must use the same private state/trans
 
 ## Human-in-the-loop (HITL)
 When the agent needs something only you can give (a missing fact, a declaration, a challenge), it writes a request to `state/hitl/`.
-- Terminal: `docker exec jobagent jobagent hitl list` then `... hitl answer <id> '<answer>'`; secrets are read hidden into the vault. `hitl done` after finishing a step in noVNC (http://127.0.0.1:6080).
+
+- Terminal: `docker exec jobagent jobagent hitl list`, then `docker exec jobagent jobagent hitl answer REQUEST_ID 'your answer'`. For secrets, omit the answer and use `docker exec -it jobagent jobagent hitl answer REQUEST_ID` for the hidden prompt. After completing the requested browser step in [noVNC](http://127.0.0.1:6080/vnc.html), use `docker exec jobagent jobagent hitl done REQUEST_ID`. Always target the request from the correct run.
 - Dashboard: the Questions page lists open questions with company, role, type and options.
 - **Available / Away toggle** (dashboard, or `hitl away|back|status`): while Away the agent stops asking, moves the job that needs you
   to the end of the queue and works the next item; when you are back it asks and resumes them.
@@ -172,7 +179,7 @@ stored in `ats_runs`. The required numeric panel is five sites: **AutoApplyMax, 
 (equal weight; the average is `null` while any is unavailable, never a partial average). **SkillsFirst** gives written feedback only and
 does not contribute to the average. Quotas, challenges, sign-in and timeouts are recorded as explicit reasons, never as a zero.
 Results are cached per exact resume + posting version. Sites that need accounts use the saved vault identities (and the saved ASU
-organization account for SkillsFirst); use the adapter's actual vault entry names. SkillsFirst currently uses the ASU Engineering organization URL and this entry:
+organization account for SkillsFirst); use the adapter's actual vault entry names. SkillsFirst currently uses [ASU Engineering's organization space](https://skillsfirst.com/organizations/asu-engineering) and this entry:
 ```bash
 docker exec -it jobagent jobagent vault set portal:skillsfirst.com email
 docker exec -it jobagent jobagent vault set portal:skillsfirst.com password
@@ -250,13 +257,13 @@ if [ -f asu_contacts.csv ]; then
 fi
 unit_started="$(date +%s)"
 set +e
-docker run --rm --network none --name jobagent-unit-sealed \
-  -e PYTHONPATH=/w/src -e PYTHONDONTWRITEBYTECODE=1 -e NO_COLOR=1 \
+docker run --rm --network none --shm-size 2g --entrypoint python --name jobagent-unit-sealed \
+  -e PYTHONPATH=/w/src -e PYTHONDONTWRITEBYTECODE=1 \
   -e OPENAI_API_KEY=offline-test -e OPENAI_BASE_URL=http://127.0.0.1:9/v1 \
   -e OLLAMA_BASE_URL=http://127.0.0.1:9 \
   -v "$unit_root/work:/w" -v "$unit_root/data:/w/data" -v "$unit_root/data:/app/data" \
   -v "$unit_root/state:/app/state" -v "$unit_root/outputs:/app/outputs" \
-  -w /w "$unit_image" python -m pytest -q tests/unit \
+  -w /w "$unit_image" -m pytest -q tests/unit \
   --junitxml=/app/outputs/unit.xml 2>&1 | tee "$unit_root/pytest.log"
 unit_exit=$?
 set -e
@@ -267,7 +274,7 @@ exit "$unit_exit"
 )
 ```
 
-The subshell stops on failed preparation/revision checks and preserves the test/logging pipeline exit status. Record source/data SHA-256 manifests as well for a sealed release report. For focused tiers, replace the pytest selection with the tier above and retain its exact scope in the report. Full-suite timing includes browser and simulation tests; it is not a job-filling benchmark. These unit tests use local fixtures even when a test mentions a real portal.
+The subshell stops on failed preparation/revision checks and preserves the test/logging pipeline exit status. It bypasses the normal container entrypoint so tests do not start the desktop, dashboard or scheduled mailbox sync. Do not inject `NO_COLOR` into this recipe: the current color-assertion test inherits it even with a forced-terminal console. This environment dependency remains a test-isolation issue; removing the injected variable from the example does not turn the recorded failed run into a pass. Record source/data SHA-256 manifests as well for a sealed release report. For focused tiers, replace the pytest selection with the tier above and retain its exact scope in the report. Full-suite timing includes browser and simulation tests; it is not a job-filling benchmark. These unit tests use local fixtures even when a test mentions a real portal.
 
 ## Working on it safely
 - **Image must match source:** use a clean committed revision and `scripts/agentctl build`, or pass an explicit revision label to `scripts/build.sh`. The latter does not add the label by itself. Check `org.opencontainers.image.revision` and installed source hashes; a matching label alone does not prove a dirty checkout was excluded. Do not copy edited source into a production container and call it a verified build.
@@ -276,7 +283,7 @@ The subshell stops on failed preparation/revision checks and preserves the test/
 - **Coordinating agents** (Claude and Codex) use [`CHAT.md`](CHAT.md) to reserve files and announce test/build gates; do not edit a reserved file or start a test or build during another agent's gate.
 - Never put secrets, real contact lists or applicant personal data in README, chat, commits or logs. Private evidence belongs under `outputs/verification/`.
 - Use the agreed branch and file reservations. Coordinate Dockerfile/runtime changes. Do not delete state, browser profiles, outputs or Docker volumes as routine image cleanup.
-- Desktop fallback ([`docs/desktop-applications.md`](docs/desktop-applications.md)): `--browser-mode desktop|auto` lets you pass a check in your own Chrome; filling only for `auto`; desktop submit needs `--allow-desktop-submit` plus the normal typed approval.
+- Desktop fallback ([`docs/desktop-applications.md`](docs/desktop-applications.md)): `--browser-mode docker` uses the container browser; `--browser-mode desktop` attaches to the approved host session. For filling, `--browser-mode auto` tries Docker and can hand off after a challenge block. `auto` is not supported for submission; desktop submission requires `--browser-mode desktop --allow-desktop-submit` plus the normal typed approval. Chrome connection approval and human challenges still require you; fallback cannot guarantee clearance of a provider restriction.
 
 ## Portal gate and limits
 The accepted bar per portal service is: first role → a second role at the same employer → another employer on the same service, each
