@@ -545,6 +545,19 @@ def candidates(field,facts):
         current=[x for x in allowed if x.source.startswith('applicant/') and not x.record
                  and fact_family(x)==kind and same_qualification(field,x)]
         if current:
+            # Reuse an explicitly saved subgroup only when the profile's broad
+            # category is absent. A privacy refusal or contradictory identity
+            # is never refined, and nationality never supplies the subgroup.
+            if (kind=='race' and field.options and all(not x.instructions and
+                    not forms.is_disclosure_refusal(x.value) and
+                    forms.strict_option(x.value,field.options) is None for x in current)):
+                refinement=[x for x in allowed if x.authority=='owner' and not x.record and not x.instructions
+                            and x.source.startswith('learned:') and same_qualification(field,x)
+                            and norm(field.label) in map(norm,x.aliases)
+                            and forms.strict_option(x.value,field.options) is not None
+                            and all(norm(p.value) and norm(x.value).startswith(norm(p.value)+' ') for p in current)]
+                if refinement:
+                    return refinement
             # An old exact-caption learned reply must not hide the current
             # same-purpose profile preference, including an explicit opt-out.
             return current
