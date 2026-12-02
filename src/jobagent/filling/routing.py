@@ -164,7 +164,7 @@ def family(text):
       ('pronouns',r'\bpronouns\b'),('gender',r'gender|^sex$'),('race',r'\brace\b|ethnicity'),
       ('veteran',r'veteran'),('disability',r'disability'),('hispanic',r'hispanic|latino|latinx'),
       ('technical_interests',r'technical (?:area|domain)|engineering (?:organization|preference)|engineer profile'),
-      ('why_company',r'why.*(?:work|join|interest)|why (?:this|our) company|motivat.*(?:work|join|appl|position|role|locat|resid)'),
+      ('why_company',r'why.*(?:work|join|interest)|why (?:this|our) company|motivat.*(?:work|join|appl|position|role|locat|resid)|(?:let (?:the company|us) know|tell (?:the company|the hiring team|us)).*\byour interest\b.*\b(?:work|working|join|joining)\b'),
       ('enterprise_software_experience',r'^(?!.*\b(?:years?|months?)\b)(?:(?:have you (?:ever )?(?:worked|been employed)|do you have (?:any )?experience|experience)\b.*\benterprise (?:software|saas) environment\b|enterprise (?:software|saas) environment$)'),
       ('technical_skill_possession',r'^(?!.*\b(?:years?|months?|degree|certification|licen[cs]e)\b)(?:do you (?:have|possess)|have you|are you (?:experienced|proficient))\b.*\b(?:technical skills|tech(?:nology)? stack|programming languages?|specific language)\b'),
       ('experience_declaration',r'^(?!.*\b(?:years?|months?)\b)do you have (?:(?:any|professional|hands on|previous|prior|practical|direct|relevant|commercial|industry|paid|real world|demonstrated) )*experience\b'),

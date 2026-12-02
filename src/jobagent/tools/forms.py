@@ -58,6 +58,19 @@ WIDGET_VALUE_JS = r"""e => {
   }
   if (e.matches('.iti__selected-flag[role=combobox]'))
     return clean(e.getAttribute('title')).replace(/:\s*(\+\d+)\s*$/, ' ($1)');
+  // Collapsed phone pickers can show +1 for multiple countries. The trigger's
+  // own selected option supplies the country too; a search input never does.
+  if(e.tagName==='BUTTON' && e.getAttribute('role')==='combobox') {
+    for(let host=e.parentElement || e.getRootNode()?.host; host; host=host.parentElement || host.getRootNode()?.host) {
+      if(host.localName!=='spl-select')continue;
+      if(!('value' in host) && !host.hasAttribute('value'))break;
+      const value='value' in host ? host.value : host.getAttribute('value');
+      if(value==null || String(value)==='')return '';
+      const selected=[...host.querySelectorAll('spl-select-option')].filter(o=>
+        o.closest('spl-select')===host && String('value' in o ? o.value : o.getAttribute('value'))===String(value));
+      return selected.length===1 ? clean(selected[0].textContent).replace(/\+\s+(?=\d)/g,'+') : '';
+    }
+  }
   if (e.tagName === 'BUTTON' && e.querySelector('slot')) {  // a web-component trigger (SAP spl-select): its shown choice is slotted into the button
     // Composed text of this button only: assigned slot content counts; hidden, aria-hidden and listbox/option content never does.
     const own = n => {
@@ -496,8 +509,43 @@ FIELDS_JS = r"""(start) => {
         if ([...a.querySelectorAll('input[type=file]')].some(x => x !== e)) break;
         const x = clean(a.innerText).replace(/\b(attach|dropbox|google drive|enter manually|upload|or drag and drop( here)?|browse)\b/gi, '').replace(/[,|]/g, ' ').trim();
         if (x.length > 2 && x.length <= 120) cap = clean(x); }
-      const q = e.getAttribute('data-jf-upload-label') || [own, cap, e.id || e.name].filter(t => t && !/^attach$/i.test(t)).join(' / ');
-      add(e, {kind: 'file', label: q, required: required(e, q),   // the question's own marker counts, not only the caption's
+      // Only a generic shadow upload can fall back to its own outer heading.
+      // Explicit captions, image-only inputs and neighbouring uploads win.
+      let fileHeading='';
+      const accepts=(e.accept||'').split(',').map(clean).filter(Boolean);
+      const imageOnly=accepts.length && accepts.every(a=>/^image\//i.test(a)||/^\.(?:bmp|gif|jfif|jpe?g|png|tiff?|webp|svg)$/i.test(a));
+      if(e.getRootNode() instanceof ShadowRoot && !e.hasAttribute('data-jf-upload-label') && !imageOnly &&
+          /^(?:choose|select|browse|drop|upload|attach)(?: an?| your| the)? files?(?: or (?:drag and )?drop (?:it |them )?here)?$/i.test(own)) {
+        const filesIn=root=>{
+          const files=new Set(),seen=new Set();
+          const walk=r=>{
+            if(seen.has(r))return;seen.add(r);
+            for(const input of r.querySelectorAll('input[type=file]'))files.add(input);
+            const ownRoot=r.nodeType===1 && (window.__jobagentRoot?.(r)||r.shadowRoot);
+            if(ownRoot)walk(ownRoot);
+            for(const host of r.querySelectorAll('*')) {
+              const sr=window.__jobagentRoot?.(host)||host.shadowRoot;
+              if(sr)walk(sr);
+            }
+          };
+          walk(root);return [...files];
+        };
+        // Visit the ShadowRoot itself before its host: a nearer Transcript
+        // heading cannot disappear at the boundary and become outer Resume.
+        const parent=n=>n.parentElement || (n.parentNode instanceof ShadowRoot ? n.parentNode : n.host);
+        for(let a=parent(e),k=0; a && k<12 && !a.matches?.('form,body,html');a=parent(a),k++) {
+          if(filesIn(a).some(input=>input!==e))break;
+          const headings=[...a.querySelectorAll('legend,h1,h2,h3,h4,[role=heading],spl-typography-title')]
+            .filter(h=>vis(h)&&shown(h)).map(h=>caption(h)).filter(Boolean);
+          if(headings.length) {
+            if(headings.length===1 && /\b(?:resume|cv|curriculum vitae|cover letter)\b/i.test(headings[0]) && headings[0].length<=120)
+              fileHeading=headings[0];
+            break;
+          }
+        }
+      }
+      const q = e.getAttribute('data-jf-upload-label') || [fileHeading, own, cap, e.id || e.name].filter(t => t && !/^attach$/i.test(t)).join(' / ');
+      add(e, {kind: 'file', label: q, required: required(e, q) || !!fileHeading && required(e,fileHeading),   // the question's own marker counts, not only the caption's
               // only files really attached: the box's caption ("ATTACH RESUME/CV") is not a value
               value: e.files && e.files.length ? [...e.files].map(f => f.name).join(', ') : '',
               accept: e.getAttribute('accept') || '',
