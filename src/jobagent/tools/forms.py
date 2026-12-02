@@ -1676,10 +1676,22 @@ def fill_month_year(page: Page, loc, answer: str) -> str:
     if component_month_of(loc.input_value()) != want:
         _scroll_to_control(loc)
         loc.fill('', timeout=8000)
-        loc.press_sequentially(answer, delay=40, timeout=8000)
+        native_type = loc.get_attribute('type')
+        if native_type in ('date', 'month'):
+            loc.fill(want + '-01' if native_type == 'date' else want, timeout=8000)
+        else:
+            loc.press_sequentially(answer, delay=40, timeout=8000)
         loc.press('Tab', timeout=8000)
         page.wait_for_timeout(150)
     shown = loc.input_value()
+    if component_month_of(shown) != want:
+        # Observed SPL text input: MM/YYYY was parsed as January of that year.
+        # Try its ISO storage representation once, preserving the SAME month.
+        # This encoding is confined to the live-verified month-year component.
+        loc.fill(want + '-01', timeout=8000)
+        loc.press('Tab', timeout=8000)
+        page.wait_for_timeout(150)
+        shown = loc.input_value()
     if component_month_of(shown) != want:
         raise FillError(f'The month-year component shows {shown[:40]!r} after typing {answer!r}')
     return shown

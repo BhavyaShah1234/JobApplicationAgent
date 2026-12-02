@@ -72,9 +72,12 @@ define('spl-autocomplete',(h,r)=>{
 define('spl-date-field',(h,r)=>{
   labelled(h,r,`<input type=text id="${h.id}" placeholder="Pick a date">`);
   const i=r.querySelector('input'),names=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-  i.addEventListener('blur',()=>{const m=i.value.match(/^(\d\d)\/(\d{4})$/);if(!m)return;
+  i.addEventListener('blur',()=>{
+    const iso=i.value.match(/^(\d{4})-(\d{2})-01$/);
+    if(iso&&window.MODE==='shiftmonth'){i.value=iso[1]+'-'+String((+iso[2])%12+1).padStart(2,'0')+'-01';return;}
+    const m=i.value.match(/^(\d\d)\/(\d{4})$/);if(!m)return;
     let n=+m[1]-1;if(window.MODE==='shiftmonth')n=(n+1)%12;
-    i.value=window.MODE==='isomonth' ? m[2]+'-'+m[1]+'-01' : names[n]+' '+m[2];});
+    i.value=window.MODE==='isoformat' ? m[2]+'-01-01' : window.MODE==='isomonth' ? m[2]+'-'+m[1]+'-01' : names[n]+' '+m[2];});
 });
 define('spl-checkbox',(h,r)=>{r.innerHTML='<label><input type=checkbox><slot name=label-content></slot></label>';
   const box=r.querySelector('input');box.addEventListener('change',()=>{
@@ -450,3 +453,13 @@ def test_a_stale_month_year_flag_does_not_authorize_an_ordinary_date_field(world
     with pytest.raises(forms.FillError, match='not an owned'):
         forms.fill_field(world.page, view, field, '01/2026', {}, strict=True)
     assert forms.locate(view, field).input_value() == ''
+
+
+def test_iso_format_repair_does_not_accept_a_widget_that_turned_august_into_january(world):
+    # Observed SPL text input: 08/2024 -> 2024-01-01; its ISO representation retains August.
+    open_page(world, 'isoformat')
+    _, result = run(world, mapper=standin_cards)
+    never_sent(world)
+    assert result['state'] == 'page_complete', result['blockers']
+    assert [r['start'] for r in state(world)['saved']['education']] == ['2024-08-01', '2019-07-01']
+    assert [r['end'] for r in state(world)['saved']['education']] == ['2026-05-01', '2023-04-01']
