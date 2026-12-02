@@ -113,6 +113,28 @@ CAPTION_JS = r"""e => {
     return clean(text(e,true));
   }"""
 
+# Component ownership of the SAP SmartRecruiters SDK's inline record editors (any tenant), used by the reader and by
+# filling/sdk_records.py.
+def _sdk_spec(entity, title, own):
+    return {'section': 'oc-' + entity, 'title': title, 'entry': f'oc-{entity}-entry', 'form': f'oc-{entity}-edit-form', 'parts': {
+        **own,
+        'location': f'oc-location-autocomplete-wrapper[data-test={entity}-form-location] spl-autocomplete',
+        'description': f'oc-textarea[data-test={entity}-description] spl-textarea',
+        'start': f'oc-datepicker[data-test={entity}-date-from] spl-date-field',
+        'end': f'oc-datepicker[data-test={entity}-date-to] spl-date-field',
+        'current': f'oc-checkbox[data-test={entity}-current] spl-checkbox'}}
+
+
+SDK_RECORD_SPECS = {
+    'experience': _sdk_spec('experience', 'Experience', {
+        'title': 'spl-autocomplete[data-test=job-title-autocomplete]',
+        'company': 'spl-autocomplete[data-test=company-autocomplete]'}),
+    'education': _sdk_spec('education', 'Education', {
+        'school': 'spl-autocomplete[data-test=institution-autocomplete]',
+        'field': 'oc-input[data-test=education-major] spl-input',
+        'degree': 'oc-input[data-test=education-degree] spl-input'}),
+}
+
 FIELDS_JS = r"""(start) => {
   const utility = (__JOBAGENT_UTILITY__);
   const concealed = (__JOBAGENT_CONCEALED__);
@@ -631,6 +653,7 @@ FIELDS_JS = r"""(start) => {
   // "Add" / "Add Another" buttons (Workday work experience, education, languages): the planner may ask for entries
   const adds = [];
   for (const b of all('button, [role=button]')) {
+    if (anchor(b).closest('oc-experience,oc-education') || b.getRootNode().host?.closest?.('oc-experience,oc-education')) continue;
     const tx = clean(b.innerText || b.getAttribute('aria-label')).replace(/[\uE000-\uF8FF]/g,'').trim();
     if (!/^add( another)?\b/i.test(tx) || !vis(b) || !shown(b) || tx.length > 40 || b.disabled ||
         b.getAttribute('aria-disabled')==='true' || (b.tagName==='BUTTON'&&b.form&&b.type!=='button') ||
@@ -718,6 +741,95 @@ FIELDS_JS = r"""(start) => {
       add_submits: submits(b), add_enabled: addEnabled, editor_open: editor.length>0, editor_fields: [...draftIds].map(Number), unread_editor_controls: unread,
       update_count: updates.length, update_submits: updates.some(submits), cancel_count: cancels.length, cards, stray_summaries: stray});
   }
+  // SDK inline record sections (SmartRecruiters oc-experience / oc-education web components). These are inline single editors, not
+  // dialogs or directly repeated rows. Controls are owned by their component host, never by a caption or the employer's address.
+  const sdk=[];
+  const composedParent=n=>n.parentElement || n.getRootNode()?.host || null;
+  const within=(e,box)=>{for(let a=e;a;a=composedParent(a))if(a===box)return true;return false;};
+  const shadowOf=h=>h.shadowRoot || window.__jobagentClosedRoots?.get(h) || null;
+  const SDK_RECORDS=__JOBAGENT_SDK__;
+  // Value-free structure of unrecognised saved content: tag names and static data-test names only, never text or attribute values.
+  const skeleton=box=>{
+    const paths=[];
+    const walk=(n,trail)=>{
+      if(paths.length>=80)return;
+      const test=n.getAttribute('data-test');
+      const here=trail+(trail?'>':'')+n.localName+(test && /^[a-z][a-z0-9-]{0,60}$/i.test(test)?'['+test+']':'');
+      const kids=[...n.children,...(shadowOf(n)?.children||[])].filter(k=>!['style','script','svg'].includes(k.localName));
+      if(!kids.length)paths.push(here);
+      for(const k of kids)walk(k,here);
+    };
+    walk(box,'');
+    return paths;
+  };
+  for (const [entity,spec] of Object.entries(SDK_RECORDS)) for (const sec of all(spec.section)) {
+    const key='sdk:'+entity;
+    const info={key,entity,required:false,problems:[],add_safe:false,add_enabled:false,editors:0,editor_id:'',saved:[],save_safe:false,
+                save_enabled:false,roles:{},missing_roles:[],unread_editor_controls:0,validation_messages:0};
+    sdk.push(info);
+    sec.setAttribute('data-jf-sdk-owner',key);
+    const roots_=[...sec.querySelectorAll(':scope > div[data-test="'+entity+'"]')];
+    if(roots_.length!==1){info.problems.push('the section has no single recognised container');continue;}
+    const root=roots_[0], kids=[...root.children];
+    const header=kids.filter(k=>k.querySelector(':scope > oc-button[data-test="add-'+entity+'"]'));
+    const known=kids.filter(k=>header.includes(k) || k.localName==='oc-validation-summary' || k.localName==='oc-education-connecticut-disclaimer');
+    const lists=kids.filter(k=>!known.includes(k));
+    if(header.length!==1 || lists.length!==1 || lists[0].localName!=='div'){info.problems.push('the section layout is not the recognised header, validation summary and entry list');continue;}
+    info.required=!!header[0].querySelector('[data-test=section-required-mark]');
+    info.validation_messages=root.querySelectorAll(':scope > oc-validation-summary li').length;
+    // The one native type=button, outside any form, inside the component host with the exact accessible name.
+    const action=(box,test,name,kind)=>{
+      const hosts=[...box.querySelectorAll('oc-button[data-test="'+test+'"] > spl-button')];
+      if(hosts.length!==1 || hosts[0].getAttribute('aria-label')!==name || !vis(hosts[0]) || !shown(hosts[0]))return;
+      const buttons=[...(shadowOf(hosts[0])?.querySelectorAll('button')||[])];
+      if(buttons.length!==1)return;
+      const b=buttons[0];
+      if(b.type!=='button' || b.form || hosts[0].closest('form button, a'))return;
+      b.setAttribute('data-jf-sdk-action',key+':'+kind);
+      info[kind+'_safe']=true;
+      info[kind+'_enabled']=!b.disabled && b.getAttribute('aria-disabled')!=='true' && !hosts[0].hasAttribute('disabled');
+    };
+    action(header[0],'add-'+entity,'Add '+entity+' entry','add');
+    const entries=[...lists[0].children];
+    const editors=entries.filter(x=>x.localName===spec.entry && x.querySelector(spec.form));
+    info.editors=editors.length;
+    info.saved=entries.filter(x=>!editors.includes(x)).map(skeleton);
+    if([...lists[0].childNodes].some(n=>n.nodeType===3 && clean(n.textContent)))info.saved.push(['#text']);
+    if(editors.length!==1)continue;
+    const forms_=editors[0].querySelectorAll(spec.form);
+    if(forms_.length!==1){info.problems.push('the open entry has no single edit form');continue;}
+    const form=forms_[0];
+    if(!registry.ids.has(form))registry.ids.set(form,++registry.next);
+    info.editor_id=registry.epoch+':'+registry.ids.get(form);
+    action(form,entity+'-save','Save '+entity+' entry','save');
+    const owners=Object.entries(spec.parts).map(([role,selector])=>[role,[...form.querySelectorAll(selector)]]);
+    for(const [role,hosts] of owners)if(hosts.length>1)info.problems.push('the editor has several '+role+' components');
+    const controls=all('[data-jf]').filter(e=>within(e,form));
+    const mapped=new Map();
+    for(const e of controls){
+      const f=out.find(x=>String(x.id)===e.getAttribute('data-jf'));
+      const hit=owners.filter(([,hosts])=>hosts.length===1 && within(e,hosts[0]));
+      if(!f || hit.length!==1 || mapped.has(hit[0][0])){info.unread_editor_controls++;continue;}
+      const [role,[host]]=hit[0];
+      mapped.set(role,f);
+      const composed=role==='current' ? caption(host.querySelector(':scope > [slot=label-content]')||host) : clean(host.getAttribute('label'));
+      if(composed)f.label=composed;
+      else info.problems.push('the '+role+' component exposes no label');
+      f.sdk=key;f.sdk_role=role;f.section=spec.title+' SDK editor (unbound)';f.collection='';
+      f.required=!!f.required || host.getAttribute('required')==='true';
+      if(role==='start'||role==='end'){
+        // The component declares a month-and-year value; there is no day to choose.
+        if(host.localName==='spl-date-field' && host.getAttribute('type')==='month-year' && host.hasAttribute('allowinput')){
+          f.format='MM/YYYY';f.month_year=true;f.calendar=false;
+        }else info.problems.push('the '+role+' date is not a typeable month-year component');
+      }
+      f.custom_value=host.localName==='spl-autocomplete' && host.hasAttribute('allowcustomvalues');
+      info.roles[role]=f.id;
+    }
+    info.missing_roles=Object.keys(spec.parts).filter(r=>!mapped.has(r));
+    info.unread_editor_controls+=[...form.querySelectorAll('input:not([type=hidden]),select,textarea')]
+      .filter(c=>c.getAttribute('data-jf')===null && !c.disabled && vis(c) && !concealed(c)).length;
+  }
   const successfulUploadAlert=e=>{
     if(e.getAttribute('role')!=='alert' || e.getAttribute('aria-invalid')==='true' || e.getAttribute('aria-busy')==='true')return false;
     // Informational upload toasts are not validation errors. Attachment bytes
@@ -777,8 +889,8 @@ FIELDS_JS = r"""(start) => {
     const r = h.getBoundingClientRect();
     if (r.width >= 120 && r.height >= 24) opaque.push(h.tagName.toLowerCase());
   }
-  return {shadowRoots: roots.length - 1, shadowFields, opaque: [...new Set(opaque)].slice(0, 10), fields: out, next: n, adds, collections, buttons: [...new Set(buttons)].slice(0, 60), errors: [...new Set(errors)].slice(0, 20), headings};
-}""".replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS)
+  return {shadowRoots: roots.length - 1, shadowFields, opaque: [...new Set(opaque)].slice(0, 10), fields: out, next: n, adds, collections, sdk, buttons: [...new Set(buttons)].slice(0, 60), errors: [...new Set(errors)].slice(0, 20), headings};
+}""".replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS).replace('__JOBAGENT_SDK__', json.dumps(SDK_RECORD_SPECS))
 
 
 @dataclass
@@ -811,6 +923,10 @@ class Field:
     source_parent_value: str = ''
     initial_value: str | None = None  # original generated application metadata; never generic evidence for personal answers
     collection: str = ''   # key of the inline single-editor collection whose open editor owns this control
+    sdk: str = ''          # key of the SDK record section whose open inline editor owns this control
+    sdk_role: str = ''     # the source record component that control's owning SDK component holds
+    custom_value: bool = False   # an autocomplete whose component explicitly accepts a typed value it does not offer
+    month_year: bool = False     # a typeable date component that holds a month and a year only
 
     def brief(self) -> str:
         opts = ""
@@ -864,6 +980,7 @@ class PageView:
     adds: list[dict] = field(default_factory=list)
     coverage: Coverage = field(default_factory=Coverage)
     collections: list[dict] = field(default_factory=list)   # inline single-editor collections and their saved summary cards
+    sdk: list[dict] = field(default_factory=list)           # SDK record sections (inline editors owned by web components)
 
 
 READABLE_FRAME = ("http", "about:srcdoc", "about:blank", "data:", "blob:")
@@ -944,7 +1061,7 @@ def merge_linked_uploads(fields: list) -> list:
 
 def read_page(page: Page) -> PageView:
     """Every visible field on the page and in its iframes, numbered across frames, plus how much of the page was read."""
-    fields, buttons, errors, headings, frames, n, adds, collections = [], [], [], [], {}, 0, [], []
+    fields, buttons, errors, headings, frames, n, adds, collections, sdk = [], [], [], [], {}, 0, [], [], []
     cov = Coverage()
     read, challenge = classify_frames(page)
     cov.challenge_frames = [_where(f.url) for f in challenge]
@@ -956,7 +1073,8 @@ def read_page(page: Page) -> PageView:
                     from jobagent.tools.shadow import prepare
                     prepare(f)
                 f.evaluate("() => { const w = r => { r.querySelectorAll('[data-jf], [data-jf-opt], [data-jf-add], [data-jf-collection-add], "
-                           "[data-jf-collection-update], [data-jf-collection-owner]').forEach(e => {e.removeAttribute('data-jf'); "
+                           "[data-jf-collection-update], [data-jf-collection-owner], [data-jf-sdk-action], [data-jf-sdk-owner]')"
+                           ".forEach(e => {e.removeAttribute('data-jf-sdk-action'); e.removeAttribute('data-jf-sdk-owner'); e.removeAttribute('data-jf'); "
                            "e.removeAttribute('data-jf-opt'); e.removeAttribute('data-jf-add'); e.removeAttribute('data-jf-collection-add'); "
                            "e.removeAttribute('data-jf-collection-update'); e.removeAttribute('data-jf-collection-owner')}); "
                            "r.querySelectorAll('*').forEach(h => { const s=h.shadowRoot||window.__jobagentClosedRoots?.get(h); if(s)w(s); }); }; w(document); }")
@@ -992,9 +1110,11 @@ def read_page(page: Page) -> PageView:
                                 calendar=bool(x.get('calendar')),locator_ref=x.get('locator_ref',''),
                                 options_state=x.get('options_state','partial' if x['kind']=='combobox' else 'complete'),
                                 option_values=x.get('option_values',[]),initial_value=x.get('initial_value'),
-                                collection=x.get('collection','')))
+                                collection=x.get('collection',''),sdk=x.get('sdk',''),sdk_role=x.get('sdk_role',''),
+                                custom_value=bool(x.get('custom_value')),month_year=bool(x.get('month_year'))))
         adds += [{**a, "frame": k} for a in snap.get("adds", [])]
         collections += [{**c, "frame": k} for c in snap.get("collections", [])]
+        sdk += [{**c, "frame": k} for c in snap.get("sdk", [])]
         buttons += snap["buttons"]
         errors += snap["errors"]
         headings += snap["headings"]
@@ -1018,7 +1138,7 @@ def read_page(page: Page) -> PageView:
             k2 = (g.frame, g.label.rsplit(" / ", 1)[-1])
             g.slot, seen[k2] = seen.get(k2, 0), seen.get(k2, 0) + 1
     return PageView(fields, list(dict.fromkeys(buttons)), list(dict.fromkeys(errors)), list(dict.fromkeys(headings)),
-                    frames, adds, cov, collections)
+                    frames, adds, cov, collections, sdk)
 
 
 # --- option matching ------------------------------------------------------------------------------------------------
@@ -1504,6 +1624,85 @@ def month_year_mask(fmt: str, answer: str) -> bool:
     return bool(re.fullmatch(pattern, (answer or '').strip()))
 
 
+def month_of(text: str) -> str | None:
+    """'YYYY-MM' for a text that states exactly a month and a year, else None. A day, a bare year or a range is not a month."""
+    text = re.sub(r'\s+', ' ', (text or '').strip())
+    for fmt in ('%m/%Y', '%m-%Y', '%Y-%m', '%B %Y', '%b %Y', '%b. %Y', '%B, %Y', '%b, %Y'):
+        try:
+            return datetime.strptime(text, fmt).strftime('%Y-%m')
+        except ValueError:
+            pass
+    return None
+
+
+def fill_month_year(page: Page, loc, answer: str) -> str:
+    """Type a sourced MM/YYYY into a month-year component and keep only a readback of the same month.
+
+    The component may reformat what was typed; any shown text that does not state exactly that month is a failure, and no
+    calendar day is ever picked.
+
+    Returns:
+        The text the control shows afterwards.
+    """
+    want = month_of(answer)
+    if not re.fullmatch(r'(?:0[1-9]|1[0-2])/\d{4}', answer or '') or want is None:
+        raise FillError('A month-year component takes only a sourced MM/YYYY value')
+    if month_of(loc.input_value()) != want:
+        _scroll_to_control(loc)
+        loc.fill('', timeout=8000)
+        loc.press_sequentially(answer, delay=40, timeout=8000)
+        loc.press('Tab', timeout=8000)
+        page.wait_for_timeout(150)
+    shown = loc.input_value()
+    if month_of(shown) != want:
+        raise FillError(f'The month-year component shows {shown[:40]!r} after typing {answer!r}')
+    return shown
+
+
+# The component that owns a control is its NEAREST spl-autocomplete up the composed tree (it may sit behind further wrapper
+# shadow roots). Only that component's own declaration counts; a different autocomplete further out never lends it.
+CUSTOM_VALUE_OWNER_JS = r"""e => {
+  if (!e.isConnected) return false;
+  for (let a = e; a; a = a.parentElement || a.getRootNode()?.host)
+    if (a.localName === 'spl-autocomplete') return a.isConnected && a.hasAttribute('allowcustomvalues');
+  return false;
+}"""
+
+
+def fill_custom_value(page: Page, view: PageView, f: Field, loc, answer: str) -> str:
+    """Enter a sourced literal into an autocomplete whose component explicitly allows custom values.
+
+    A suggestion is clicked only when it is character-for-character that value (ignoring case and spacing); a similar one
+    is never substituted and the "closest option" rules do not apply.
+
+    Returns:
+        The value the control shows afterwards, which must be the literal.
+    """
+    literal = lambda t: re.sub(r'\s+', ' ', (t or '').strip()).casefold()
+    # The capability is re-read from the component that owns this control NOW; a captured flag alone never permits it.
+    if not f.custom_value or not literal(answer) or not loc.evaluate(CUSTOM_VALUE_OWNER_JS):
+        raise FillError('Only a component that currently allows custom values takes a typed literal')
+    if literal(loc.input_value()) != literal(answer):
+        loc.click(timeout=8000)
+        loc.fill('', timeout=8000)
+        loc.press_sequentially(answer, delay=20, timeout=8000)
+        page.wait_for_timeout(600)
+        same = [o for o in _owned_options(loc) if literal(o) == literal(answer)]
+        option = _owned_option(loc, same[0]) if len(same) == 1 else None
+        if option is not None:
+            try:
+                option.click(timeout=3000)
+            finally:
+                option.dispose()
+        else:
+            loc.press('Tab', timeout=8000)
+        page.wait_for_timeout(250)
+    shown = loc.input_value()
+    if literal(shown) != literal(answer):
+        raise FillError(f'The autocomplete shows {shown[:60]!r} instead of the sourced value')
+    return shown
+
+
 def locate(view: PageView, f: Field):
     selector=f'[data-jf-ref={json.dumps(f.locator_ref)}]' if f.locator_ref else f'[data-jf="{f.id}"]'
     loc=field_element(view.frames[f.frame],selector)
@@ -1974,7 +2173,7 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
         if not f.invalid and current.strip() == answer.strip() and loc.get_attribute('aria-invalid') != 'true':
             return current
         raise FillError('The read-only field does not hold the exact sourced answer or is invalid')
-    if f.kind == "combobox" and f.value and not f.invalid:
+    if f.kind == "combobox" and f.value and not f.invalid and not f.custom_value:
         same = (phone_code_option(answer, [f.value]) is not None if PHONE_CODE_Q.search(f.label)
                 else same_value(answer,f.value,f.kind,f.label,multiple=True) if f.multiple
                 else _norm(answer) == _norm(f.value) if is_identity(f.label)
@@ -2084,6 +2283,8 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
             page.wait_for_timeout(500)
         raise FillError(f"{name} was attached but the page never showed it")
     _scroll_to_control(loc)
+    if f.month_year:return fill_month_year(page,loc,answer)
+    if f.custom_value and f.kind=='combobox':return fill_custom_value(page,view,f,loc,answer)
     if f.calendar:return fill_calendar(page,view,f,answer)
     if f.kind == "text" and loc.evaluate("e => /location|city|place|autocomplete/i.test([e.name, e.id, e.className, "
                                          "e.getAttribute('data-qa')].join(' ')) || !!e.getAttribute('aria-autocomplete')"):

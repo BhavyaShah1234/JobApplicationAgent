@@ -40,6 +40,8 @@ def read_view(page):
     number_repeated_rows(view)
     from .inline_collections import bind
     bind(page,view)
+    from .sdk_records import bind as bind_sdk
+    bind_sdk(page,view)
     return view
 
 
@@ -282,6 +284,12 @@ class PlannedFiller:
         from .inline_collections import InlineCollections
         if getattr(self,'inline',None) is None:self.inline=InlineCollections()
         return self.inline
+
+    def sdk_records(self):
+        """Record bindings and receipts of SDK inline record editors (SmartRecruiters experience / education)."""
+        from .sdk_records import SdkRecords
+        if getattr(self,'sdk',None) is None:self.sdk=SdkRecords()
+        return self.sdk
 
     def _report_progress(self, view):
         # Observability must never turn an accepted field into a fill failure.
@@ -608,13 +616,14 @@ class PlannedFiller:
                 self.cache.pop(key(f),None);self.rendered.pop(key(f),None)
         live=self.live_view_class(page,read_view);self._live=live
         inline=self.inline_collections();inline_start=inline.actions
+        sdk=self.sdk_records();sdk_start=sdk.actions
         try:
             round_no=-1
             while True:
                 round_no+=1
                 # Each inline Add/Update is clicked at most once per record; only
                 # the actions taken during THIS fill extend its round budget.
-                if round_no>=max_rounds+(inline.actions-inline_start):break
+                if round_no>=max_rounds+(inline.actions-inline_start)+(sdk.actions-sdk_start):break
                 view=live.capture()
                 from jobagent.tools import disclosures
                 if disclosures.expand(page,view,getattr(self,'log',lambda _:None)):
@@ -731,11 +740,13 @@ class PlannedFiller:
                 # A password is never filled or asked about: on an application page that merely contains account fields they stay for the candidate
                 todo=[f for f in view.fields if f.kind!='password' and not unchanged(f) and self.failures.get(key(f),0)<2]
                 # An inline editor not opened for a known source record is never filled.
-                todo=[f for f in todo if not inline.excluded(f)]
+                todo=[f for f in todo if not inline.excluded(f) and not sdk.excluded(f)]
                 self.trace(ev='round',n=round_no,fields=len(view.fields),todo=len(todo),labels=[f.label[:24] for f in todo][:14])
                 # Save a fully verified inline editor with its own Update, or
                 # open the next source record's editor (after any resume upload).
                 if inline.step(self,page,live,view,todo,unchanged,pending_resume):continue
+                # SDK inline editors: one record, one component or local action per round.
+                if sdk.step(self,page,live,view,records,pending_resume):continue
                 if todo or potential:
                     forms.discover_options(page,view,fields=todo)
                     live.remember_options(todo)
@@ -884,6 +895,11 @@ class PlannedFiller:
                         except Exception as e:
                             from jobagent.tools.challenge import Blocked
                             if isinstance(e,Blocked):raise
+                            # A refused upload raises before its proof is traced. Record
+                            # the held proof's value-free diagnostic for that run too.
+                            if f.kind=='file' and (held:=self.upload_proofs.get((self.step,key(f)))):
+                                try:self.trace(ev='upload_proof',ok=False,**held.diagnostic())
+                                except Exception:pass  # a diagnostic never replaces the real failure
                             self.control_failed(f,d,e)
                             self.trace(ev='field',ok=False,label=f.label[:40],kind=f.kind,secs=round(time.monotonic()-_t0,1) if '_t0' in locals() else None,
                                        error=(type(e).__name__+': '+(str(e).splitlines() or [''])[0])[:200])
@@ -939,6 +955,8 @@ class PlannedFiller:
                 # Closed inline rows are re-read from their saved cards against the current source.
                 _,inline_blockers=inline.verify(self.step,view,self.facts)
                 if inline_blockers:return self.result('blocked',records,started,inline_blockers)
+                sdk_blockers=sdk.verify(self.step,view,self.facts,page)
+                if sdk_blockers:return self.result('blocked',records,started,sdk_blockers)
                 if not advance_pages:return self.result('page_complete',records,started,[])
                 before=wizard.state_of(page,view)
                 if forms.advance(page,view):
@@ -971,6 +989,9 @@ class PlannedFiller:
         inline=getattr(self,'inline',None)
         if inline is not None:
             failures+=[inline.label(ident)+': '+reason for (step,ident),reason in inline.failed.items() if step==self.step]
+        sdk=getattr(self,'sdk',None)
+        if sdk is not None:
+            failures+=[sdk.label(ident)+': '+reason for ident,reason in sdk.failed.items() if ident[0]==self.step]
         if failures:                     # a page missing entries is never complete or ready, whatever else was filled
             blockers=[*blockers,*[x for x in failures if x not in blockers]]
             if state in ('review','page_complete'):state='blocked'

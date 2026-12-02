@@ -1,0 +1,665 @@
+"""SAP SmartRecruiters SDK inline records: oc-experience / oc-education on any tenant.
+
+Captured natively (editors opened and cancelled, nothing saved): each section has one `Add <entity> entry` component whose
+inner native button opens ONE inline editor, not a dialog; the editor's controls belong to named components; its local
+`Save <entity> entry` is a native type=button outside any form.
+
+Sequence per source record: bind the record -> one Add -> pin the DOM node of the editor it opened, once it has settled
+and holds nothing the record does not state -> fill that record's literal components one at a time, each read back -> one
+guarded local Save -> wait for exactly one more saved entry to settle -> verify its card -> next record. A different editor
+node in the same section is never touched.
+
+The SHAPE OF A SAVED CARD HAS NOT BEEN CAPTURED. `unmapped_cards` therefore reads nothing out of any saved entry: after the
+first Save of a section, and for any entry already present, the section is a blocker and nothing more is added to it. Only
+the value-free structure of such an entry is reported, for mapping. Nothing here clicks Submit, Next, Cancel, Edit or
+Delete, no control of these editors reaches the planner or a model, and no component is invented.
+"""
+import json
+import re
+import time
+from collections import Counter
+from datetime import datetime
+
+from playwright.sync_api import Error as PlaywrightError
+
+from jobagent.tools import forms
+from jobagent.tools.shadow import field_element
+
+from .facts import entity_scope, key, norm
+
+ENTITIES = ('experience', 'education')          # the order in which sections are entered
+SOURCE_GROUP = {'experience': 'employment', 'education': 'education'}
+# editor component role -> the alias the compiled source record component carries
+SOURCE_ALIASES = {
+    'experience': {'title': 'Job Title', 'company': 'Company', 'location': 'location', 'start': 'Start Date',
+                   'end': 'End Date', 'current': 'Currently work here', 'description': 'Description'},
+    'education': {'school': 'School', 'field': 'Field of Study', 'degree': 'Degree', 'location': 'location',
+                  'start': 'Start Date', 'end': 'End Date', 'current': 'Currently work here', 'description': 'Description'},
+}
+NOTE_ALIAS = 'instructions'     # a free-text note the owner attached to one record
+IDENTITY = {'experience': ('title', 'company'), 'education': ('school',)}
+# "current" first: it decides whether an end date applies at all.
+FILL_ORDER = ('current', 'title', 'company', 'school', 'field', 'degree', 'location', 'start', 'end', 'description')
+ONGOING = {'present', 'current', 'ongoing', 'now'}
+RECORD_ID = re.compile(r'/answer/\d+$')
+ACTION_TIMEOUT_S = 8.0
+SETTLE_S = 1.0          # how long a newly opened editor, or the entries after a Save, must read the same
+UNMAPPED = ('the saved entry has a card shape that has not been captured and mapped yet, so what it holds cannot be verified')
+
+# Whether a node still sits in the very editor that was pinned (reader node identity, not a section or a position).
+SAME_EDITOR_JS = r'''(e, [entity, editor]) => {
+  const registry = window.__jobagentFieldNodes;
+  for (let a = e; a; a = a.parentElement || a.getRootNode()?.host)
+    if (a.localName === 'oc-' + entity + '-edit-form')
+      return !!registry && a.isConnected && registry.epoch + ':' + registry.ids.get(a) === editor;
+  return false;
+}'''
+ACTION_CHECK_JS = r'''(e, [entity, kind, action, editor]) => {
+  if (!e.isConnected || e.getAttribute('data-jf-sdk-action') !== action) return 'the control no longer carries its section identity';
+  if (e.tagName !== 'BUTTON' || e.type !== 'button' || e.form) return 'the control is not a native button[type=button] outside any form';
+  if (e.disabled || e.getAttribute('aria-disabled') === 'true') return 'the control is disabled';
+  const host = e.getRootNode().host;
+  const name = kind === 'add' ? 'Add ' + entity + ' entry' : 'Save ' + entity + ' entry';
+  if (!host || host.localName !== 'spl-button' || host.getAttribute('aria-label') !== name || host.hasAttribute('disabled'))
+    return 'the control is no longer inside the "' + name + '" component';
+  const wrapper = host.parentElement;
+  const test = kind === 'add' ? 'add-' + entity : entity + '-save';
+  if (!wrapper || wrapper.localName !== 'oc-button' || wrapper.getAttribute('data-test') !== test || !host.closest('oc-' + entity))
+    return 'the control is outside its own section';
+  if (kind === 'save') {
+    const form = host.closest('oc-' + entity + '-edit-form'), registry = window.__jobagentFieldNodes;
+    if (!form) return 'the control is outside the open editor';
+    if (!registry || registry.epoch + ':' + registry.ids.get(form) !== editor) return 'the open editor was replaced';
+  }
+  if (host.closest('form button, a')) return 'the control is nested inside another action';
+  return '';
+}'''
+# Armed only around one owned click. `submit` does not cross shadow boundaries, so every root on the way up is watched.
+GUARD_ON_JS = r'''e => {
+  const w = window;
+  const guard = {targets: [w], hit: false};
+  for (let root = e.getRootNode(); root && root.host; root = root.host.getRootNode()) guard.targets.push(root);
+  guard.fn = ev => { ev.preventDefault(); ev.stopImmediatePropagation(); guard.hit = true; };
+  guard.targets.forEach(t => t.addEventListener('submit', guard.fn, true));
+  w.__jobagentSdkGuard = guard;
+}'''
+GUARD_OFF_JS = r'''() => {
+  const guard = window.__jobagentSdkGuard;
+  if (!guard) return null;
+  guard.targets.forEach(t => t.removeEventListener('submit', guard.fn, true));
+  window.__jobagentSdkGuard = null;
+  return guard.hit;
+}'''
+
+
+def unmapped_cards(page, view, info):
+    """The saved cards of a section: [] when it holds none, None when it holds any (their shape is not mapped yet)."""
+    return None if info['saved'] else []
+
+
+def _title(entity):
+    return entity.title()
+
+
+def bind(page, view):
+    """Attach the controller's current record binding to each open SDK editor.
+
+    A bound editor's fields name the record in their section; an editor nobody here opened stays "(unbound)". Neither section
+    is a numbered entity row, so no other source can be projected onto or reordered by these controls.
+    """
+    bindings = getattr(page, '_jobagent_sdk_bindings', None) or {}
+    counts = Counter(info['key'] for info in view.sdk)
+    for info in view.sdk:
+        bound = bindings.get(info['key']) if counts[info['key']] == 1 else None
+        if bound and (not bound[2] or bound[2] != info['editor_id']):
+            bound = None                # the record belongs to one editor node, not to whatever the section now shows
+        info['bound_record'] = bound[0] if bound else None
+        if not bound:
+            continue
+        for f in view.fields:
+            if f.sdk == info['key'] and f.frame == info['frame']:
+                f.section = f'{_title(info["entity"])} SDK editor (record {bound[1]})'
+
+
+def history_records(facts, entity):
+    """The sourced history records of one section, in source order.
+
+    Records are identified by their source record id, never by a row number that a portal projection may reassign.
+
+    Args:
+        facts: The filler's current facts (owner profile and the job's tailored resume).
+        entity: 'experience' or 'education'.
+
+    Returns:
+        {record id: {role: [Fact, ...]}}.
+    """
+    records = {}
+    for fact in facts:
+        scope = entity_scope(fact.section)
+        if not scope or scope[0] != SOURCE_GROUP[entity] or fact.record or fact.authority not in ('owner', 'resume'):
+            continue
+        record_id = fact.id.rpartition('/')[0]
+        if not RECORD_ID.search(record_id):
+            continue
+        row = records.setdefault(record_id, {})
+        for role, alias in (*SOURCE_ALIASES[entity].items(), ('note', NOTE_ALIAS)):
+            if alias in fact.aliases:
+                row.setdefault(role, []).append(fact)
+    return records
+
+
+def _month(text):
+    month = forms.month_of(text)
+    if month:
+        return month
+    for fmt in ('%Y-%m-%d', '%m/%d/%Y', '%B %d, %Y'):
+        try:
+            return datetime.strptime(str(text).strip(), fmt).strftime('%Y-%m')
+        except ValueError:
+            pass
+    return None
+
+
+def record_values(entity, row):
+    """What each editor component of one source record must hold.
+
+    Args:
+        entity: 'experience' or 'education'.
+        row: {role: [Fact, ...]} from `history_records`.
+
+    Returns:
+        ({role: value}, [problems]). '' means the source leaves that component blank; an ongoing record has an empty end and
+        'checked' for current. Any problem means nothing of this section may be entered.
+    """
+    problems, facts = [], {}
+    for role, found in row.items():
+        if role == 'note':
+            continue                    # reported by the controller, never typed and never used to change a value
+        if len(found) != 1:
+            problems.append(f'several source values for {role}')
+        elif found[0].instructions:
+            problems.append(f'the source {role} carries a conditional rule')
+        else:
+            facts[role] = found[0]
+    text = {role: fact.value.strip() for role, fact in facts.items()}
+    values = {role: text.get(role, '') for role in SOURCE_ALIASES[entity]}
+    for role in (*IDENTITY[entity], 'start', 'end'):
+        if not text.get(role):
+            problems.append(f'no source {role}')
+    ongoing = norm(text.get('end', '')) in ONGOING
+    stated = norm(text.get('current', ''))
+    if stated and (stated in ('true', 'yes', 'checked')) != ongoing:
+        problems.append('the source current flag contradicts its end date')
+    values['current'] = 'checked' if ongoing else ''
+    months = {}
+    for role in ('start', 'end'):
+        values[role] = ''
+        if not text.get(role) or role == 'end' and ongoing:
+            continue
+        months[role] = _month(text[role])
+        if months[role] is None:
+            problems.append(f'the source {role} does not state a month and year')
+        else:
+            values[role] = months[role][5:] + '/' + months[role][:4]
+    if len(months) == 2 and all(months.values()) and months['start'] > months['end']:
+        problems.append('the source start is after its end')
+    return values, problems
+
+
+def _literal(text):
+    return re.sub(r'\s+', ' ', str(text or '').strip()).casefold()
+
+
+def holds(role, shown, want):
+    """Whether a control or card component holds exactly the sourced value."""
+    if role == 'current':
+        return (shown == 'checked') == (want == 'checked')
+    if role in ('start', 'end') and want:
+        return forms.month_of(shown) == forms.month_of(want)
+    return _literal(shown) == _literal(want)
+
+
+def card_matches(card, values):
+    """Whether a mapped card ({role: shown value}) is exactly the record `values`; unknown or missing components are not."""
+    if set(card) - set(values):
+        return False
+    for role, want in values.items():
+        if role == 'current':
+            if 'current' in card and not holds(role, card[role], want):
+                return False
+        elif role == 'end' and values['current']:
+            if norm(card.get('end', '')) not in ONGOING:
+                return False
+        elif role in ('description', 'location'):
+            if role in card and not holds(role, card[role], want):
+                return False
+        elif not holds(role, card.get(role, ''), want):
+            return False
+    return True
+
+
+def unexpected_values(drafts, values):
+    """Captions of controls in a newly opened editor that hold something its bound record does not state.
+
+    A new editor is expected blank. A default is tolerated only when it is exactly the record's own value for that component,
+    so that entering the record overwrites nothing.
+    """
+    found = []
+    for f in drafts:
+        want = values.get(f.sdk_role, '')
+        if f.sdk_role == 'current':
+            bad = f.value == 'checked' and want != 'checked'
+        else:
+            bad = bool(f.value.strip()) and not (want and holds(f.sdk_role, f.value, want))
+        if bad:
+            found.append(f.label)
+    return found
+
+
+def attribute(cards, targets):
+    """The record ids the saved cards hold, or None when a card matches no record, several, or one already accounted for."""
+    held = set()
+    for card in cards:
+        matches = [ident for ident, values in targets.items() if card_matches(card, values)]
+        if len(matches) != 1 or matches[0] in held:
+            return None
+        held.add(matches[0])
+    return held
+
+
+class SdkRecords:
+    """State of one filler's SDK record sections; at most one Add and one Save are ever dispatched per record."""
+
+    def __init__(self, card_reader=unmapped_cards, timeout_s=ACTION_TIMEOUT_S, settle_s=SETTLE_S):
+        self.card_reader = card_reader
+        self.timeout_s = timeout_s
+        self.settle_s = settle_s
+        self.intent = {}        # (step, key) -> (record id, source position, node id of the editor pinned after Add)
+        self.failed = {}        # (step, key) -> why nothing more happens in that section
+        self.attempts = Counter()
+        self.places = {}        # (step, key, record id) -> the location the strict picker accepted, or '' when left blank
+        self.noted = set()
+        self.receipts = {}      # (step, key) -> record ids whose saved card was verified
+        self.actions = 0        # fills and clicks; extends the filler's round budget
+
+    @staticmethod
+    def excluded(f):
+        """SDK editor controls are only ever filled from their bound record here, never by the planner or a model."""
+        return bool(f.sdk)
+
+    @staticmethod
+    def label(ident):
+        """The name a section is reported under, from its (step, key)."""
+        return _title(ident[1].partition(':')[2]) + ' (SDK inline records)'
+
+    def _bindings(self, page, step):
+        page._jobagent_sdk_bindings = {k: v for (at, k), v in self.intent.items() if at == step}
+
+    def _targets(self, ident, checked):
+        """Record values as entered: an optional location holds what its strict picker accepted, or nothing."""
+        return {r: {**values, 'location': self.places[(*ident, r)]} if (*ident, r) in self.places else dict(values)
+                for r, (values, _) in checked.items()}
+
+    def _cards(self, page, view, info):
+        """(cards or None, error text). A mapper that raises or returns something else never counts as a reading."""
+        try:
+            cards = self.card_reader(page, view, info)
+        except Exception as exc:
+            return None, f'the saved-card reader failed ({type(exc).__name__})'
+        if cards is not None and (not isinstance(cards, list) or len(cards) != len(info['saved'])
+                                  or not all(isinstance(c, dict) for c in cards)):
+            return None, 'the saved-card reader did not account for exactly the saved entries'
+        return cards, ''
+
+    def _fail(self, filler, ident, reason):
+        self.failed[ident] = reason
+        filler.events.append({'event': 'sdk_records_blocked', 'section': ident[1], 'reason': reason})
+        return False
+
+    def step(self, filler, page, live, view, rows, pending_resume):
+        """Take at most one action in at most one section.
+
+        Args:
+            filler: The PlannedFiller (facts, step, events, record_state).
+            page: The page.
+            live: Its LiveView, re-captured while waiting for the portal.
+            view: The current view.
+            rows: The filler's field records; a verified editor control is appended to it.
+            pending_resume: True while a resume upload is unverified (a parser can add or replace entries).
+
+        Returns:
+            True when the page changed and must be re-read.
+        """
+        self._bindings(page, filler.step)
+        if pending_resume:
+            return False
+        counts = Counter(info['key'] for info in view.sdk)
+        for info in sorted(view.sdk, key=lambda i: ENTITIES.index(i['entity'])):
+            entity, ident = info['entity'], (filler.step, info['key'])
+            if ident in self.failed:
+                continue
+            if counts[info['key']] != 1:
+                self._fail(filler, ident, 'the section appears more than once; not choosing one')
+                continue
+            if info['problems']:
+                self._fail(filler, ident, 'unrecognised section: ' + '; '.join(info['problems']))
+                continue
+            records = history_records(filler.facts, entity)
+            checked = {r: record_values(entity, row) for r, row in records.items()}
+            targets = self._targets(ident, checked)
+            for n, (record_id, row) in enumerate(records.items(), 1):
+                if row.get('note') and (ident, record_id) not in self.noted:
+                    self.noted.add((ident, record_id))
+                    filler.events.append({'event': 'sdk_record_note_not_applied', 'section': info['key'], 'record': n,
+                                          'detail': 'the record carries an owner note; its primary source values are typed '
+                                                    'unchanged and no other degree or subject is chosen or made up'})
+            problems = [f'source record {n}: {", ".join(found)}'
+                        for n, (_, found) in enumerate(checked.values(), 1) if found]
+            intent = self.intent.get(ident)
+            if info['editors']:
+                if info['editors'] != 1 or intent is None:
+                    self._fail(filler, ident, 'an inline editor is open that was not opened here for a known source record; '
+                                              'it is not filled or saved')
+                elif not intent[2] or info['editor_id'] != intent[2]:
+                    self._fail(filler, ident, 'the open editor is not the one opened here for the bound record (it was '
+                                              'replaced); nothing in it is changed or saved')
+                elif problems or intent[0] not in targets:
+                    self._fail(filler, ident, '; '.join(problems) or 'the bound source record is no longer available')
+                elif self._advance(filler, page, live, view, info, ident, targets, rows):
+                    return True
+                continue
+            if intent is not None:
+                self._fail(filler, ident, 'the editor opened here closed without its Save')
+                continue
+            cards, error = self._cards(page, view, info)
+            if error:
+                self._fail(filler, ident, error + '; nothing was added')
+                continue
+            if cards is None:
+                filler.events.append({'event': 'sdk_saved_entry_unmapped', 'section': info['key'],
+                                      'saved_entry_structure': info['saved']})
+                self._fail(filler, ident, f'the section already holds {len(info["saved"])} saved entr(y/ies): {UNMAPPED}; '
+                                          'nothing was added, to avoid a duplicate')
+                continue
+            if not records:
+                if info['required'] and not cards:
+                    self._fail(filler, ident, 'this required history has no sourced record; none was invented')
+                continue
+            if problems:
+                self._fail(filler, ident, '; '.join(problems) + '; no entry was added')
+                continue
+            held = attribute(cards, targets)
+            if held is None:
+                self._fail(filler, ident, 'the saved cards cannot each be attributed to one distinct source record')
+                continue
+            self.receipts[ident] = held
+            remaining = [r for r in targets if r not in held]
+            if not remaining or any(other['editors'] for other in view.sdk):
+                continue                # complete, or another editor is open: one editor at a time
+            if self._add(filler, page, live, info, ident, (remaining[0], list(targets).index(remaining[0]) + 1),
+                         targets[remaining[0]]):
+                return True
+        return False
+
+    def _current(self, view, info):
+        found = [i for i in view.sdk if i['key'] == info['key'] and i['frame'] == info['frame']]
+        return found[0] if len(found) == 1 else None
+
+    def _settled(self, state):
+        """A wait condition: `state(view, section)` is not None and has read the same for the settle period."""
+        seen = [None, 0.0]
+
+        def ready(view, section):
+            """Accept the current section only after its observed state stops changing."""
+            value = state(view, section)
+            if value is None or value != seen[0]:
+                seen[:] = [value, time.monotonic()]
+                return False
+            return time.monotonic() - seen[1] >= self.settle_s
+        return ready
+
+    def _wait(self, page, live, info, ready):
+        """Re-read until `ready(view, section)` holds; returns (view, section) or (view, None) at the timeout."""
+        started = time.monotonic()
+        while True:
+            view = live.capture()
+            now = self._current(view, info)
+            if now is not None and ready(view, now):
+                return view, now
+            if time.monotonic() - started >= self.timeout_s:
+                return view, None
+            page.wait_for_timeout(150)
+
+    def _dispatch(self, filler, ident, view, info, kind, editor=''):
+        """Click one owned local action exactly once, re-verified on the live element and inside a submit guard."""
+        action = info['key'] + ':' + kind
+        handle = None
+        try:
+            frame = view.frames[info['frame']]
+            target = field_element(frame, f'[data-jf-sdk-action={json.dumps(action)}]')
+            if target.count() != 1:
+                return self._fail(filler, ident, f'the {kind} action is not exactly one control; nothing was clicked')
+            handle = target.element_handle(timeout=2000)
+            problem = handle.evaluate(ACTION_CHECK_JS, [info['entity'], kind, action, editor])
+            if problem:
+                return self._fail(filler, ident, f'{kind} was not clicked: {problem}')
+            handle.evaluate(GUARD_ON_JS)
+        except PlaywrightError as exc:
+            if handle is not None:
+                try:
+                    frame.evaluate(GUARD_OFF_JS)
+                except PlaywrightError:
+                    pass
+            return self._fail(filler, ident, f'the {kind} action could not be prepared ({type(exc).__name__}); not clicked')
+        error = None
+        try:
+            handle.click(timeout=3000)
+        except PlaywrightError as exc:
+            error = type(exc).__name__
+        finally:
+            try:
+                submitted = frame.evaluate(GUARD_OFF_JS)
+            except PlaywrightError:
+                submitted = None
+        self.actions += 1               # even a failed click may have dispatched
+        if submitted:
+            return self._fail(filler, ident, f'the {kind} click tried to submit a form; the submission was cancelled')
+        if error or submitted is None:
+            return self._fail(filler, ident, f'the effect of the {kind} click is unknown'
+                                             f'{" (" + error + ")" if error else ""}; it was not retried')
+        return True
+
+    def _add(self, filler, page, live, info, ident, record, values):
+        view, ready = self._wait(page, live, info, lambda _, i: i['add_safe'] and i['add_enabled'])
+        if ready is None:
+            return self._fail(filler, ident, 'there is no single enabled local Add control; nothing was added')
+        if ready['saved'] != info['saved'] or any(other['editors'] for other in view.sdk):
+            return True                 # the page moved on: decide again from a fresh view
+        self.intent[ident] = (*record, '')      # recorded BEFORE the click: this record is never added twice
+        self._bindings(page, filler.step)
+        if not self._dispatch(filler, ident, view, ready, 'add'):
+            return False
+
+        def contents(view, i):
+            """Fingerprint this editor node and its current field values during initial settling."""
+            if i['editors'] != 1 or not i['editor_id']:
+                return None
+            return i['editor_id'], tuple((f.sdk_role, f.value) for f in view.fields
+                                         if f.sdk == i['key'] and f.frame == i['frame'])
+        after, opened = self._wait(page, live, info, self._settled(contents))
+        if opened is None:
+            return self._fail(filler, ident, 'no single settled editor appeared after one Add; it was not clicked again')
+        extra = unexpected_values([f for f in after.fields if f.sdk == opened['key'] and f.frame == opened['frame']], values)
+        if extra:
+            return self._fail(filler, ident, 'the editor opened by Add already holds values the bound record does not state ('
+                                             + ', '.join(extra) + '); nothing in it is overwritten or saved')
+        self.intent[ident] = (*record, opened['editor_id'])
+        self._bindings(page, filler.step)
+        filler.events.append({'event': 'sdk_editor_opened', 'section': info['key'], 'record': record[1]})
+        return True
+
+    def _advance(self, filler, page, live, view, info, ident, targets, rows):
+        """Fill the next component of the bound editor, or Save it once every component reads back."""
+        entity, record = info['entity'], self.intent[ident]
+        values = targets[record[0]]
+        drafts = [f for f in view.fields if f.sdk == info['key'] and f.frame == info['frame']]
+        by_role = {f.sdk_role: f for f in drafts}
+        if info['unread_editor_controls'] or len(by_role) != len(drafts):
+            return self._fail(filler, ident, 'the open editor has controls that cannot be attributed to one component')
+        values = dict(values)
+        if values.get('location') and 'location' not in by_role:
+            self._unplaced(filler, ident, record, info, 'the editor offers no location control')
+            values['location'] = targets[record[0]]['location'] = ''
+        absent = [role for role in FILL_ORDER if values.get(role) and role not in by_role]
+        if absent:
+            return self._fail(filler, ident, 'the editor has no control for sourced ' + ', '.join(absent))
+        for role, f in by_role.items():
+            want = values.get(role, '')         # a component the record does not state must stay empty
+            if f.required and not want and not (role == 'end' and values['current']):
+                return self._fail(filler, ident, f'the required "{f.label}" has no sourced value; the record is not saved')
+            if not want and role != 'current' and f.value.strip():
+                return self._fail(filler, ident, f'"{f.label}" already holds a value the bound record does not state')
+        for role in FILL_ORDER:
+            f = by_role.get(role)
+            if f is None:
+                continue
+            want = values.get(role, '')
+            if holds(role, f.value, want) and not f.invalid:
+                continue
+            attempt = (ident, record[0], role)
+            if not (want or role == 'current') or self.attempts[attempt] >= 2:
+                return self._fail(filler, ident, f'"{f.label}" did not accept the sourced value; the record is not saved')
+            self.attempts[attempt] += 1
+            self.actions += 1
+            try:
+                if not forms.locate(view, f).evaluate(SAME_EDITOR_JS, [entity, record[2]]):
+                    return self._fail(filler, ident, 'the open editor was replaced; nothing in it is changed or saved')
+                chosen = forms.fill_field(page, view, f, want, {}, strict=True)
+                if role == 'location':
+                    self.places[(*ident, record[0])] = chosen
+                    want = chosen
+            except forms.FillError as exc:
+                if role == 'location' and not f.required:
+                    return self._leave_blank(filler, page, view, ident, record, info, f,
+                                             'its strict catalogue does not offer the record\'s own location')
+                reason = (str(exc).splitlines() or [''])[0][:160]
+                return self._fail(filler, ident, f'"{f.label}" could not be entered ({type(exc).__name__}: {reason})')
+            except PlaywrightError as exc:
+                # A control can disappear during its own change handler (for
+                # example, checking Current replaces the entire editor). Keep
+                # that distinct from a rejected value in the editor we own.
+                try:
+                    current = self._current(live.capture(), info)
+                except PlaywrightError:
+                    current = None
+                if current is None or current['editor_id'] != record[2]:
+                    return self._fail(filler, ident, 'the open editor was replaced or is no longer available; '
+                                                     'nothing in a replacement is changed or saved')
+                reason = (str(exc).splitlines() or [''])[0][:160]
+                return self._fail(filler, ident, f'"{f.label}" could not be entered ({type(exc).__name__}: {reason})')
+            after = live.capture()
+            now = [g for g in after.fields if g.sdk == info['key'] and g.sdk_role == role and g.frame == info['frame']]
+            if len(now) == 1 and holds(role, now[0].value, want) and not now[0].invalid:
+                self._record(filler, rows, now[0], record, entity, want)
+            return True
+        if not (info['save_safe'] and info['save_enabled']):
+            return self._fail(filler, ident, 'the editor has no single enabled local Save control; the record is not saved')
+        return self._save(filler, page, live, view, info, ident, targets)
+
+    def _unplaced(self, filler, ident, record, info, why):
+        self.places[(*ident, record[0])] = ''
+        filler.events.append({'event': 'sdk_location_not_entered', 'section': info['key'], 'record': record[1], 'reason': why})
+        log = getattr(filler, 'log', None)
+        if log:
+            log(f'apply: {self.label(ident)} record {record[1]}: optional location left blank, {why}')
+
+    def _leave_blank(self, filler, page, view, ident, record, info, f, why):
+        """Clear the search text an unmatched optional location picker may keep, and report the limitation."""
+        try:
+            loc = forms.locate(view, f)
+            if loc.input_value():
+                loc.fill('', timeout=5000)
+            loc.press('Tab', timeout=5000)
+            empty = not loc.input_value().strip()
+        except PlaywrightError:
+            empty = False
+        if not empty:
+            return self._fail(filler, ident, f'"{f.label}" kept unaccepted search text; the record is not saved')
+        self._unplaced(filler, ident, record, info, why)
+        return True
+
+    def _record(self, filler, rows, f, record, entity, want):
+        sources = history_records(filler.facts, entity)[record[0]]
+        found = sources.get(f.sdk_role) or sources.get('end') or []
+        row = {'step': filler.step, 'field_key': key(f), 'identity': f.identity, 'label': f.label, 'section': f.section,
+               'frame': f.frame, 'kind': f.kind, 'slot': f.slot, 'required': f.required, 'before': '', 'answer': want,
+               'chosen': f.value, 'readback': f.value, 'source': '; '.join(x.source for x in found),
+               'fact_id': ','.join(x.id for x in found), 'outcome': 'verified', 'held_file_sha256': None,
+               'upload_verification': None, 'replaced_attachment_count': 0}
+        rows.append(row)
+        filler.record_state[(filler.step, key(f))] = row
+
+    def _save(self, filler, page, live, view, info, ident, targets):
+        record, before = self.intent[ident], len(info['saved'])
+        if not self._dispatch(filler, ident, view, info, 'save', record[2]):
+            return False
+        # The editor can close before its saved entry renders: wait for exactly one more entry, reading the same.
+        after, closed = self._wait(page, live, info, self._settled(
+            lambda _, i: repr(i['saved']) if not i['editors'] and len(i['saved']) == before + 1 else None))
+        if closed is None:
+            now = self._current(after, info)
+            if now is None or now['editors']:
+                messages = now['validation_messages'] if now else 0
+                return self._fail(filler, ident, f'the editor did not close after one Save ({messages} validation '
+                                                 'message(s)); it was not clicked again')
+            filler.events.append({'event': 'sdk_saved_entry_unmapped', 'section': info['key'], 'record': record[1],
+                                  'saved_entry_structure': now['saved']})
+            return self._fail(filler, ident, f'record {record[1]}: one Save was dispatched but the section did not settle at '
+                                             f'one more saved entry (from {before}, now {len(now["saved"])}); nothing is '
+                                             'clicked again or added')
+        self.intent.pop(ident)
+        self._bindings(page, filler.step)
+        cards, error = self._cards(page, after, closed)
+        if cards is None:
+            filler.events.append({'event': 'sdk_saved_entry_unmapped', 'section': info['key'], 'record': record[1],
+                                  'saved_entry_structure': closed['saved']})
+            return self._fail(filler, ident, f'record {record[1]} was saved once, but {error or UNMAPPED}; '
+                                             'nothing more is added here')
+        held = attribute(cards, targets)
+        if held is None or held != self.receipts.get(ident, set()) | {record[0]}:
+            return self._fail(filler, ident, f'record {record[1]}: the saved card does not match exactly that source record')
+        self.receipts[ident] = held
+        filler.events.append({'event': 'sdk_record_verified', 'section': info['key'], 'record': record[1]})
+        return True
+
+    def verify(self, step, view, facts, page=None):
+        """Blockers for the sections on this view: every sourced (or required) history must be saved and verified now.
+
+        Returns:
+            A list of blocker strings; [] only when each section's cards are exactly its distinct source records.
+        """
+        blockers = []
+        for info in view.sdk:
+            ident, entity = (step, info['key']), info['entity']
+            name = self.label(ident)
+            if ident in self.failed:
+                blockers.append(f'{name}: {self.failed[ident]}')
+                continue
+            records = history_records(facts, entity)
+            checked = [record_values(entity, row) for row in records.values()]
+            targets = self._targets(ident, dict(zip(records, checked)))
+            cards, error = (None, '') if info['problems'] else self._cards(page, view, info)
+            if info['problems']:
+                blockers.append(f'{name}: unrecognised section')
+            elif info['editors']:
+                blockers.append(f'{name}: an inline editor is still open')
+            elif cards is None:
+                blockers.append(f'{name}: {error or UNMAPPED}')
+            elif any(problems for _, problems in checked):
+                blockers.append(f'{name}: the source history is incomplete')
+            elif not records:
+                if info['required'] or cards:
+                    blockers.append(f'{name}: no sourced record accounts for this history')
+            elif attribute(cards, targets) != set(targets):
+                blockers.append(f'{name}: the sourced records are not each saved exactly once')
+        return list(dict.fromkeys(blockers))
