@@ -34,6 +34,12 @@ INTERSTITIAL = re.compile(r"(?i)^\s*(skip(\s+(for\s+now|this(\s+step)?|and\s+con
                           r"get\s+started|start(\s+(my|the|your))?\s+application|begin(\s+application)?)\s*$")
 OPT_IN = re.compile(r"(?i)\b(enable|subscribe|allow|opt[\s-]?in|turn\s+on|sign\s+me\s+up|accept|agree|consent)\b")
 
+# The reader and native upload chooser must agree which captions carry no role.
+GENERIC_UPLOAD_CAPTION = re.compile(
+    r'^\s*(?:attach|upload|browse|file|accepted file types?:.*|'
+    r'(?:choose|select|browse|drop|upload|attach)(?: an?| your| the)? files?'
+    r'(?: or (?:drag and )?drop (?:it |them )?here)?)\s*[*:]?\s*$', re.I)
+
 WIDGET_VALUE_JS = r"""e => {
   const clean = t => (t || '').replace(/\s+/g, ' ').trim();
   const multi = e.matches('.select2-search__field') && e.closest('.select2-selection--multiple');
@@ -515,7 +521,7 @@ FIELDS_JS = r"""(start) => {
       const accepts=(e.accept||'').split(',').map(clean).filter(Boolean);
       const imageOnly=accepts.length && accepts.every(a=>/^image\//i.test(a)||/^\.(?:bmp|gif|jfif|jpe?g|png|tiff?|webp|svg)$/i.test(a));
       if(e.getRootNode() instanceof ShadowRoot && !e.hasAttribute('data-jf-upload-label') && !imageOnly &&
-          /^(?:choose|select|browse|drop|upload|attach)(?: an?| your| the)? files?(?: or (?:drag and )?drop (?:it |them )?here)?$/i.test(own)) {
+          new RegExp(__JOBAGENT_GENERIC_UPLOAD__, 'i').test(own)) {
         const filesIn=root=>{
           const files=new Set(),seen=new Set();
           const walk=r=>{
@@ -772,7 +778,7 @@ FIELDS_JS = r"""(start) => {
     if (r.width >= 120 && r.height >= 24) opaque.push(h.tagName.toLowerCase());
   }
   return {shadowRoots: roots.length - 1, shadowFields, opaque: [...new Set(opaque)].slice(0, 10), fields: out, next: n, adds, collections, buttons: [...new Set(buttons)].slice(0, 60), errors: [...new Set(errors)].slice(0, 20), headings};
-}""".replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS)
+}""".replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS)
 
 
 @dataclass

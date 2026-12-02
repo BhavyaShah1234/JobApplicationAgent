@@ -30,8 +30,7 @@ def read_view(page):
                         or proof.can_rebind(loc)):
                     f.identity=proof.identity;break
             labels=loc.evaluate('e=>[...(e.labels||[])].map(x=>x.innerText.trim()).filter(Boolean)')
-            if len(labels)==1 and not re.fullmatch(
-                    r'(?i)\s*(?:attach|upload|browse|choose(?: a)? file|file|accepted file types?:.*)\s*[*:]?\s*',labels[0]):
+            if len(labels)==1 and not forms.GENERIC_UPLOAD_CAPTION.fullmatch(labels[0]):
                 f.upload_caption=labels[0]
     for f in view.fields:
         semantic=(f.frame,norm(f.section),norm(f.label),f.kind)

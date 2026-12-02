@@ -68,10 +68,11 @@ def test_shadow_upload_reads_only_its_owned_resume_heading_and_required_marker(p
           <label for=file>Choose a file or drop it here</label>
           <input id=file type=file style="opacity:0"><button>Choose a file</button></div>`}
       });</script>'''.replace('MODE', repr(mode)))
-    fields = [f for f in forms.read_page(page).fields if f.kind == 'file']
+    from jobagent.filling.planned import read_view
+    fields = [f for f in read_view(page).fields if f.kind == 'file']
     resume = next(f for f in fields if 'Choose a file' in f.label)
     letter = next(f for f in fields if f.identity == 'id:letter')
-    assert upload_role(resume.label, resume.section) == 'resume'
+    assert upload_role(getattr(resume, 'upload_caption', resume.label), resume.section) == 'resume'
     assert resume.required
     assert 'Cover Letter' not in resume.label
     assert upload_role(letter.label, letter.section) == 'cover_letter'
