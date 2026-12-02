@@ -257,7 +257,7 @@ if [ -f asu_contacts.csv ]; then
 fi
 unit_started="$(date +%s)"
 set +e
-docker run --rm --network none --shm-size 2g --entrypoint python --name jobagent-unit-sealed \
+docker run --rm --init --network none --shm-size 2g --entrypoint python --name jobagent-unit-sealed \
   -e PYTHONPATH=/w/src -e PYTHONDONTWRITEBYTECODE=1 \
   -e OPENAI_API_KEY=offline-test -e OPENAI_BASE_URL=http://127.0.0.1:9/v1 \
   -e OLLAMA_BASE_URL=http://127.0.0.1:9 \
@@ -274,7 +274,7 @@ exit "$unit_exit"
 )
 ```
 
-The subshell stops on failed preparation/revision checks and preserves the test/logging pipeline exit status. It bypasses the normal container entrypoint so tests do not start the desktop, dashboard or scheduled mailbox sync. Do not inject `NO_COLOR` into this recipe: the current color-assertion test inherits it even with a forced-terminal console. This environment dependency remains a test-isolation issue; removing the injected variable from the example does not turn the recorded failed run into a pass. Record source/data SHA-256 manifests as well for a sealed release report. For focused tiers, replace the pytest selection with the tier above and retain its exact scope in the report. Full-suite timing includes browser and simulation tests; it is not a job-filling benchmark. These unit tests use local fixtures even when a test mentions a real portal.
+The subshell stops on failed preparation/revision checks and preserves the test/logging pipeline exit status. It bypasses the normal container entrypoint so tests do not start the desktop, dashboard or scheduled mailbox sync. Use `--init` so pytest is not PID 1: the desktop listener-ownership test intentionally checks that another process cannot own the endpoint. The color test fixture now explicitly controls color; a separate regression verifies that the production logger honors `NO_COLOR`. Earlier failed runs remain recorded as failures. Record source/data SHA-256 manifests as well for a sealed release report. For focused tiers, replace the pytest selection with the tier above and retain its exact scope in the report. Full-suite timing includes browser and simulation tests; it is not a job-filling benchmark. These unit tests use local fixtures even when a test mentions a real portal.
 
 ## Working on it safely
 - **Image must match source:** use a clean committed revision and `scripts/agentctl build`, or pass an explicit revision label to `scripts/build.sh`. The latter does not add the label by itself. Check `org.opencontainers.image.revision` and installed source hashes; a matching label alone does not prove a dirty checkout was excluded. Do not copy edited source into a production container and call it a verified build.
