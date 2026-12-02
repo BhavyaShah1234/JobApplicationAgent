@@ -163,7 +163,9 @@ def test_unprepared_addresses_are_blocked_and_referral_policy_is_applied(monkeyp
     enforce(fields, answers, ctx, lambda m: None)
     assert answers[1].value == "" and answers[1].lookup == "" and answers[1].ask_human
     assert answers[2].value == "" and answers[2].ask_human
-    assert answers[3].value == "Referral" and not answers[3].ask_human
+    # Current owner policy requires a real referrer; this context explicitly
+    # has none, and no recognized careers-site/Other choice is offered.
+    assert answers[3].value == "" and answers[3].ask_human
     ctx["REFERRAL"] = {"name": "Jane Doe", "email": "jane@adobe.com"}
     answers[3] = Answer(id=3, value="Referral", source="applicant")
     enforce(fields, answers, ctx, lambda m: None)
