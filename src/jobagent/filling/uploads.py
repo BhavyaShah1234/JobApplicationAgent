@@ -4,6 +4,32 @@ import hashlib
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
+from .component_uploads import ComponentUploadReceipt
+
+# Digest of the file this proof saw dispatched (or the input still holds), cached per File object.
+_EVIDENCE_JS=r'''async (e,token)=>{
+    const state=e.ownerDocument.defaultView.__jobagentUploadProofs?.get(token);
+    if(state?.invalidated)return null;
+    const retained=e.isConnected && e.files?.[0];
+    const f=retained || state?.file;if(!f || f.size>5000000)return null;
+    let digest=state?.digestFile===f ? state.digest : null;
+    if(!digest){
+        const bytes=new Uint8Array(await f.arrayBuffer());
+        if(globalThis.crypto?.subtle){const sha=await crypto.subtle.digest('SHA-256',bytes);digest={sha256:[...new Uint8Array(sha)].map(n=>n.toString(16).padStart(2,'0')).join('')};}
+        else {let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));digest={bytes:btoa(s)};}
+        if(state){state.digestFile=f;state.digest=digest;}
+    }
+    const widget=state?.widget;
+    const success=widget?.querySelector('[id="'+CSS.escape(widget.id.replace(/_attach$/,'_attachSuccess'))+'"]');
+    const acknowledged=!!(state?.busySeen && widget?.isConnected && widget.matches('.attachmentBtn,.successBtn') &&
+        /^\d+:_attach$/.test(widget.id) && success &&
+        success.getBoundingClientRect().width && success.getBoundingClientRect().height &&
+        getComputedStyle(success).visibility!=='hidden' && (success.innerText||'').trim()==='File is uploaded successfully' &&
+        (widget.innerText||'').includes(f.name));
+    return {...digest,name:f.name,retained:!!retained,acknowledged,dispatched:!!state?.file,redispatched:!!state?.redispatched,
+        invalid:e.isConnected && (e.getAttribute('aria-invalid')==='true' || (retained && e.validity && !e.validity.valid))};
+}'''
+
 
 def resume_parse_request(url):
     # iCIMS appends this flag to an action that can already contain it after
@@ -258,7 +284,7 @@ class UploadProof:
         self.parse_receipt=None;self.dispatched_bytes_verified=False;self.parse_receipt_disabled_reason=''
         self.reused_existing=False
         self.role_caption=role_caption
-        self.attachment_download=None
+        self.attachment_download=None;self.component_receipt=None
         if trigger:
             self.widget=self.widget_for(trigger)
             self.form=trigger.evaluate_handle('e=>e.form||e.closest("form")').as_element()
@@ -425,13 +451,20 @@ class UploadProof:
             const w=e.ownerDocument.defaultView, token=crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
             w.__jobagentUploadProofs ||= new Map();
             const state={file:null,digestFile:null,digest:null};w.__jobagentUploadProofs.set(token,state);
-            const capture=event=>{if(event.target===e && e.files?.length===1)state.file=e.files[0]};
-            e.ownerDocument.addEventListener('input',capture,true);
-            e.ownerDocument.addEventListener('change',capture,true);
-            state.cleanup=()=>{e.ownerDocument.removeEventListener('input',capture,true);
-                e.ownerDocument.removeEventListener('change',capture,true)};
+            const capture=event=>{if(event.target===e && e.files?.length===1){
+                if(state.file && state.file!==e.files[0])state.redispatched=true;
+                state.file=e.files[0]}};
+            // Inside a shadow root, change never reaches the document and input
+            // arrives retargeted: capture at the input's own root, before the
+            // component's handler can clear its FileList.
+            const roots=[...new Set([e.ownerDocument,e.getRootNode()])];
+            for(const r of roots)for(const type of ['input','change'])r.addEventListener(type,capture,true);
+            state.cleanup=()=>{for(const r of roots)for(const type of ['input','change'])r.removeEventListener(type,capture,true)};
             return token;
         }''')
+        if not self.portaled:
+            try:self.component_receipt=ComponentUploadReceipt(self.native)
+            except ValueError:pass  # not a one-input component; the other proofs apply
         if not self.widget:
             self.widget=self.widget_for(self.native)
             self.before=self.widget.inner_text() if self.widget else ''
@@ -462,6 +495,8 @@ class UploadProof:
             if self.attachment_download and self.attachment_download.owns(element,self.name) and \
                     self.attachment_download.verify(self.name,self.expected,self.size):return True
         except Exception:pass  # a navigation invalidates this ownership, never grants it
+        receipt=self.component_receipt
+        if receipt and receipt.owns(element) and self._verify_component():return True
         return bool(self.parse_receipt and self.parse_receipt.verify(self.name,self.dispatched_bytes_verified)
                     and self.parse_receipt.owns(element))
 
@@ -498,6 +533,7 @@ class UploadProof:
         """Return bounded upload-proof diagnostics without endpoint or authentication values."""
         receipt=self.parse_receipt
         return {'parse_receipt_enabled':receipt is not None,'disabled_reason':self.parse_receipt_disabled_reason,
+                **({'component_upload':self.component_receipt.diagnostic(self.name)} if self.component_receipt else {}),
                 **({'attachment_download_failure':self.attachment_download.failure_reason} if self.attachment_download and self.attachment_download.caption else {}),
                 'dispatched_bytes_verified':self.dispatched_bytes_verified,
                 **({'parse_posts':receipt.requests,'response_ok':receipt.response_ok,
@@ -537,14 +573,36 @@ class UploadProof:
 
     def verify(self):
         """Verify dispatched bytes, or recheck the current owned server download."""
+        # A component holding only server metadata has one accepted proof; no weaker fallback.
+        if self.native and self.component_receipt and self.component_receipt.applies():return self._verify_component()
         if self._verify_dispatched():return True
         if self.attachment_download and self.attachment_download.verify(self.name,self.expected,self.size):
             self.method='current owned server attachment download bytes'
             return True
         return False
 
+    def _verify_component(self):
+        """Join the byte-checked dispatch to the owning component's fresh upload receipt."""
+        receipt=self.component_receipt
+        try:
+            evidence=self.native.evaluate(_EVIDENCE_JS,self.token)
+            if (not evidence or evidence['invalid'] or not evidence['dispatched'] or evidence['redispatched']
+                    or evidence['name']!=self.name):
+                receipt.failure_reason='no single dispatched file was captured from this input';return False
+            actual=evidence.get('sha256') or hashlib.sha256(base64.b64decode(evidence['bytes'])).hexdigest()
+            if actual!=self.expected:
+                receipt.failure_reason='dispatched bytes differ from the supplied document';return False
+            self.dispatched_bytes_verified=True
+            if not receipt.verify(self.name,self.expected,self.size):return False
+            self.method='byte-verified dispatch and fresh component upload receipt'
+            return True
+        except Exception as exc:
+            receipt.failure_reason='dispatch inspection '+type(exc).__name__
+            return False
+
     def _verify_dispatched(self):
         if not self.native:return False
+        if self.component_receipt and self.component_receipt.applies():return self._verify_component()
         if self.parse_receipt and self.parse_receipt.verify(self.name,self.dispatched_bytes_verified):
             self.method='byte-verified dispatch and fresh resume-parse POST receipt'
             return True
@@ -558,28 +616,7 @@ class UploadProof:
                     [...box.querySelectorAll('input[type=file]')].some(e=>e!==args.native&&e.files?.length) ||
                     [...box.querySelectorAll('[aria-invalid=true],[role=alert],[aria-busy=true],[role=progressbar],progress,[class*=progress]')].some(e=>visible(e)&&!success(e));
             }''',{'native':self.native,'inside':getattr(self,'initially_inside',False)}):return False
-            evidence=self.native.evaluate(r'''async (e,token)=>{
-                const state=e.ownerDocument.defaultView.__jobagentUploadProofs?.get(token);
-                if(state?.invalidated)return null;
-                const retained=e.isConnected && e.files?.[0];
-                const f=retained || state?.file;if(!f || f.size>5000000)return null;
-                let digest=state?.digestFile===f ? state.digest : null;
-                if(!digest){
-                    const bytes=new Uint8Array(await f.arrayBuffer());
-                    if(globalThis.crypto?.subtle){const sha=await crypto.subtle.digest('SHA-256',bytes);digest={sha256:[...new Uint8Array(sha)].map(n=>n.toString(16).padStart(2,'0')).join('')};}
-                    else {let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));digest={bytes:btoa(s)};}
-                    if(state){state.digestFile=f;state.digest=digest;}
-                }
-                const widget=state?.widget;
-                const success=widget?.querySelector('[id="'+CSS.escape(widget.id.replace(/_attach$/,'_attachSuccess'))+'"]');
-                const acknowledged=!!(state?.busySeen && widget?.isConnected && widget.matches('.attachmentBtn,.successBtn') &&
-                    /^\d+:_attach$/.test(widget.id) && success &&
-                    success.getBoundingClientRect().width && success.getBoundingClientRect().height &&
-                    getComputedStyle(success).visibility!=='hidden' && (success.innerText||'').trim()==='File is uploaded successfully' &&
-                    (widget.innerText||'').includes(f.name));
-                return {...digest,name:f.name,retained:!!retained,acknowledged,invalid:e.isConnected &&
-                    (e.getAttribute('aria-invalid')==='true' || (retained && e.validity && !e.validity.valid))};
-            }''',self.token)
+            evidence=self.native.evaluate(_EVIDENCE_JS,self.token)
             if not evidence or evidence['invalid']:return False
             actual=evidence.get('sha256') or hashlib.sha256(base64.b64decode(evidence['bytes'])).hexdigest()
             if actual!=self.expected:return False
@@ -607,6 +644,8 @@ class UploadProof:
         return False
 
     def close(self):
+        if self.component_receipt:
+            self.component_receipt.close();self.component_receipt=None
         if self.attachment_download:
             self.attachment_download.close();self.attachment_download=None
         if self.parse_receipt:
