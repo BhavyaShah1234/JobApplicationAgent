@@ -670,7 +670,7 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
             continue
         if a.action in ("signed_in", "no_account_needed", "need_human", "failed"):
             if a.action == "need_human":
-                hitl.ask(f"{host}: {a.thought} Please handle it in noVNC (http://localhost:6080), then answer 'done'.")
+                hitl.ask(f"{host}: {a.thought} Please handle it in {challenge.verification_location(page)}, then answer 'done'.")
                 history.append(f"user handled: {a.thought[:80]}")
                 continue
             if a.action == 'failed' and goal in ('sign_in','register') and _verified_profile_identity(page, values.get('EMAIL','')):

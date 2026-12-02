@@ -9,6 +9,7 @@ import random
 import re
 import time
 import json
+import os
 import weakref
 from contextlib import contextmanager
 from pathlib import Path
@@ -30,6 +31,18 @@ def get_settings():
 def screenshot(page, path):
     from jobagent.tools.browser import screenshot as capture
     return capture(page, path)
+
+
+def verification_location(page, *, desktop: bool = False) -> str:
+    """Point a human to this session's browser rather than another display."""
+    context = getattr(page, 'context', None)
+    if desktop or getattr(context, 'jobagent_policy', None):
+        return getattr(context, 'jobagent_desktop_view_url', '') or 'the dedicated desktop Chrome window'
+    raw = os.environ.get('NOVNC_PORT', '6080')
+    port = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 5 else 6080
+    if not 1 <= port <= 65535:
+        port = 6080
+    return f'http://127.0.0.1:{port}/vnc.html'
 
 
 class Blocked(RuntimeError):
@@ -259,8 +272,7 @@ class Controller:
                                 if block.kind == 'application-email-code' else "Solve it in ")
                 answer = self.hitl.ask(
                     f"{block.kind} verification at {safe_url(page.url)}. " + instructions
-                    + ((getattr(getattr(page,'context',None),'jobagent_desktop_view_url','') or
-                        "the dedicated desktop Chrome window")+". " if self.policy else "http://localhost:6080/vnc.html. ")
+                    + verification_location(page, desktop=bool(self.policy)) + ". "
                     + "'done' checks readiness; 'skip' stops safely.",
                     done_when=resolved, timeout_s=max(0, deadline-time.monotonic()), poll_s=2,
                 )
