@@ -117,6 +117,31 @@ def detect(page: Page, *, include_application_email: bool = True) -> Challenge |
     except Exception:
         return Challenge("unknown", safe_url(page.url), "Page inspection failed")
     if not text.strip():
+        # SmartRecruiters can put the entire restriction inside DataDome's
+        # frame, leaving the parent body empty. Check that visible frame before
+        # the URL-only puzzle fallback, or the human is asked to solve a ban.
+        for frame in getattr(page, 'frames', ()):
+            if frame is getattr(page, 'main_frame', None) or not any(kind == 'datadome' and pattern.search(frame.url)
+                                                  for kind, pattern in _FRAME_KINDS):
+                continue
+            element = None
+            try:
+                element = frame.frame_element()
+                box = element.bounding_box()
+                if not (box and box['width'] >= 100 and box['height'] >= 60 and element.is_visible()
+                        and element.evaluate(_SHOWN_JS) and box['y'] + box['height'] > 0):
+                    continue
+                frame_text = frame.locator('body').inner_text(timeout=1500)
+                if any(kind == 'access-restricted' and pattern.search(frame_text)
+                       for kind, pattern in _TEXT_SIGNS):
+                    return Challenge('access-restricted', safe_url(page.url), 'Restriction in verification frame')
+            except Exception:
+                # Minimal page fakes and transitional/detached frames retain
+                # the existing conservative URL-only fallback below.
+                continue
+            finally:
+                if element is not None:
+                    element.dispose()
         if kind := _verification_frame(page):
             return Challenge(kind, safe_url(page.url), "Verification frame on a blank page")
         return Challenge("unknown", safe_url(page.url), "Page is blank or transitioning")
