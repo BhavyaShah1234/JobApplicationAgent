@@ -1,5 +1,14 @@
 # SAP: what the agent found, what it fixed, and where it stopped
 
+## Current attempt — 2 December 2026
+
+A native no-submit run on `e2df3cf` reached the actual SAP Developer 744000155054281 application without a challenge, followed its published Apply action, and selected **San Ramon, CA, US** correctly. This supplies live evidence for the earlier City fix. The run nevertheless **failed**: 9/13 controls verified, country-code selection could not read the owned listbox's projected `<slot>`, and the required Experience/Education collections remained empty. Neither exposed-field counts nor a correct City makes this a review pass.
+
+A read-only follow-up encountered DataDome. On one held reopen, the owner completed the visible challenge, but the service then displayed **Access is temporarily restricted**. All SmartRecruiters live attempts stopped, including other employers. No automated solver, force-click, restriction probe, reload loop or application submission followed. Full widget DOM capture was not obtained; the bounded native option-menu HTML and screenshots are the evidence available for offline repair. A blank-parent detection defect also caused another human request instead of an immediate restriction stop; its old-code reproduction and offline fix are under validation.
+
+**SAP remains unchecked.** Pending: current country-code/readback fix accepted live, source-bound required Experience/Education and upload behavior, clean final review, another SAP role, then another SmartRecruiters employer. Separate SuccessFactors matrices do not establish this SAP flow. Resume only after the restriction has cleared and an available owner can handle any new challenge. Evidence: `outputs/verification/project-status-20261129/claude-reruns/runs/sap-744000155054281-e2df3cf-dec02/` and `outputs/verification/completion-20261129/sap-shadow-diagnostic/`. Earlier dated entries below retain their historical scope.
+
+
 ## Current bounded attempt — 29 November 2026
 
 A normal native attempt on `1790885` followed the official posting's published Apply action to SmartRecruiters and deferred at a visible DataDome challenge because the owner was Away. It filled zero fields, solved no challenge, performed no recovery reload/retry and submitted nothing. Evidence: `outputs/verification/project-status-20261129/claude-reruns/runs/sap-744000155054281-current1790885/`.

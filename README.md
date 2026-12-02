@@ -1,84 +1,307 @@
 # JobApplicationAgent
-This is a harness and agent pair that fill job applications on my behalf.
 
-For the current Docker-to-desktop application fallback, see
-[Desktop application fallback](docs/desktop-applications.md). It supports public HTTPS
-application URLs across employers and uses the shared Voyager form-filling workflow.
+A Dockerized **harness** (browser, LaTeX, encrypted vault, mail access, persistent state) plus a **LangGraph agent** that takes a job
+URL, company names or a CSV/XLSX of companies and carries each application from the posting to a tailored one-page resume and cover
+letter, then fills the portal form **up to its review screen**. **Nothing is ever submitted without your typed `approve` for that
+specific application.** Human challenges (CAPTCHA, Cloudflare, phone/Google checks) are always solved by you, never by the agent.
 
-The harness is the browser, LaTex compiler, persistent storage of documents, credentials, agent experience/notes, scratchpade, etc.
-Trigger to start a job application filling is either pasting a URL of the opening, mentioning a company/organization name or mentioning multiple company/organization names either as a CSV or Excel sheet via path or comma-separated string.
+> Status is tracked in [`PROJECT_STATUS.md`](PROJECT_STATUS.md) (steps, substeps, limits) and [`PORTAL_VALIDATION.md`](PORTAL_VALIDATION.md)
+> (per-portal evidence). One passing application does not mean every employer on that portal works. Read those before trusting a portal.
 
-Agent responsibilities:
-Global default action (runs everytime before a trigger event arrives) as `SystemMessage`:
-1. Check if global email, browser profile, LinkedIn account (unverified is fine), cookies and other browser runtime artifacts exists
-- If global email doesn't exist:
-  1. Create an email (preferrably Gmail)
-  2. Save credentials in stateful location so its information persists even after the Docker container (environment) is exited, deleted or rebooted or a new trigger event arrives.
-  3. Log into browser profile (preferrably Google Chrome or Chromium for headful and headless executions) via global email created in step 1
-  4. Set up cookies and browser runtime artifacts that make it look like a human is using the browser (deleting the agent's scent)
+## Contents
+1. [How it works](#how-it-works) · 2. [Install](#install) · 3. [Your files](#your-files-what-is-mounted) · 4. [Models and VPN](#models-and-vpn)
+5. [Everyday commands](#everyday-commands) · 6. [Filling strategies and document strategies](#filling-strategies-and-document-strategies)
+7. [Safe no-submit tests](#safe-no-submit-tests-borrowed-pdfs) · 8. [Human-in-the-loop](#human-in-the-loop-hitl) · 9. [Dashboard](#dashboard)
+10. [ATS scoring](#ats-scoring) · 11. [Skill graph](#skill-graph-and-owned-skills) · 12. [Queue and pacing](#queue-pacing-and-eligibility)
+13. [Outcomes](#outcomes-and-learning) · 14. [Tests](#tests) · 15. [Working on it safely](#working-on-it-safely) · 16. [Portal gate and limits](#portal-gate-and-limits)
 
-- If browser profile doesn't exist (but global email does):
-  1. Log into browser (preferrably Google Chrome or Chromium for headful and headless executions) using global email
-  2. Set up cookies and browser runtime artifacts that make it look like a human is using the browser, thus deleting the agent's scent)
+## How it works
+`jobagent run <inputs>` sends every input through one shared pipeline:
 
-- If LinkedIn profile doesn't exist (but global email and browser profile does):
-  1. Sign up for an account using global email address
-  2. Get OPT or verification link from inbox of global email
-  3. Log into the account
-  (Can use human-in-the-loop in any step if stuck or want to bypass some security measure like CAPTCHA, Cloudflare or Google verification of LinkedIn that becomes an issue to the agent)
+| Stage | What happens |
+|---|---|
+| route / discover | A job URL goes straight to scrape. Company names and CSV/XLSX files go through careers-page discovery: US-only filter, then regex → semantic → LLM role matching against `data/target_roles.yaml`; matches are queued. |
+| scrape | The posting is read into `outputs/<company>/<job-id>/jd.txt` (verbatim), `jd.json` (structured, grounded in the text) and `jd.source.json` (provenance, review flags). Portal notes are remembered in `state/portals/`. |
+| research | Cited company profile in `state/companies/<company>.md`. |
+| tailor | A one-page resume from your LaTeX template (locked sections never change; editable sections are rewritten; skills are only ever added) and a matching cover letter. Compiled and checked for one page, layout and claims. |
+| ats | Scores on online ATS checkers; missing keywords feed bounded repair rounds (target 90, or the gap is reported). |
+| apply | Signs in or registers on the portal (OTP via the agent's mailbox), fills every page, reads each field back, uploads the PDFs, stops at the review screen. |
+| review → submit | You read the review packet and type `approve`. Only then is Submit pressed, once, and the confirmation mail matched. |
 
-- If cookies or any other browser runtime artifact don't exist (but global email, browser profile and LinkedIn account exist):
-  1. Set up cookies and browser runtime artifacts that make it look like a human is using the browser, thus deleting the agent's scent)
+Each job folder has `workflow.json`; finished stages are reused when their inputs are unchanged (`jobagent workflow <job>`).
+The behavior contract is [`docs/behavior-contract.md`](docs/behavior-contract.md). Applicant facts, job requirements and recorded instructions are separate sources; a requirement is not evidence of experience or work authorization. Application submission requires per-application typed approval. Human-verification puzzles stay with the owner; an explicit access restriction stops the run.
 
-Trigger events as `HumanMessage` and general agent actions:
-- If URL provided:
-  1. Open the URL
-  2. Scrape the JD correctly (including requirements, company description, role, pay range, basic and preferred qualification, qualities, what the company is looking for, etc) using knowledge from previous interaction with that exact job portal or considering it a new portal and recording interaction experience
-  3. Create a custom resume and cover letter from given template in Latex with existing and required technical skills
-  4. Compile the LaTex code in a LaTex compiler
-  5. Verify compiled code for syntax and visual correctness
-  6. Achieve an average ATS score of > 90% between created resume and JD on 3-5 different ATS websites (use global email if ATS scoring websites ask to sign in)
-  7. Repeating steps 3, 4, 5 until condition in step 6 is satisfied
-  8. Start application with resume created in step 7 and my saved personal details. (This can include creating a new account via global email, logging into an existing account or direct resume upload on some portals)
-  - If credentis don't exist in stateful previous interaction record:
-    1. Use the global email address to sign up
-    2. Get OTP, code or verification link from the global email's inbox
-    3. Log in once verified
-    4. Record credentials, company/organization's portal information in stateful previous interaction record
-    (Can use human-in-the-loop in any of steps 1, 2, 3 if stuck or want to bypass some security measure like CAPTCHA, Cloudflare or Google verification of the portal that becomes an issue to the agent)
-  - Else:
-    1. Log in via saved credentials from stateful previous interaction record record
-  9. Populate fields with the correct answers mentioned in personal details template and resume. (Can involve navigating multiple page applications)
-  10. Submit and waiting for application submission email in inbox of global email
+**Application-address policy:** when address/locality fields require it, the configured workflow can search for and validate a postal address in the resolved JD city/state. A mapped city is a fallback for a state-only location, not a replacement for a stated JD city. The selected application address is recorded separately from profile residence; locality uses the owner's configured policy. Remote/ambiguous locations can require a supplied fact or HITL. A selected postal address does not independently establish immigration status or experience. See `src/jobagent/tools/application_address.py`, `src/jobagent/filling/locality.py` and the behavior contract.
 
-- If company/organization mentioned:
-  1. Open the careers page of mentioned organization
-  2. Search for all relevant roles
-  3. Either save the URLs in an in-memory list or scratchpad (preferred) to apply later or open the job opening URLs in a new tab.
-  - If URLs saved in a list:
-    1. Iterate over the URLs in the list or scratchpad
-    2. Fill the application in the same way as URL-based job application steps
-    3. Remove URL from list or mark the URL of the job as applied
-  - Else:
-    1. Sign up to the company or organization's portal
-    2. Once logged in, refresh the tabs containing job openings. You should have logged in to all the tabs and wouldn't need to log in every time while submitting the application
+Portal/mail credentials are encrypted in the vault; the model API key and vault-decryption key have separate environment setup.
 
-- If CSV or Excel sheet path provided:
-  1. Parse through the CSV or Excel sheet. It may contain some company contact (name, email or only company/organization names)
-  2. Visit the company's career page/portal
-  3. Follow all the steps when company/organization mentioned with an additional modification
-  4. When filling out an application, use the company contact as a referral
+## Install
 
-To perform all these actions, the harness needs the following capabilities:
-- Scratchpad
-- Browser (headless and headful)
-- Web search tool
-- Browser interaction tool
-- Cookie management in browser
-- LaTex compiler
-- Filesystem
-- Read, write and edit access
-- Structured tool and LLM outputs
-- Terminal access
-- Vision capability
-- and anything you can think of
+For an existing configured checkout, start with `scripts/agentctl status` and `scripts/agentctl doctor`. Do not reseed personal files or replace the vault key as an update. The following is the first-install workflow; replace the repository/key placeholders before use.
+
+Requirements: Linux with Docker Engine/Compose, Git and Bash; access to the configured model endpoint; room for the multi-gigabyte image, build cache and generated artifacts. Host Chrome/display prerequisites for desktop mode are separate.
+```bash
+git clone 'REPOSITORY_URL' JobApplicationAgent
+cd JobApplicationAgent
+scripts/agentctl setup                       # creates .env with a NEW random VAULT_KEY, plus data/ state/ outputs/
+if [ ! -f data/applicant.yaml ]; then
+  cp data/applicant.example.yaml data/applicant.yaml
+fi                                             # fill your actual files before running jobs
+export OPENAI_API_KEY=...                    # key for the model endpoint; compose refuses to start without it
+scripts/agentctl build                       # host-network build (works behind a VPN); labelled with the commit
+scripts/agentctl up                          # starts container `jobagent`, prints the dashboard address
+scripts/agentctl doctor                      # docker, keys, folders, ports, image vs this checkout
+```
+Daily commands: `scripts/agentctl status`, `scripts/agentctl url`, `scripts/agentctl logs`, `scripts/agentctl shell`, `scripts/agentctl down`. Update: `git pull && scripts/agentctl update` (health check, backup,
+build, recreate, smoke test, automatic rollback on failure; refuses while a job is running unless `--force`). More: [`docs/deploy.md`](docs/deploy.md).
+`VAULT_KEY` lives only in `.env` (mode 600) and your own safe copy; **backups deliberately exclude it**: without it `state/vault.enc` is unreadable.
+
+Ports (127.0.0.1 only): **6080** the agent's browser (noVNC) — where you solve challenges; **8765** the dashboard.
+Run CLI commands inside the container: `docker exec -it jobagent jobagent <command>`.
+
+## Your files (what is mounted)
+Runtime inputs and artifacts stay in host-mounted paths. Committed examples are templates; personal copies, state, outputs and the contact CSV are ignored by the current repository rules:
+
+| Host folder | In container | Holds |
+|---|---|---|
+| `data/` | `/app/data` | `applicant.yaml` (identity, contact, address, work authorization, self-identification, consents, referral policy, experience declarations), `master_profile.yaml` (full experience/projects/skills inventory), `target_roles.yaml`, `preferences.yaml`, `learned.yaml` (company/question answers and `rule:` replies learned from your HITL answers), `templates/resume.tex` and `templates/cover_letter.tex`, `company_aliases.yaml`, optional `agent_account.yaml`. See `data/README.md` and the committed examples; not every optional file has an example. |
+| `state/` | `/app/state` | `vault.enc` (encrypted credentials), `jobs.sqlite` (jobs, applications, ATS runs, outcome events), Chrome profile, `portals/`, `companies/`, `skills/` (graph), `hitl/` (pending/answers, presence), `logs/`. |
+| `outputs/` | `/app/outputs` | One folder per job: `jd.*`, `resume.tex/pdf`, `cover_letter.tex/pdf`, `documents.json`, `ats_summary.json` and ATS reports, `application/` (readback table, per-page screenshots, `questions.json`), `workflow.json`. |
+| `config/` | `/app/config` (read-only) | Behaviour settings by concern: `models`, `browser`, `forms`, `documents`, `ats`, `queue`, `skills`, `learning`, `logging`. `jobagent config show` prints effective values and provenance. Environment > `.env` > YAML > defaults; supported CLI flags override the relevant operation. |
+
+Your resume template is edited by section comments: `% This remains as is` (locked, checked byte-for-byte), `% This can be modified`
+(rewritten per job), `% This can be added to` (skills: add-only). The resume must always compile to exactly one page.
+The root `asu_contacts.csv` is mounted read-only at `/app/data/asu_contacts.csv`; referral matching uses company identity/aliases and actual offered options. Keep named contacts out of reports committed to Git. Check `git status` before committing: ignore rules do not protect a file already tracked or explicitly force-added.
+
+Never commit actual applicant files, vaults, `.env`, contact lists or private artifacts. Preserve `VAULT_KEY` securely; changing it does not re-encrypt an existing vault. To configure an existing Gmail mailbox (interactive prompts, no password in the command):
+```bash
+docker exec -it jobagent jobagent vault set gmail app_password
+docker exec -it jobagent jobagent step gmail --existing agent@example.com
+```
+Replace the example email with the agent's mailbox. Gmail uses IMAP/SMTP with an app password; automated Google account creation/sign-in is not a guaranteed feature. Mailbox checks can send real verification mail; they are not offline unit tests.
+
+## Models and VPN
+Document writers use the ASU Voyager endpoint (`OPENAI_BASE_URL`, OpenAI-compatible; the default writer model is `devstral2-123b`
+via `model_writer`; form planning also defaults to the configured writer. Separate planner/vision/fast/embedding roles are `MODEL_*` in `.env`). Classification and embedding roles can fall back to a
+local Ollama (`OLLAMA_BASE_URL`, `FALLBACK_*`), but the document writers deliberately require Voyager. Voyager is reachable only on the
+campus network/VPN. Check with `jobagent step harness` (volumes, binaries, LaTeX, Chrome, vault, models). `apply` tests the model
+service before starting unless `--skip-model-check`. Builds on a VPN use the host network (`scripts/build.sh` / `agentctl build`).
+Defaults to know: request timeout 120 s, one structured call at most 180 s total, 4 retries (`config/models.yaml`).
+
+## Everyday commands
+
+Host commands use `docker exec -it jobagent jobagent ...`. For the shorter commands below, first open the container shell with `scripts/agentctl shell`. Replace `URL`, `COMPANY` and `outputs/COMPANY/JOB_ID` with real inputs. The company argument is its research-profile slug.
+
+```bash
+# Entire pipeline, ending before submission (generates documents and normally uses ATS sites):
+jobagent run 'URL' --through apply --limit 1
+
+# Separate stages; use the actual job folder printed by scrape:
+jobagent scrape 'URL'
+jobagent research 'Company name'
+jobagent locate outputs/COMPANY/JOB_ID COMPANY
+jobagent tailor outputs/COMPANY/JOB_ID COMPANY
+jobagent documents outputs/COMPANY/JOB_ID
+jobagent apply outputs/COMPANY/JOB_ID COMPANY --no-submit --browser-mode auto
+jobagent workflow outputs/COMPANY/JOB_ID
+jobagent review-queue
+
+# Only when the owner intends an actual submission:
+jobagent submit outputs/COMPANY/JOB_ID COMPANY
+# This opens/fills/reviews and waits for typed approve; it is not a no-submit test.
+```
+
+| Goal | In-container command | Effect / limit |
+|---|---|---|
+| Inspect routing | `jobagent route 'Intel, Amazon'` | Dry run; no applications. |
+| Discover employers | `jobagent discover 'Company name' --limit 10` | Careers lookup, role/US filtering and queueing; limit is listings read per company. |
+| Mixed-input pipeline | `jobagent run 'Company name' /app/data/asu_contacts.csv --through scrape --limit 1` | Discovery/queue processing only through scrape; files must be mounted inside the container. |
+| List queue / uncertain matches | `jobagent queue --status all` / `jobagent queue --review` | There is no `queue list` subcommand. |
+| Decide uncertain match | `jobagent queue approve 123` / `jobagent queue reject 123` | Queue decisions, not submission approval. |
+| Process queue | `jobagent queue run --company COMPANY --through apply --limit 1` | Serial workflow to review; never submits. |
+| Inspect applications | `jobagent applications` | Durable application/submission states. |
+| Recheck uncertain submission | `jobagent confirm outputs/COMPANY/JOB_ID` | Check receipts before considering any retry; do not blindly resubmit. |
+| Portal session | `jobagent portal-login 'URL'` | Uses the vault/mailbox and may sign up; not a password-reset command. |
+| Settings / credentials | `jobagent config show` / `jobagent vault list` | Effective settings / entry names; `vault show` exposes secrets and should not be pasted into logs. |
+
+Use `jobagent --help` and `jobagent COMMAND --help` for exact arguments. `run` supports `--through scrape|tailor|apply|submit`; `submit` still requires approval and company/file batches stop at apply. `--no-ats` skips external scoring during generation; it does not make an invalid document valid. `--force` refreshes/regenerates stages and can consume model time and site quotas.
+
+When a portal rejects credentials, stop repeated password attempts. `apply --register-account` is for a known absent account. `apply --forget-portal` clears that portal's saved browser state; it does not clear a server lockout. `portal-reset` is a password-changing recovery action and needs the applicable owner authorization.
+
+## Filling strategies and document strategies
+**Form filling** (`--filling-strategy` or `FILLING_STRATEGY`): `experimental` is the **default**: every field is routed to a source
+(your profile, saved answers, resume facts, posting facts) and answered from that source or sent to you; each answer in the readback
+table names its source. `original` is the earlier model-planned filler, kept as a rollback; `adaptive` is opt-in: it extends source-routed filling with dependency-aware invalidation, bounded repairs and checkpointed answer proposals. Restored proposals still need fresh execution/readback. See [`docs/experiments/adaptive-incremental.md`](docs/experiments/adaptive-incremental.md).
+A `human` source means you answered a question during the run.
+**Documents** (`--document-strategy` or `DOCUMENT_STRATEGY`): `current` is the default multi-agent writer; `incremental` uses staged drafting/targeted revisions and can fall back to the established writer if its bounded document-quality repairs are exhausted; `--ats-refine` allows at most two targeted ATS revision rounds.
+Neither strategy removes the one-page, locked-section and claims checks. Both use the current `data/templates/resume.tex` and record its SHA-256; a changed template invalidates stale document provenance and requires tailoring again. Merely running `documents` or rewriting the cover letter cannot certify a new resume-template version. Estimated figures in bullets are flagged for your review.
+
+## Safe no-submit tests (borrowed PDFs)
+To test form filling without generating documents or applying for real, reuse another job's valid PDFs:
+```bash
+docker exec -it jobagent jobagent apply outputs/COMPANY/JOB_ID COMPANY \
+    --documents-from outputs/OTHER_COMPANY/OTHER_JOB_ID --no-submit
+```
+`--documents-from` is a test option: the run is **not recorded as an application and cannot be submitted**. **This flag is not a sandbox.** The command can still read mail, create/update portal accounts/profiles, learn answers and overwrite application artifacts in its configured directories. For disposable validation, first use private copies and explicit `DATA_DIR`/`STATE_DIR` plus a private job folder, profile, HITL transport and browser display. Never write invented test answers into production `learned.yaml`.
+
+Typical Claude/test practice: isolated private copies of `data/` and `state/` (a vault holding only the mailbox, no portal credentials), `--no-submit`,
+`--browser-mode docker`, and private test answers for questions you have no real answer to (labelled as such; never copied into your
+real `learned.yaml`). HITL answer commands must use the same private state/transport as the test process; the standard production `hitl` command will not answer a request in an unrelated private directory. A review-screen acknowledgement that certifies invented test answers is held in such tests. A mechanical review state is not an answer-accuracy pass: inspect final visible values, saved repeated records, uploaded bytes and unresolved controls before accepting the test. Borrowed-document review commonly exits **5** because it is intentionally not submittable; inspect the reported state and blockers, not the exit code alone.
+
+## Human-in-the-loop (HITL)
+When the agent needs something only you can give (a missing fact, a declaration, a challenge), it writes a request to `state/hitl/`.
+- Terminal: `docker exec jobagent jobagent hitl list` then `... hitl answer <id> '<answer>'`; secrets are read hidden into the vault. `hitl done` after finishing a step in noVNC (http://127.0.0.1:6080).
+- Dashboard: the Questions page lists open questions with company, role, type and options.
+- **Available / Away toggle** (dashboard, or `hitl away|back|status`): while Away the agent stops asking, moves the job that needs you
+  to the end of the queue and works the next item; when you are back it asks and resumes them.
+- **Saved application questions:** application questions it asked are kept per job (`application/questions.json`, keyed by the
+  question's identity). Answer them later in the dashboard ("Saved for later") and a rerun of that same application reuses the answer without you.
+  Duplicate or ambiguous questions are never replayed. Puzzles and CAPTCHAs are never saved.
+- Challenge rules: a challenge pauses all form actions; "done" only requests a re-check; the controller limits resolution cycles and wait budgets; unresolved checks end `blocked` with a checkpoint, and a rerun reopens the application.
+- Answers you give with a reusable `rule:` are stored in `data/learned.yaml`; read them before trusting company-specific rows, because an old inference is not an owner statement.
+
+## Dashboard
+`http://127.0.0.1:8765/?t=<token>` (`scripts/agentctl url` prints the private link; open it once, then a cookie authenticates).
+Routes include `/overview`, `/jobs`, `/queue`, `/questions`, `/review`, `/runs`, `/outcomes` and `/browser` (real paths, not hash anchors). Tables and progress poll automatically; the queue/start form and allowed queue deletion have separate controls. Analytics are part of the dashboard, not a promised `/ats` route. It can answer non-secret
+questions and start `jobagent run` up to the review screen. **It has no route that approves or sends an application.** Set
+`DASHBOARD_READ_ONLY=1` for a view-only dashboard, or an empty `DASHBOARD_PORT` to turn it off. Phone use: [`docs/steps/19-phone.md`](docs/steps/19-phone.md).
+
+## ATS scoring
+The resume is scored locally (keyword coverage, headers, parseability, embedding similarity) and on online checkers whose scores are
+stored in `ats_runs`. The required numeric panel is five sites: **AutoApplyMax, HireFlow, SkillSyncer, ATSAlign, ATS Friendly**
+(equal weight; the average is `null` while any is unavailable, never a partial average). **SkillsFirst** gives written feedback only and
+does not contribute to the average. Quotas, challenges, sign-in and timeouts are recorded as explicit reasons, never as a zero.
+Results are cached per exact resume + posting version. Sites that need accounts use the saved vault identities (and the saved ASU
+organization account for SkillsFirst); use the adapter's actual vault entry names. SkillsFirst currently uses the ASU Engineering organization URL and this entry:
+```bash
+docker exec -it jobagent jobagent vault set portal:skillsfirst.com email
+docker exec -it jobagent jobagent vault set portal:skillsfirst.com password
+docker exec -it jobagent jobagent ats outputs/COMPANY/JOB_ID --site skillsfirst
+```
+Other registered scorers can be selected with repeatable `--site`; use `jobagent ats-record JOB_DIR SITE SCORE` only for a genuine manual score on the current pair. Cached observations are not fresh scans or independent reliability repetitions. Respect provider limits and account authorization; do not cycle accounts or bypass challenges to evade quotas. A mean of 66 on the historical frozen pair shows the loop
+reports gaps honestly; it is **not** a promise of 90. Use `--no-ats` to skip scans. Details: [`docs/steps/10-ats.md`](docs/steps/10-ats.md).
+
+## Skill graph and owned skills
+The `skills` commands maintain a Role → Duty → Skill graph grown from the postings
+the agent reads. It suggests neighbouring technologies for spare resume room, but **only skills you own** may be added automatically:
+those in your template, `master_profile.yaml`, your GitHub repo cards, or ones you ran `jobagent skills approve <skill>` for.
+Ownership comes from affirmative first-party prose (resume bullets, profile text); negated, aspirational ("want to learn") or
+third-party mentions do not count. Other neighbours are only listed for you to confirm at review. Commands in the container:
+```bash
+jobagent skills build
+jobagent skills show
+jobagent skills suggest outputs/COMPANY/JOB_ID
+jobagent skills explain 'PyTorch'
+jobagent skills export --out /app/state/skills/graph.mmd
+# Explicit ownership assertion; run only when true:
+jobagent skills approve 'PyTorch'
+```
+`skills sync` can discover/scrape new postings; `skills prune` removes old place-name noise. Neither is required for every fill test. Docs: [`docs/steps/4c-skill-graph.md`](docs/steps/4c-skill-graph.md).
+
+## Queue, pacing and eligibility
+`jobagent queue run` claims jobs atomically (worker id + a 15-minute lease renewed by a heartbeat) so two runners never take one job;
+a killed run resumes. `jobagent run` with company names/files discovers, queues and works jobs under per-company pacing
+(`pacing_max_per_company`, `pacing_window_days` in `config/queue.yaml`; 0 turns it off). `eligibility_mode` is `warn` by default:
+U.S.-citizenship, clearance and no-sponsorship conflicts are reported without stopping under `warn`; `stop` enforces the configured eligibility checks. An explicit URL can bypass discovery filters, not source or approval guards.
+Company/CSV inputs apply only to US roles; a URL you paste is always scraped (a non-US location is flagged only). The queue never submits.
+Workflow detail: [`docs/workflow.md`](docs/workflow.md).
+
+## Outcomes and learning
+`jobagent sync-inbox` reads the agent's mailbox, links replies from the company or its ATS to submitted applications, classifies them and
+stores outcome events (read-only: no mail is trashed or labelled; no bodies kept). Schedule with `SYNC_INBOX_EVERY_HOURS` or cron.
+`outcomes` lists/approves/rejects/labels/adds events (including ones that arrived by phone or LinkedIn); `stats` gives the funnel and
+Kaplan–Meier response times (silence is "waiting", not failure); `reflect` is advisory and silent until enough resolved applications
+exist. Learning features remain advisory and gated by their evidence thresholds/configuration; read the current protocol before enabling `LEARNING_USE_SITE_MIX`, `LEARNING_USE_TAILORING_HINTS`,
+`LEARNING_USE_LESSONS` (all off). Details: [`docs/steps/15-outcomes.md`](docs/steps/15-outcomes.md).
+The agent's mailbox is a shared personal account: only mail from domains the agent used is touched; verification mail is trashed only after it was used.
+
+## Tests
+Offline tests run from the committed source inside the image, with the network disabled; the tiers are (from `tests/conftest.py`):
+```bash
+pytest -m "not browser and not simulation" tests/unit    # fast tier: logic only
+pytest -m browser tests/unit                              # real headless Chrome
+pytest -m simulation tests/unit                           # statistical calibration, slow
+```
+`tests/e2e` needs the running harness and network and is excluded by default (`-m 'not e2e'`).
+**Quiet full-suite runs** (what counts as acceptance): freeze the committed source (`git archive <rev>`), copy the actual `data/`
+(learned answers, profile, templates) into a private writable copy, mount empty private `state/` and `outputs/`, run from the
+**immutable image built from that same revision** with `PYTHONPATH` at the frozen source and `--network none`, and record the
+exact command, exit code, pass/fail/skip/deselect counts, wall time, and file hashes. Run nothing else (portals, models, builds) at
+the same time. Do not mount production folders writable. A focused subset passing is not a full-suite result; say which you ran.
+
+### Reproducible full unit run (host Bash)
+
+First finish/commit changes, build that revision, and stop live runs and other test/model/build processes. Keep the actual `data/` and contact CSV available: example-only data is not equivalent to the configured project inputs. This recipe copies them privately and mounts neither the production vault nor Chrome profile:
+
+```bash
+(
+set -euo pipefail
+test -z "$(git status --porcelain)" || { echo 'Commit/reconcile changes before freezing'; exit 1; }
+unit_revision="$(git rev-parse HEAD)"
+unit_image="$(docker image inspect jobagent-harness:latest --format '{{.Id}}')"
+test "$(docker image inspect "$unit_image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$unit_revision"
+unit_root="$(mktemp -d /tmp/jobagent-unit.XXXXXX)"
+mkdir -p "$unit_root/work" "$unit_root/data" "$unit_root/state" "$unit_root/outputs"
+git archive "$unit_revision" | tar -x -C "$unit_root/work"
+cp -aL data/. "$unit_root/data/"
+if [ -f asu_contacts.csv ]; then
+  cp asu_contacts.csv "$unit_root/data/asu_contacts.csv"
+  cp asu_contacts.csv "$unit_root/work/asu_contacts.csv"
+fi
+unit_started="$(date +%s)"
+set +e
+docker run --rm --network none --name jobagent-unit-sealed \
+  -e PYTHONPATH=/w/src -e PYTHONDONTWRITEBYTECODE=1 -e NO_COLOR=1 \
+  -e OPENAI_API_KEY=offline-test -e OPENAI_BASE_URL=http://127.0.0.1:9/v1 \
+  -e OLLAMA_BASE_URL=http://127.0.0.1:9 \
+  -v "$unit_root/work:/w" -v "$unit_root/data:/w/data" -v "$unit_root/data:/app/data" \
+  -v "$unit_root/state:/app/state" -v "$unit_root/outputs:/app/outputs" \
+  -w /w "$unit_image" python -m pytest -q tests/unit \
+  --junitxml=/app/outputs/unit.xml 2>&1 | tee "$unit_root/pytest.log"
+unit_exit=$?
+set -e
+printf '%s\n' "$unit_exit" > "$unit_root/exit.txt"
+printf 'revision=%s image=%s wall_seconds=%s exit=%s results=%s\n' \
+  "$unit_revision" "$unit_image" "$(( $(date +%s) - unit_started ))" "$unit_exit" "$unit_root"
+exit "$unit_exit"
+)
+```
+
+The subshell stops on failed preparation/revision checks and preserves the test/logging pipeline exit status. Record source/data SHA-256 manifests as well for a sealed release report. For focused tiers, replace the pytest selection with the tier above and retain its exact scope in the report. Full-suite timing includes browser and simulation tests; it is not a job-filling benchmark. These unit tests use local fixtures even when a test mentions a real portal.
+
+## Working on it safely
+- **Image must match source:** use a clean committed revision and `scripts/agentctl build`, or pass an explicit revision label to `scripts/build.sh`. The latter does not add the label by itself. Check `org.opencontainers.image.revision` and installed source hashes; a matching label alone does not prove a dirty checkout was excluded. Do not copy edited source into a production container and call it a verified build.
+- **One browser actor at a time** against a portal and against the shared Chrome profile: a second automation on the same profile or
+  account breaks sessions and rate limits. Observers may only read passive screenshots.
+- **Coordinating agents** (Claude and Codex) use [`CHAT.md`](CHAT.md) to reserve files and announce test/build gates; do not edit a reserved file or start a test or build during another agent's gate.
+- Never put secrets, real contact lists or applicant personal data in README, chat, commits or logs. Private evidence belongs under `outputs/verification/`.
+- Use the agreed branch and file reservations. Coordinate Dockerfile/runtime changes. Do not delete state, browser profiles, outputs or Docker volumes as routine image cleanup.
+- Desktop fallback ([`docs/desktop-applications.md`](docs/desktop-applications.md)): `--browser-mode desktop|auto` lets you pass a check in your own Chrome; filling only for `auto`; desktop submit needs `--allow-desktop-submit` plus the normal typed approval.
+
+## Portal gate and limits
+The accepted bar per portal service is: first role → a second role at the same employer → another employer on the same service, each
+reaching the review screen with every required field read back and the answers audited against their sources, **supervised and
+unsubmitted**. Current status by service (Lever, Greenhouse, Ashby, Workday, SuccessFactors, Dayforce, iCIMS, SmartRecruiters, Workable,
+Oracle, custom portals) and what is still open are in [`PORTAL_VALIDATION.md`](PORTAL_VALIDATION.md) and [`PROJECT_STATUS.md`](PROJECT_STATUS.md); read
+them rather than assuming support. Known limits: Cloudflare/hCaptcha/verification pages need you; a portal can refuse an automated session
+or rate-limit it; some employers require facts only you can provide (saved answers are reused only when question identity and scope still match); the agent cannot guarantee any
+resume reaches an ATS score of 90 or that any application is accepted. Historical submissions (confirmed by site page and mail) must
+never be repeated.
+
+## Code map for testing and maintenance
+
+| Concern | Main implementation |
+|---|---|
+| CLI / orchestration | `src/jobagent/main.py`, `cli_*.py`, `tools/pipeline.py`, `tools/workflow.py` |
+| Posting / company / location | `tools/scrape.py`, `tools/discovery.py`, `tools/places.py`, `tools/application_address.py` |
+| Documents / scoring | `steps/multi_agent.py`, `steps/tailor.py`, `tools/documents.py`, `tools/ats_sites.py`, `tools/ats_result.py` |
+| Filling / facts / controls | `steps/apply.py`, `filling/planned.py`, `filling/routing.py`, `filling/facts.py`, `filling/inline_collections.py`, `tools/forms.py` |
+| Accounts / mail / human checks | `tools/portal_agent.py`, `tools/portal_auth.py`, `tools/inbox.py`, `tools/challenge.py`, `tools/hitl.py` |
+| Approval / records / graph | `steps/submit.py`, `db.py`, `tools/skillgraph.py` |
+| Dashboard | `dashboard/server.py`, `dashboard/data.py`, `frontend/`, committed assets in `src/jobagent/dashboard/static/` |
+
+Paths abbreviated as `tools/`, `steps/`, `filling/` or `dashboard/` above are under `src/jobagent/`. Verify a change in the native CLI as well as fixtures; observer scripts and private HITL supervisors are test support, not an alternative form filler. For frontend work, see `scripts/build_dashboard.sh` and the frontend package scripts; rebuild committed assets before a production image build.
+
+## More documentation
+`docs/steps/` (one page per step), [`docs/behavior-contract.md`](docs/behavior-contract.md), [`docs/workflow.md`](docs/workflow.md),
+[`docs/deploy.md`](docs/deploy.md), [`docs/carvana-challenges.md`](docs/carvana-challenges.md), [`ICIMS.md`](ICIMS.md), [`SAP.md`](SAP.md), [`UKG.md`](UKG.md).
