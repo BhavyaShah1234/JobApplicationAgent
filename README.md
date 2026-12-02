@@ -176,6 +176,13 @@ Routes include `/overview`, `/jobs`, `/queue`, `/questions`, `/review`, `/runs`,
 questions and start `jobagent run` up to the review screen. **It has no route that approves or sends an application.** Set
 `DASHBOARD_READ_ONLY=1` for a view-only dashboard, or an empty `DASHBOARD_PORT` to turn it off. Phone use: [`docs/steps/19-phone.md`](docs/steps/19-phone.md).
 
+Desktop alerts are opt-in: click **Enable HITL alerts** in the dashboard header and allow notifications for this local site.
+Keep the dashboard open; it checks for new live requests even while another window is active. Alerts require **Available**,
+show generic text, and open `/questions` only when you click them. Polling, reloads and multiple Chrome pages are deduplicated.
+Answered requests are retired. Browser/OS notification settings, Do Not Disturb, sleeping or heavily throttled tabs can delay or
+silence alerts; this is not closed-browser/mobile push. A Chrome connection approval appears as an action-only notice: click
+**Allow in Chrome**, rather than answering “done” in the dashboard or terminal. A typed reply cannot grant browser access.
+
 ## ATS scoring
 The resume is scored locally (keyword coverage, headers, parseability, embedding similarity) and on online checkers whose scores are
 stored in `ats_runs`. The required numeric panel is five sites: **AutoApplyMax, HireFlow, SkillSyncer, ATSAlign, ATS Friendly**

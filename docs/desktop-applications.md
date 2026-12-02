@@ -85,9 +85,15 @@ docker exec -it jobagent jobagent apply outputs/COMPANY/JOB_ID COMPANY \
   --no-submit --browser-mode desktop --desktop-allow-origin https://login.icims.com
 ```
 
+The normal managed desktop mode already starts the dedicated profile with debugging enabled; it needs no inspect-page setup.
+This ordinary-Chrome handoff deliberately starts without debugging startup flags and enables access later in the same live
+session. Its inspect-page setup is per browser instance; keep that instance open instead of repeating it for each retry.
+Launching with a debugging port is a supported alternative, but it is the managed mode and is not proof that a portal which
+accepted the ordinary-session handoff will accept that startup mode. The two modes retain the same target/network guards.
+
 Chrome will ask you to **Allow** the connection. Every new connection needs Chrome's
 permission. The connection stays open for the apply run, including waits for answers;
-ending and starting another command requests a new connection. The agent attaches to the existing tab without restarting or navigating it,
+ending and starting another command requests a new connection. The wait publishes an action-only HITL notice, eligible for dashboard desktop alerts while Available; it disappears when the real connection succeeds or fails. A typed answer never approves Chrome. The agent attaches to the existing tab without restarting or navigating it,
 then uses the ordinary Voyager filling, account, HITL and verification code. The broker
 checks the exact process/profile/lock, current network guard, fresh endpoint and owning
 loopback listener. iCIMS `/jobs/<id>/...` routes must still belong to the requested job;

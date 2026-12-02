@@ -78,3 +78,12 @@ test("a read-only dashboard shows saved questions without an answer box", async 
   expect(await screen.findByText("Do you have Angular experience?")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Save answer" })).toBeNull();
 });
+
+test("Chrome approval notices offer only a browser action, never a text answer", async () => {
+  mockFetch({ "/api/hitl": [{id:"chrome1", prompt:"Click Allow in Chrome", action_only:true,
+    browser_url:"http://127.0.0.1:6083/vnc.html", created:"now"}], "/api/saved-questions":[] });
+  render(<Questions config={{read_only:false}} />);
+  expect(await screen.findByRole("link", {name:"Open application browser"})).toHaveAttribute("href", "http://127.0.0.1:6083/vnc.html");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByRole("button", {name:"Send answer"})).toBeNull();
+});

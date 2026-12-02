@@ -204,10 +204,12 @@ def application_context(mode, url, settings=None, *, related_urls=()):
             print('Waiting for Chrome approval: click Allow in the dedicated application window. No browser restart.')
         with sync_playwright() as pw:
             if handoff:
-                try:browser=pw.chromium.connect_over_cdp(endpoint,timeout=180_000)
-                except Exception:
-                    # Playwright errors can contain the private endpoint. Never include them in logs.
-                    raise RuntimeError('Chrome handoff was not approved or could not connect; browser left open. Retry after checking Chrome permission.') from None
+                from jobagent.tools.hitl import Hitl
+                with Hitl(s.state_dir / 'hitl').chrome_approval(view_url):
+                    try:browser=pw.chromium.connect_over_cdp(endpoint,timeout=180_000)
+                    except Exception:
+                        # Playwright errors can contain the private endpoint. Never include them in logs.
+                        raise RuntimeError('Chrome handoff was not approved or could not connect; browser left open. Retry after checking Chrome permission.') from None
             else:browser=pw.chromium.connect_over_cdp(endpoint)
             fresh = bool(reply.get('fresh', False))
             deadline = time.monotonic()+15

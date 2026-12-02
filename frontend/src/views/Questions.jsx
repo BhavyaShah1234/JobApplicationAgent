@@ -27,7 +27,13 @@ function Question({ q, readOnly, onDone }) {
         <b>Question {q.id}</b> <span className="mut">{ago(q.created)}</span>
       </div>
       <p>{q.prompt}</p>
-      {terminal ? (
+      {q.action_only ? (
+        <div>
+          <p>Complete this action in Chrome. The agent continues automatically after Chrome approves the connection.</p>
+          {q.browser_url === "http://127.0.0.1:6083/vnc.html" &&
+            <a href={q.browser_url} target="_blank" rel="noreferrer">Open application browser</a>}
+        </div>
+      ) : terminal ? (
         <div>
           <p className="warn">{q.secret ? "This asks for a secret. Answer it in a terminal, never here:" : q.terminal_only ? "This decision requires a terminal:" : "Answer it in a terminal:"}</p>
           <Cmd text={q.terminal_command} />

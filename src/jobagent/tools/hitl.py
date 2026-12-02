@@ -11,6 +11,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -73,6 +74,32 @@ class Hitl:
         self.notify = notify
 
     # --- agent side -------------------------------------------------------------
+    @contextmanager
+    def chrome_approval(self, view_url: str = ''):
+        """Publish a browser-action notice while Chrome itself waits for approval.
+
+        A typed answer cannot approve the connection. The caller observes the
+        real browser connection, and removes this notice on success or failure.
+        """
+        from jobagent.progress import metadata
+        from jobagent.tools import presence
+        state_dir = self.pending.parent.parent
+        if not presence.available(state_dir):
+            context = metadata()
+            presence.record_deferral(context, 'Chrome connection approval', state_dir)
+            raise CandidateAway('the candidate is away: Chrome connection approval is deferred')
+        prompt = 'Click Allow on Chrome’s connection request in the dedicated application window. No typed answer is needed.'
+        context = {**metadata(), 'human_action': 'chrome_connection_approval'}
+        if view_url == 'http://127.0.0.1:6083/vnc.html':
+            context['browser_url'] = view_url
+        req = Request(id=uuid.uuid4().hex[:8], prompt=prompt, context=context, pid_namespace=process_namespace())
+        _write_atomic(self.pending / f'{req.id}.json', json.dumps(asdict(req)))
+        try:
+            yield req
+        finally:
+            (self.pending / f'{req.id}.json').unlink(missing_ok=True)
+            (self.answers / f'{req.id}.json').unlink(missing_ok=True)
+
     def ask(
         self,
         prompt: str,
@@ -161,6 +188,8 @@ class Hitl:
         req = next((r for r in reqs if r.id == req_id), None) if req_id else reqs[0]
         if req is None:
             raise LookupError(f"no pending HITL request {req_id!r}")
+        if isinstance(req.context, dict) and req.context.get('human_action') == 'chrome_connection_approval':
+            raise ValueError('Approve this connection in Chrome; a typed answer cannot grant browser access')
         if req.secret and req.vault_target:
             from jobagent.tools.vault import open_vault
 
