@@ -58,6 +58,24 @@ WIDGET_VALUE_JS = r"""e => {
   }
   if (e.matches('.iti__selected-flag[role=combobox]'))
     return clean(e.getAttribute('title')).replace(/:\s*(\+\d+)\s*$/, ' ($1)');
+  if (e.tagName === 'BUTTON' && e.querySelector('slot')) {  // a web-component trigger (SAP spl-select): its shown choice is slotted into the button
+    // Composed text of this button only: assigned slot content counts; hidden, aria-hidden and listbox/option content never does.
+    const own = n => {
+      if (n.nodeType === Node.TEXT_NODE) return n.textContent;
+      if (n.nodeType !== Node.ELEMENT_NODE) return '';
+      const style = getComputedStyle(n);
+      if (n.hidden || n.getAttribute('aria-hidden') === 'true' || style.display === 'none' || style.visibility === 'hidden') return '';
+      if (n.matches('[role=listbox],[role=option],[role=menu],[role=menuitem]')) return '';
+      if (n.localName === 'slot') {
+        const assigned = n.assignedNodes({flatten: true});
+        return (assigned.length ? assigned : [...n.childNodes]).map(own).join(' ');
+      }
+      const root = (window.__jobagentRoot && window.__jobagentRoot(n)) || n.shadowRoot;
+      return [...(root || n).childNodes].map(own).join(' ');
+    };
+    const shown = clean([...e.childNodes].map(own).join(' '));
+    if (shown) return shown;
+  }
   return null;
 }"""
 
@@ -1482,14 +1500,35 @@ _OWNED_MENU_JS = r"""e => {
     return null;
 }"""
 
+# Options of ONE owned menu in the composed tree. A web component (SAP's spl-select) may render its listbox as `<slot></slot>` and keep the
+# real options as light children of the host; querySelectorAll on the menu then finds nothing. Starting at the owned menu only, descend
+# through its children, the elements assigned to its (nested) slots and open shadow roots. Nothing outside the menu is ever reached, and
+# discovery and click both use this one function so they always see the same option set.
+_COMPOSED_OPTIONS_JS = r"""(menu, selector) => {
+    const found = [], seen = new Set();
+    const visit = node => {
+        if (!node || seen.has(node) || node.nodeType !== 1) return;
+        seen.add(node);
+        if (node.matches(selector)) found.push(node);
+        if (node.localName === 'slot') {
+            for (const assigned of node.assignedElements({flatten: true})) visit(assigned);
+            return;
+        }
+        const root = (window.__jobagentRoot && window.__jobagentRoot(node)) || node.shadowRoot;   // the agent registry also knows closed roots
+        if (root) for (const child of root.children) visit(child);
+        for (const child of node.children) visit(child);
+    };
+    visit(menu);  // the owned menu can itself be a custom element with its own shadow root
+    return found.filter(o => o.getClientRects().length && getComputedStyle(o).visibility !== 'hidden' && getComputedStyle(o).display !== 'none');
+}"""
+
 _OWNED_OPTIONS_JS = r"""e => {
     if (!(e.getAttribute('aria-controls') || e.getAttribute('aria-owns') || '').trim()) return null;
     const menu = (__OWNED_MENU__)(e);
     if (!menu) return [];
-    return [...new Set([...menu.querySelectorAll(__OPTION_SELECTOR__)]
-      .filter(o => o.getClientRects().length && getComputedStyle(o).visibility !== 'hidden' && getComputedStyle(o).display !== 'none')
+    return [...new Set((__COMPOSED__)(menu, __OPTION_SELECTOR__)
       .map(o => (o.innerText || o.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean))];
-}""".replace('__OWNED_MENU__', _OWNED_MENU_JS).replace('__OPTION_SELECTOR__', json.dumps(OPTION_SELECTOR))
+}""".replace('__OWNED_MENU__', _OWNED_MENU_JS).replace('__COMPOSED__', _COMPOSED_OPTIONS_JS).replace('__OPTION_SELECTOR__', json.dumps(OPTION_SELECTOR))
 
 
 def _owned_menu(loc):
@@ -1521,13 +1560,13 @@ def _options_for_control(frame, loc):
 
 
 def _owned_option(loc, text):
+    """The visible option whose text is exactly `text` inside the control's own menu (same composed-tree reader as `_owned_options`), or None."""
     menu = _owned_menu(loc)
     if menu is None:
         return None
     try:
-        handle = menu.evaluate_handle("""(menu, [selector, text]) => [...menu.querySelectorAll(selector)].find(o =>
-            o.getClientRects().length && getComputedStyle(o).visibility !== 'hidden' &&
-            (o.innerText || o.textContent || '').replace(/\\s+/g, ' ').trim() === text) || null""", [OPTION_SELECTOR, text])
+        handle = menu.evaluate_handle("(menu, [selector, text]) => ((" + _COMPOSED_OPTIONS_JS + ")(menu, selector)).find(o =>"
+            " (o.innerText || o.textContent || '').replace(/\\s+/g, ' ').trim() === text) || null", [OPTION_SELECTOR, text])
         option = handle.as_element()
         if option is None:
             handle.dispose()
