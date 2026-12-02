@@ -1635,6 +1635,23 @@ def month_of(text: str) -> str | None:
     return None
 
 
+def component_month_of(text: str) -> str | None:
+    """Read an explicitly month-year component's text or its first-day ISO storage value.
+
+    This is not a general date parser: only callers that have established the
+    component's month-year semantics may use the ISO representation.
+    """
+    month = month_of(text)
+    if month:
+        return month
+    if re.fullmatch(r'\d{4}-\d{2}-01', str(text or '')):
+        try:
+            return datetime.strptime(text, '%Y-%m-%d').strftime('%Y-%m')
+        except ValueError:
+            pass
+    return None
+
+
 def fill_month_year(page: Page, loc, answer: str) -> str:
     """Type a sourced MM/YYYY into a month-year component and keep only a readback of the same month.
 
@@ -1647,14 +1664,23 @@ def fill_month_year(page: Page, loc, answer: str) -> str:
     want = month_of(answer)
     if not re.fullmatch(r'(?:0[1-9]|1[0-2])/\d{4}', answer or '') or want is None:
         raise FillError('A month-year component takes only a sourced MM/YYYY value')
-    if month_of(loc.input_value()) != want:
+    owned = loc.evaluate('''e => {
+        if (!e.isConnected) return false;
+        for (let n=e; n; n=n.parentElement || n.getRootNode()?.host)
+            if (n.localName==='spl-date-field')
+                return n.getAttribute('type')==='month-year' && n.hasAttribute('allowinput');
+        return false;
+    }''')
+    if not owned:
+        raise FillError('The current control is not an owned typeable month-year component')
+    if component_month_of(loc.input_value()) != want:
         _scroll_to_control(loc)
         loc.fill('', timeout=8000)
         loc.press_sequentially(answer, delay=40, timeout=8000)
         loc.press('Tab', timeout=8000)
         page.wait_for_timeout(150)
     shown = loc.input_value()
-    if month_of(shown) != want:
+    if component_month_of(shown) != want:
         raise FillError(f'The month-year component shows {shown[:40]!r} after typing {answer!r}')
     return shown
 

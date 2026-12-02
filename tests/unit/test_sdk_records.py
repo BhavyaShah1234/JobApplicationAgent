@@ -73,7 +73,8 @@ define('spl-date-field',(h,r)=>{
   labelled(h,r,`<input type=text id="${h.id}" placeholder="Pick a date">`);
   const i=r.querySelector('input'),names=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   i.addEventListener('blur',()=>{const m=i.value.match(/^(\d\d)\/(\d{4})$/);if(!m)return;
-    let n=+m[1]-1;if(window.MODE==='shiftmonth')n=(n+1)%12;i.value=names[n]+' '+m[2];});
+    let n=+m[1]-1;if(window.MODE==='shiftmonth')n=(n+1)%12;
+    i.value=window.MODE==='isomonth' ? m[2]+'-'+m[1]+'-01' : names[n]+' '+m[2];});
 });
 define('spl-checkbox',(h,r)=>{r.innerHTML='<label><input type=checkbox><slot name=label-content></slot></label>';
   const box=r.querySelector('input');box.addEventListener('change',()=>{
@@ -421,3 +422,31 @@ def test_a_refused_upload_still_traces_its_proof_diagnostic(world, tmp_path, mon
     assert result['state'] == 'blocked'
     assert any(e['ev'] == 'upload_proof' and e['ok'] is False for e in events), events
     assert 'synthetic' not in json.dumps([e for e in events if e['ev'] == 'upload_proof'])
+
+
+def test_month_year_sdk_first_day_iso_storage_preserves_the_sourced_month(world):
+    # Observed native SAP input.value after typing 01/2026: 2026-01-01.
+    open_page(world, 'isomonth')
+    _, result = run(world, mapper=standin_cards)
+    never_sent(world)
+    assert result['state'] == 'page_complete', result['blockers']
+    assert state(world)['adds'] == {'experience': 2, 'education': 2} == state(world)['saves']
+    assert [r['start'] for r in state(world)['saved']['experience']] == ['2024-03-01', '2022-06-01']
+
+
+@pytest.mark.parametrize('text,expected', [('2026-01-01','2026-01'), ('Jan 2026','2026-01'),
+    ('2026-01-02',None), ('2026-13-01',None), ('2026',None), ('2026-01-01 to 2026-02-01',None)])
+def test_first_day_iso_normalization_is_limited_to_month_components(text, expected):
+    assert forms.component_month_of(text) == expected
+    if len(text) == 10:
+        assert forms.month_of(text) is None  # ordinary date precision remains strict
+
+
+def test_a_stale_month_year_flag_does_not_authorize_an_ordinary_date_field(world):
+    open_page(world, 'open')
+    view = read_view(world.page)
+    field = next(f for f in view.fields if f.sdk_role == 'start')
+    world.page.evaluate("document.querySelector('[data-test=experience-date-from] spl-date-field').setAttribute('type','date')")
+    with pytest.raises(forms.FillError, match='not an owned'):
+        forms.fill_field(world.page, view, field, '01/2026', {}, strict=True)
+    assert forms.locate(view, field).input_value() == ''

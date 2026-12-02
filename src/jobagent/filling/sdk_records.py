@@ -215,7 +215,7 @@ def holds(role, shown, want):
     if role == 'current':
         return (shown == 'checked') == (want == 'checked')
     if role in ('start', 'end') and want:
-        return forms.month_of(shown) == forms.month_of(want)
+        return forms.component_month_of(shown) == forms.month_of(want)
     return _literal(shown) == _literal(want)
 
 
