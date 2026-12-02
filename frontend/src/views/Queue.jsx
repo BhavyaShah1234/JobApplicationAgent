@@ -15,6 +15,8 @@ const canDelete = (x) => DELETABLE.has(x.status) && !x.has_application;
 const REQUEUE = { needs_review: "Queue", skipped: "Queue", failed: "Run again", blocked: "Run again", needs_attention: "Run again", scraped: "Run again", tailored: "Run again", unavailable: "Run again" };
 const canRequeue = (x) => !!REQUEUE[x.status] && x.can_requeue === true; // the server's own rule
 const safeLink = (u) => (/^https?:\/\//i.test(u || "") ? u : null);
+// What a posting's controls are called: its company and title; the address stands in for what has not been read yet.
+const nameOf = (x) => [x.company, x.title || x.url].filter(Boolean).join(" ") || `posting ${x.id}`;
 
 export default function Queue({ config = {}, onOpenJobs }) {
   const readOnly = !!config.read_only;
@@ -32,6 +34,8 @@ export default function Queue({ config = {}, onOpenJobs }) {
 
   const counts = data.reduce((m, x) => ({ ...m, [x.status]: (m[x.status] || 0) + 1 }), {});
   const statuses = [...ORDER.filter((s) => counts[s]), ...Object.keys(counts).filter((s) => !ORDER.includes(s))];
+  const named = data.reduce((m, x) => m.set(nameOf(x), (m.get(nameOf(x)) || 0) + 1), new Map());
+  const label = (x) => (named.get(nameOf(x)) > 1 ? `${nameOf(x)} (posting ${x.id})` : nameOf(x));
   const needle = q.toLowerCase();
   const rows = data.filter((x) => (status === "all" || x.status === status) && (!needle || `${x.company} ${x.title} ${x.url} ${x.status} ${x.role_id} ${x.notes}`.toLowerCase().includes(needle)));
   const deletable = rows.filter(canDelete);
@@ -81,13 +85,13 @@ export default function Queue({ config = {}, onOpenJobs }) {
   const cells = (x) => {
     const link = safeLink(x.url);
     return [
-      ...(readOnly ? [] : [<input key="p" type="checkbox" aria-label={`Select ${x.company} ${x.title}`} checked={picked.has(x.id)} disabled={!canDelete(x)}
+      ...(readOnly ? [] : [<input key="p" type="checkbox" aria-label={`Select ${label(x)}`} checked={picked.has(x.id)} disabled={!canDelete(x)}
         title={canDelete(x) ? "" : x.has_application ? "It has an application on record" : "Only waiting postings can be deleted"} onChange={() => toggle(x.id)} />]),
       x.company || <span key="c" className="mut">not read yet</span>, link ? <a key="t" href={link} target="_blank" rel="noopener noreferrer">{x.title || x.url}</a> : x.title || x.url, <Chip key="s">{x.status}</Chip>, x.role_id || (x.source === "pasted" ? <span key="r" className="mut">added by you</span> : ""), x.match_score ?? "",
       ago(x.updated_at), <span key="n" className="mut">{x.notes || ""}</span>,
       ...(readOnly ? [] : [<span key="a" className="tools">
-        {canRequeue(x) && <button type="button" className="act sm sec" aria-label={`${REQUEUE[x.status]} ${x.company || ""} ${x.title || x.url}`} disabled={busy} onClick={() => requeue([x.id])}>{REQUEUE[x.status]}</button>}
-        {canDelete(x) && <button type="button" className="act sm sec" aria-label={`Delete ${x.company} ${x.title}`} onClick={() => setConfirming([x.id])}>Delete</button>}
+        {canRequeue(x) && <button type="button" className="act sm sec" aria-label={`${REQUEUE[x.status]} ${label(x)}`} disabled={busy} onClick={() => requeue([x.id])}>{REQUEUE[x.status]}</button>}
+        {canDelete(x) && <button type="button" className="act sm sec" aria-label={`Delete ${label(x)}`} onClick={() => setConfirming([x.id])}>Delete</button>}
       </span>]),
     ];
   };

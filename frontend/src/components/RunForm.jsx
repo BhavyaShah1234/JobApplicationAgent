@@ -96,7 +96,7 @@ export default function RunForm({ onChanged, onStarted }) {
       </div>
       <p className={msg.ok ? "ok" : "bad"} role="status">{msg.text}</p>
       {results.length > 0 && (
-        <ul aria-label="Result for each input">
+        <ul className="wrapany" aria-label="Result for each input">
           {results.map((r, i) => {
             const [tone, word] = OUTCOME[r.outcome] || ["", r.outcome];
             return <li key={i}><Chip tone={tone}>{word}</Chip> <span>{r.input}</span> <span className="mut">{r.note}</span></li>;
@@ -113,7 +113,7 @@ export default function RunForm({ onChanged, onStarted }) {
           </p>
           {state.paced?.map((p) => <p key={p.company} className="warn">{p.waiting} posting{p.waiting === 1 ? "" : "s"} of {p.company} held by pacing ({p.recent} recent applications).</p>)}
           {state.requests?.length > 0 && (
-            <ul aria-label="Company lookups">
+            <ul className="wrapany" aria-label="Company lookups">
               {state.requests.map((x) => (
                 <li key={x.id}>
                   <Chip tone={x.status === "failed" ? "bad" : x.status === "done" ? "ok" : x.status === "running" ? "run" : "warn"}>{x.status === "done" ? "looked up" : x.status === "pending" ? "waiting for lookup" : x.status}</Chip>{" "}

@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
+import { readFileSync } from "node:fs";
 import Queue from "./Queue.jsx";
 import { mockFetch } from "../test/mockFetch.js";
 
@@ -194,4 +195,37 @@ test("posting titles link out safely and an unsafe address is plain text", async
   const link = await screen.findByRole("link", { name: "Role 1" });
   expect(link).toHaveAttribute("rel", "noopener noreferrer");
   expect(screen.queryByRole("link", { name: "Role 2" })).toBeNull();
+});
+
+const UNREAD = (id, url, extra = {}) => ROW(id, "queued", { company: null, title: null, url, source: "pasted", ...extra });
+
+test("controls of postings not read yet are named by their address, never null or undefined", async () => {
+  setup({ "/api/queue": [UNREAD(11, "https://jobs.example.test/a"), UNREAD(12, "https://jobs.example.test/b"), ROW(13, "failed", { company: undefined, title: "", url: "https://jobs.example.test/c" }),
+    ROW(14, "queued", { company: "Solo", title: null, url: "https://jobs.example.test/d" }), ROW(15, "queued", { company: "Solo", title: "", url: "https://jobs.example.test/e" })] });
+  for (const end of ["a", "b"]) {
+    expect(await screen.findByRole("checkbox", { name: `Select https://jobs.example.test/${end}` })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: `Delete https://jobs.example.test/${end}` })).toBeInTheDocument();
+  }
+  expect(screen.getByRole("button", { name: "Run again https://jobs.example.test/c" })).toBeInTheDocument();
+  for (const end of ["d", "e"]) expect(screen.getByRole("button", { name: `Delete Solo https://jobs.example.test/${end}` })).toBeInTheDocument();
+  const labels = [...document.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label"));
+  expect(labels.filter((l) => /\b(null|undefined)\b/.test(l))).toEqual([]);
+});
+
+test("postings with the same company and title are told apart by their number", async () => {
+  setup({ "/api/queue": [ROW(21, "queued", { company: "Twin", title: "Engineer" }), ROW(22, "queued", { company: "Twin", title: "Engineer" }), ROW(23, "queued")] });
+  for (const n of [21, 22]) expect(await screen.findByRole("button", { name: `Delete Twin Engineer (posting ${n})` })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Delete Co23 Role 23" })).toBeInTheDocument();
+});
+
+test("input results and company lookups may break a long unbroken word", async () => {
+  const long = `https://jobs.example.test/${"x".repeat(120)}`;
+  setup({ "/api/queue/status": { ...STATE, requests: [{ id: 1, company: "Z".repeat(100), status: "pending", note: "", waiting: 0 }] },
+    "/api/queue/add": { results: [{ input: long, outcome: "added", note: "queued" }], actor: STATE.actor } });
+  await screen.findByText("Co1");
+  await type("x");
+  await userEvent.click(screen.getByRole("button", { name: "Add to queue" }));
+  expect(await screen.findByRole("list", { name: "Result for each input" })).toHaveClass("wrapany");
+  expect(screen.getByRole("list", { name: "Company lookups" })).toHaveClass("wrapany");
+  expect(readFileSync("src/styles.css", "utf8")).toMatch(/\.wrapany\{overflow-wrap:anywhere\}/);
 });

@@ -85,6 +85,8 @@ svg.timeline{width:100%;height:auto}.timeline .grid{stroke:var(--line);stroke-wi
 /* --- responsive ----------------------------------------------------------------------------------------------------------------- */
 html{-webkit-text-size-adjust:100%}.jt,.blabel,.sl{overflow-wrap:anywhere}img,svg,iframe{max-width:100%}
 .tscroll{overflow-x:auto;border-radius:12px;max-width:100%;-webkit-overflow-scrolling:touch}.tscroll table{min-width:560px;border-radius:0}
+/* pasted addresses and names can be one long unbroken word: break it rather than widen the page (tables scroll in .tscroll) */
+.wrapany{overflow-wrap:anywhere}
 @media (min-width:1500px){main{max-width:1400px}}
 @media (max-width:900px){main{padding:16px}header.top{padding:8px 14px}}
 @media (max-width:760px){
