@@ -14,7 +14,8 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 def make(tmp_path, color=True, step="apply", job="acme-1", quiet=False):
     buf = io.StringIO()
-    console = Console(file=buf, force_terminal=color, color_system="standard" if color else None, width=200, highlight=False, soft_wrap=True)
+    console = Console(file=buf, force_terminal=color, color_system="standard" if color else None,
+                      no_color=not color, width=200, highlight=False, soft_wrap=True)
     return L.RunLog(step, job, console=console, directory=tmp_path / "logs", quiet=quiet), buf
 
 
@@ -50,6 +51,22 @@ def test_no_color_and_non_terminals_get_plain_text(tmp_path):
     log("apply: reached the review screen")
     log("scrape: failed")
     assert "\x1b" not in buf.getvalue() and "[apply] reached the review screen" in buf.getvalue()
+
+
+def test_terminal_logger_honours_no_color_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("NO_COLOR", "1")
+    buf = io.StringIO()
+    # Unlike make(), leave Rich's no_color argument unset to exercise its real
+    # environment handling rather than the explicit color choice of the fake.
+    console = Console(file=buf, force_terminal=True, color_system="standard", width=200)
+    log = L.RunLog("apply", console=console, directory=tmp_path / "logs", quiet=False)
+    log("apply: reached the review screen")
+    log("apply: the page keeps refusing Next")
+    log.close()
+    out = buf.getvalue()
+    assert "[apply] reached the review screen" in ANSI.sub("", out)
+    assert "[apply] the page keeps refusing Next" in ANSI.sub("", out)
+    assert not any(code in out for code in ("\x1b[32m", "\x1b[33m", "\x1b[1;31m", "\x1b[36m"))
 
 
 def test_identical_consecutive_lines_collapse_and_the_file_keeps_them_all(tmp_path):
