@@ -1008,6 +1008,7 @@ def is_disclosure_refusal(value: str) -> bool:
         'i do not want to self identify', 'i don t want to self identify',
         'i choose not to disclose', 'i choose not to answer',
         'i choose not to self identify', 'rather not say', 'i would rather not say',
+        'opt out',
     }
 
 

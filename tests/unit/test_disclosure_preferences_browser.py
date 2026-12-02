@@ -23,3 +23,21 @@ def test_native_filler_honors_privacy_and_sponsorship_without_submitting(world,s
     assert result['state']=='review',result.get('blockers')
     assert [world.page.locator(f'#q{i}').input_value() for i in range(6)]==refusal
     assert world.page.evaluate('window.sent')==0
+
+
+@pytest.mark.parametrize('strategy', ['experimental', 'adaptive'])
+def test_optional_eeo_selects_choose_opt_out_instead_of_clearing_the_placeholder(world, strategy):
+    world.data['preferences'] = [
+        {'question': label, 'answer': 'Prefer not to say'} for label in ('Gender', 'Race')]
+    world.setup('''<h1>EEO</h1><fieldset><legend>Voluntary Information</legend>
+        <label>Gender<select id=gender><option value="" disabled selected>— Make a Selection —</option>
+          <option value=M>Male</option><option value=F>Female</option><option value=O>Opt Out</option></select></label>
+        <label>Race<select id=race><option value="" disabled selected>— Make a Selection —</option>
+          <option value=A>Asian</option><option value=O>Opt Out</option></select></label></fieldset>
+        <button onclick="window.sent++">Submit application</button><script>window.sent=0</script>''')
+    result = apply.run(world.page, world.job, 'fixture', model=SourceModel(),
+                       filling_strategy=strategy, log=lambda _: None)
+    assert result['state'] == 'review', result.get('blockers')
+    assert world.page.locator('#gender').input_value() == 'O'
+    assert world.page.locator('#race').input_value() == 'O'
+    assert world.page.evaluate('window.sent') == 0
