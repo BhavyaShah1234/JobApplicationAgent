@@ -106,6 +106,17 @@ def run_inputs(inputs: list[str], *, through: str = "apply", limit: int = 5, log
     """Take every input as far as `through`. `pipeline.run(url, through=..., **pipeline_options)` handles URLs; `discover(companies)`
     and `work_queue(through, limit, companies=..., options=..., results=[...])` handle companies (defaults: the production discovery
     and queue runner)."""
+    if pipeline is None and work_queue is None:                 # the real thing: one application actor per state folder
+        from jobagent.config import get_settings
+        from jobagent.tools import queue_ingest
+        with queue_ingest.actor(get_settings().state_dir, "jobagent run"):
+            return _run_inputs(inputs, through=through, limit=limit, log=log, pipeline=pipeline, discover=discover,
+                               work_queue=work_queue, **pipeline_options)
+    return _run_inputs(inputs, through=through, limit=limit, log=log, pipeline=pipeline, discover=discover, work_queue=work_queue,
+                       **pipeline_options)
+
+
+def _run_inputs(inputs, *, through, limit, log, pipeline, discover, work_queue, **pipeline_options) -> list[Row]:
     p = plan(inputs)
     for w in p.warnings:
         log(f"run: {w}")

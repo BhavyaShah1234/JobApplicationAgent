@@ -24,7 +24,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from jobagent.tools.locations import Decision
 from jobagent.tools.matching import Match
 
-TRACKING = re.compile(r"(?i)^(utm_.*|gclid|fbclid|mc_[a-z]+|ref|referrer|source|src|trk|trackingid|gh_src|lever-source.*)$")
+TRACKING = re.compile(r"(?i)^(utm_.*|gclid|fbclid|mc_[a-z]+|trk|trackingid|gh_src|lever-source.*)$")
+MAYBE_TRACKING = re.compile(r"(?i)^(ref|referrer|source|src)$")   # tracking when it names a channel; kept when it carries a number
 OPEN = ("queued", "needs_review", "skipped")  # statuses a new discovery may still change
 def _lease_default() -> int:
     """queue_lease_seconds from config/queue.yaml (default 900); a broken config must not stop the queue module importing."""
@@ -53,9 +54,11 @@ class Listing:
 
 def canonical_url(url: str) -> str:
     """The same posting however it was linked: lowercase host, no fragment, no tracking parameters, no trailing slash.
-    A parameter that identifies the job (gh_jid, jid, id, req) stays."""
+    A parameter that identifies the job (gh_jid, jid, id, req) stays, and so does a `ref` / `source` / `src` / `referrer`
+    whose value has a digit (some sites number their postings that way)."""
     p = urlsplit(url.strip())
-    q = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not TRACKING.match(k)]
+    q = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
+         if not (TRACKING.match(k) or (MAYBE_TRACKING.match(k) and not re.search(r"\d", v)))]
     path = re.sub(r"/+$", "", p.path) or "/"
     return urlunsplit((p.scheme.lower(), p.netloc.lower(), path, urlencode(sorted(q)), ""))
 
@@ -104,11 +107,23 @@ def enqueue(conn: sqlite3.Connection, item: Listing, match: Match, location: Dec
                             "AND status != 'skipped'", (company_slug, item.req_id, url)).fetchone()
         if twin:
             return "duplicate"
+    if conn.execute("SELECT 1 FROM jobs WHERE source = 'pasted' AND (url IN (?, ?) OR url IN (SELECT alias FROM url_aliases WHERE canonical = ?))",
+                    (url, item.url, url)).fetchone():
+        return "unchanged"                                  # the candidate gave this link: discovery's filters do not apply to it
     if conn.execute("SELECT 1 FROM queue_removed WHERE url = ?", (url,)).fetchone():
         return "unchanged"                                  # the candidate deleted this posting in the dashboard
-    row = conn.execute("SELECT status FROM jobs WHERE url = ?", (url,)).fetchone()
+    row = conn.execute("SELECT id, status FROM jobs WHERE url = ?", (url,)).fetchone()
     if row and row["status"] not in OPEN:
         return "unchanged"
+    from jobagent.tools.earlier_postings import SENT_STATES, Earlier      # it imports this module
+    if row and conn.execute(f"SELECT 1 FROM applications WHERE (job_id = ? OR url = ?) AND state IN ({','.join('?' * (len(SENT_STATES) + 1))})",
+                            (row["id"], url, *SENT_STATES, "filled")).fetchone():
+        return "unchanged"                                  # filled or (maybe) sent: discovery never puts it back
+    if status == "queued":
+        earlier = Earlier(conn)
+        held = earlier.match_job(row["id"], url) if row else earlier.match(url)
+        if held:                                            # possibly the same posting: yours to decide, not a confirmed duplicate
+            status, why = "needs_review", held.removesuffix("; not queued")
     with conn:
         conn.execute(
             "INSERT INTO jobs (url, company, title, location, portal, status, notes, company_slug, req_id, posted_at, "
@@ -134,8 +149,8 @@ def pending(conn: sqlite3.Connection, status: str = "queued", company: str | Non
         limit: At most this many rows.
 
     Returns:
-        Matching `jobs` rows in the order the queue takes them: match score, then id; jobs deferred while the candidate was
-        away come last, in the order they were deferred.
+        Matching `jobs` rows in the order the queue takes them: links the candidate gave (in the order given), then match score,
+        then id; jobs deferred while the candidate was away come last, in the order they were deferred.
     """
     sql, args = "SELECT * FROM jobs WHERE status = ?", [status]
     if company:
@@ -148,7 +163,7 @@ def pending(conn: sqlite3.Connection, status: str = "queued", company: str | Non
 
 
 # deferred jobs (waiting for the candidate) after every other queued job, oldest deferral first
-QUEUE_ORDER = "(deferred_at IS NOT NULL), deferred_at, COALESCE(match_score, 0) DESC, id"
+QUEUE_ORDER = "(deferred_at IS NOT NULL), deferred_at, (COALESCE(source, '') = 'pasted') DESC, COALESCE(match_score, 0) DESC, id"
 
 
 def _iso(when: datetime) -> str:
@@ -250,6 +265,15 @@ def defer(conn: sqlite3.Connection, url: str, worker: str, note: str = "", now: 
         cur = conn.execute("UPDATE jobs SET status = 'queued', deferred_at = ?, notes = COALESCE(NULLIF(?, ''), notes), "
                            "claimed_by = NULL, lease_until = NULL, updated_at = ? WHERE url = ? AND claimed_by = ?",
                            (_iso(now), note, _iso(now), url, worker))
+    return cur.rowcount == 1
+
+
+def unclaim(conn: sqlite3.Connection, url: str, worker: str, note: str = "") -> bool:
+    """Put a claimed job back in the queue in its place (nothing was done that counts); only if `worker` still holds the claim."""
+    with conn:
+        cur = conn.execute("UPDATE jobs SET status = 'queued', notes = COALESCE(NULLIF(?, ''), notes), claimed_by = NULL, "
+                           "lease_until = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE url = ? AND claimed_by = ?",
+                           (note, url, worker))
     return cur.rowcount == 1
 
 

@@ -11,12 +11,14 @@ structured result wins and the note says so.
 """
 
 import json
+import re
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 
 from jobagent.tools import jobqueue as Q
+from jobagent.tools.earlier_postings import SENT_STATES, Earlier
 
 # queue statuses written by the steps themselves when they find a posting unavailable; the runner never overwrites them
 FINAL_BY_STEP = {"closed", "already_applied", "blocked", "needs_attention", "failed", "filled", "applied"}
@@ -100,16 +102,81 @@ class Heartbeat:
         self._t.join(timeout=5)
 
 
+def _requisitions(row) -> set[str]:
+    """The numbers a posting is known by: the id from its address, discovery's requisition id and the one printed in the posting.
+    Anything shorter than four characters or without a digit is not an identifier."""
+    try:
+        printed = json.loads(row["jd_json"] or "{}").get("req_id")
+    except (ValueError, AttributeError):
+        printed = None
+    found = {re.sub(r"[^A-Z0-9]", "", str(v).upper()) for v in (row["job_id"], row["req_id"], printed) if v}
+    return {v for v in found if len(v) >= 4 and re.search(r"\d", v)}
+
+
+def _hold_at_claim(conn, row) -> tuple[str, str] | None:
+    """Checks made on a claimed job BEFORE any step reads, writes or fills, whatever put it in the queue: (queue state, note) when
+    it must not be worked, else None. Its own application was (or may have been) sent, or is filled and waiting for review (a job
+    deferred while the candidate was away is resumed); or its address may be an earlier filled or sent posting under another row."""
+    own = [r[0] for r in conn.execute("SELECT state FROM applications WHERE job_id = ? OR url = ?", (row["id"], row["url"]))]
+    if sent := next((x for x in own if x in SENT_STATES), ""):
+        return "already_applied", f"its application is {sent.replace('_', ' ')}; not worked again"
+    if "filled" in own and not row["deferred_at"]:
+        return "needs_review", "its application is filled and waiting for your review; not worked again"
+    if why := Earlier(conn).match_job(row["id"], row["url"]):
+        return "needs_review", why.removesuffix("; not queued") + "; not worked"
+    return None
+
+
+def _hold_after_reading(conn, url: str, s) -> tuple[str, str, str] | None:
+    """Checks that need the posting as read, made while this runner holds its claim: (queue state, employer, note) when it must
+    not go on, else None. A pasted link's pacing key becomes the employer that was read, so this claim and the next ones count it
+    under that name; a link whose employer cannot be read is not filled (it would escape pacing); a requisition that already has
+    an application under another address is not worked again."""
+    from jobagent.tools import pacing
+
+    row = conn.execute("SELECT * FROM jobs WHERE url = ?", (url,)).fetchone()
+    name = (row["company"] or "").strip()
+    if not name or Q.employer_key(name) == "unknown":
+        return "needs_review", "", "the employer could not be read from this posting, so pacing cannot be applied; check the link"
+    with conn:
+        if row["source"] == "pasted":
+            conn.execute("UPDATE jobs SET company_slug = ? WHERE id = ?", (Q.employer_key(name), row["id"]))
+        else:
+            conn.execute("UPDATE jobs SET company_slug = ? WHERE id = ? AND COALESCE(company_slug, '') = ''", (Q.employer_key(name), row["id"]))
+    key = Q.employer_key(name)
+    requisitions = _requisitions(row)
+    if requisitions:
+        for other in conn.execute("SELECT j.company AS company, j.company_slug AS company_slug, j.job_id AS job_id, j.req_id AS req_id, "
+                                  "j.jd_json AS jd_json, j.status AS status, a.state AS state FROM jobs j "
+                                  "LEFT JOIN applications a ON a.job_id = j.id WHERE j.id != ?", (row["id"],)):
+            if key not in {Q.employer_key(v) for v in (other["company"], other["company_slug"]) if v}:
+                continue
+            if not requisitions & _requisitions(other):
+                continue
+            if other["state"] in SENT_STATES or other["status"] in ("applied", "already_applied"):
+                return "already_applied", name, f"{name} requisition already has an application ({other['state'] or other['status']}) under another address"
+            if other["state"] == "filled":
+                return "needs_review", name, f"{name} requisition is already filled and waiting for your review under another address"
+    if s.pacing_max_per_company > 0:
+        counts = pacing.excluded(conn, s.pacing_max_per_company, s.pacing_window_days, active=True)
+        if counts.get(key, 0) > s.pacing_max_per_company:      # this claimed posting is in the count
+            return "paced", name, f"pacing: {name} is at its limit of {s.pacing_max_per_company} in {s.pacing_window_days} days; waiting"
+    return None
+
+
 def run_queue(conn, step: Callable[[list[str]], int] | None = None, *, through: str, limit: int, company: str | None, outputs_dir: Path,
               slug_of: Callable[[str], str], log: Callable[[str], None], worker: str | None = None, lease_s: int = Q.LEASE_S,
               connect: Callable | None = None, browser_mode: str = "docker", pipeline=None, companies: tuple[str, ...] | None = None,
               pipeline_options: dict | None = None, results: list | None = None, away_poll_s: float = 15.0,
-              sleep: Callable[[float], None] = time.sleep) -> int:
+              sleep: Callable[[float], None] = time.sleep, before_claim: Callable[[], None] | None = None, settings=None) -> int:
     """Claim and run up to `limit` queued jobs; returns how many were taken through `through` WITHOUT failing. `companies` (slugs)
     restricts the claims to those companies; `pipeline_options` (force, no_ats, filling_strategy) reach `Pipeline.run`; when `results`
     is a list, one dict per job (url, company, state, code, note) is appended to it. `step(cmd)` runs one
     `jobagent` command and returns its exit code. `browser_mode` (docker | desktop | auto) is passed to `apply` (F14); the queue
-    never submits, so there is no submit mode here.
+    never submits, so there is no submit mode here. `before_claim` is called before every claim (the queue runner of
+    `tools/queue_ingest` looks up companies added meanwhile there). A pasted link (or a posting with no employer recorded) is read
+    first; before anything is written or filled, pacing is applied to the employer as READ, and a requisition that already has an
+    application under another address is stopped.
 
     Candidate presence (dashboard toggle, tools/presence.py): a job that stopped on a question while the candidate was away is
     put back at the END of the queue (`Q.defer`), does not count against `limit`, and the runner goes on with the next job.
@@ -128,11 +195,13 @@ def run_queue(conn, step: Callable[[list[str]], int] | None = None, *, through: 
     done = taken = 0
     from jobagent.config import get_settings
     from jobagent.tools import pacing
-    s = get_settings()
+    s = settings or get_settings()
     announced: set[str] = set()
     from jobagent.tools import presence
     said_waiting = False
     while taken < limit:
+        if before_claim is not None:
+            before_claim()
         paced = pacing.excluded(conn, s.pacing_max_per_company, s.pacing_window_days)
         for slug_, n in paced.items():
             if slug_ not in announced:
@@ -175,7 +244,7 @@ def run_queue(conn, step: Callable[[list[str]], int] | None = None, *, through: 
             taken -= 1
             if results is not None:
                 results.append({"url": url, "company": row["company"], "state": "deferred", "code": 0, "note": note})
-        log(f"queue: {row['company']} - {row['title']}")
+        log(f"queue: {row['company'] or '(employer not read yet)'} - {row['title'] or url}")
 
         def fin(status: str, note: str = "") -> None:
             """Record this job's outcome if this worker still holds its claim (a job taken over by another runner keeps its new owner's outcome)."""
@@ -187,11 +256,38 @@ def run_queue(conn, step: Callable[[list[str]], int] | None = None, *, through: 
             conn.execute("UPDATE jobs SET claimed_by = NULL, lease_until = NULL WHERE url = ? AND claimed_by = ?", (url, worker))
             conn.commit()
 
+        if held := _hold_at_claim(conn, row):
+            state, note = held
+            log(f"queue: {note}")
+            fin(state, note)
+            taken -= 1
+            if results is not None:
+                results.append({"url": url, "company": row["company"] or "", "state": state,
+                                "code": 0 if state == "already_applied" else 4, "note": note})
+            continue
+
         with Heartbeat(url, worker, lease_s, max(lease_s / 3, 1), connect):
             if pipeline is not None:
                 opts = {k: v for k, v in (pipeline_options or {}).items() if k in ("force", "no_ats", "filling_strategy", "document_strategy", "ats_refine")}
                 try:
-                    result = pipeline.run(url, through=through, browser_mode=browser_mode, **opts)
+                    result = None
+                    if through != "scrape" and (row["source"] == "pasted" or not (row["company_slug"] or row["company"])):
+                        first = pipeline.run(url, through="scrape", browser_mode=browser_mode, **{k: v for k, v in opts.items() if k != "force"})
+                        if first.code or first.state != "scraped":
+                            result = first                        # the posting could not be read: that is this job's outcome
+                        elif held := _hold_after_reading(conn, url, s):
+                            state, employer, note = held
+                            log(f"queue: {note}")
+                            if state == "paced":
+                                Q.unclaim(conn, url, worker, note)
+                                taken -= 1
+                            else:
+                                fin(state, note)
+                            if results is not None:
+                                results.append({"url": url, "company": employer, "state": state, "code": 0 if state == "paced" else 4, "note": note})
+                            continue
+                    if result is None:
+                        result = pipeline.run(url, through=through, browser_mode=browser_mode, **opts)
                 except Exception as exc:
                     why = deferred_now()
                     if why is not None:
@@ -207,10 +303,17 @@ def run_queue(conn, step: Callable[[list[str]], int] | None = None, *, through: 
                 if why is not None:
                     requeue_for_candidate(why)
                     continue
-                fin(result.state, result.note)
+                state, note = result.state, result.note or ""
+                if state in ("running", "queued"):
+                    # a step that stopped without recording anything leaves the row as the claim left it; recording that would
+                    # drop the claim on a 'running' job and have it silently retried for ever
+                    state, note = "failed", f"the run stopped before reaching a result (exit {result.code}); see Runs"
+                fin(state, note)
                 if results is not None:
-                    results.append({"url": url, "company": row["company"], "state": result.state, "code": result.code or 0, "note": result.note or ""})
-                if not (result.code or result.state in ("failed", "blocked", "needs_review", "unavailable")):
+                    company_now = conn.execute("SELECT company FROM jobs WHERE url = ?", (url,)).fetchone()
+                    results.append({"url": url, "company": (company_now["company"] if company_now else "") or row["company"] or "",
+                                    "state": state, "code": result.code or 0, "note": note})
+                if not (result.code or state in ("failed", "blocked", "needs_review", "unavailable")):
                     done += 1
                 continue
             code = step(["scrape", url])

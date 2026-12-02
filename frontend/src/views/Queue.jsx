@@ -11,6 +11,9 @@ import RunForm from "../components/RunForm.jsx";
 const DELETABLE = new Set(["queued", "needs_review", "skipped", "failed", "blocked"]);
 const ORDER = ["queued", "needs_review", "running", "scraped", "applied", "already_applied", "skipped", "failed", "blocked", "closed"];
 const canDelete = (x) => DELETABLE.has(x.status) && !x.has_application;
+// Statuses that can be put back in the queue by hand: discovery's doubts, and attempts that did not finish. Never anything sent or closed.
+const REQUEUE = { needs_review: "Queue", skipped: "Queue", failed: "Run again", blocked: "Run again", needs_attention: "Run again", scraped: "Run again", tailored: "Run again", unavailable: "Run again" };
+const canRequeue = (x) => !!REQUEUE[x.status] && x.can_requeue === true; // the server's own rule
 const safeLink = (u) => (/^https?:\/\//i.test(u || "") ? u : null);
 
 export default function Queue({ config = {}, onOpenJobs }) {
@@ -30,7 +33,7 @@ export default function Queue({ config = {}, onOpenJobs }) {
   const counts = data.reduce((m, x) => ({ ...m, [x.status]: (m[x.status] || 0) + 1 }), {});
   const statuses = [...ORDER.filter((s) => counts[s]), ...Object.keys(counts).filter((s) => !ORDER.includes(s))];
   const needle = q.toLowerCase();
-  const rows = data.filter((x) => (status === "all" || x.status === status) && (!needle || `${x.company} ${x.title} ${x.status} ${x.role_id} ${x.notes}`.toLowerCase().includes(needle)));
+  const rows = data.filter((x) => (status === "all" || x.status === status) && (!needle || `${x.company} ${x.title} ${x.url} ${x.status} ${x.role_id} ${x.notes}`.toLowerCase().includes(needle)));
   const deletable = rows.filter(canDelete);
   const allPicked = deletable.length > 0 && deletable.every((x) => picked.has(x.id));
 
@@ -58,6 +61,21 @@ export default function Queue({ config = {}, onOpenJobs }) {
     }
   }
 
+  async function requeue(ids) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const r = await post("/api/queue/requeue", { ids });
+      const refused = r.ok ? r.body.refused || [] : [];
+      setNote(r.ok ? { text: `Queued ${r.body.queued} posting${r.body.queued === 1 ? "" : "s"}.${refused.length ? ` Not queued ${refused.length}: ${refused.map((x) => x.why).join("; ")}.` : ""}`, ok: !refused.length } : { text: r.body.error || "Could not queue.", ok: false });
+      reload();
+    } catch {
+      setNote({ text: "Could not contact the dashboard. Reload before retrying.", ok: false });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const cols = [...(readOnly ? [] : [<input key="all" type="checkbox" aria-label="Select all deletable postings shown" checked={allPicked} disabled={!deletable.length} onChange={toggleAll} />]),
     "Company", "Title", "Status", "Role", "Score", "Updated", "Note", ...(readOnly ? [] : [""])];
   const cells = (x) => {
@@ -65,21 +83,24 @@ export default function Queue({ config = {}, onOpenJobs }) {
     return [
       ...(readOnly ? [] : [<input key="p" type="checkbox" aria-label={`Select ${x.company} ${x.title}`} checked={picked.has(x.id)} disabled={!canDelete(x)}
         title={canDelete(x) ? "" : x.has_application ? "It has an application on record" : "Only waiting postings can be deleted"} onChange={() => toggle(x.id)} />]),
-      x.company, link ? <a key="t" href={link} target="_blank" rel="noopener noreferrer">{x.title}</a> : x.title, <Chip key="s">{x.status}</Chip>, x.role_id || "", x.match_score ?? "",
+      x.company || <span key="c" className="mut">not read yet</span>, link ? <a key="t" href={link} target="_blank" rel="noopener noreferrer">{x.title || x.url}</a> : x.title || x.url, <Chip key="s">{x.status}</Chip>, x.role_id || (x.source === "pasted" ? <span key="r" className="mut">added by you</span> : ""), x.match_score ?? "",
       ago(x.updated_at), <span key="n" className="mut">{x.notes || ""}</span>,
-      ...(readOnly ? [] : [canDelete(x) ? <button key="d" type="button" className="act sm sec" aria-label={`Delete ${x.company} ${x.title}`} onClick={() => setConfirming([x.id])}>Delete</button> : ""]),
+      ...(readOnly ? [] : [<span key="a" className="tools">
+        {canRequeue(x) && <button type="button" className="act sm sec" aria-label={`${REQUEUE[x.status]} ${x.company || ""} ${x.title || x.url}`} disabled={busy} onClick={() => requeue([x.id])}>{REQUEUE[x.status]}</button>}
+        {canDelete(x) && <button type="button" className="act sm sec" aria-label={`Delete ${x.company} ${x.title}`} onClick={() => setConfirming([x.id])}>Delete</button>}
+      </span>]),
     ];
   };
   return (
     <div>
       <FetchError error={error} reload={reload} />
       {readOnly ? (
-        <p className="mut">Read-only view: add postings and delete them from a terminal (<code>jobagent run</code>, <code>jobagent queue</code>).</p>
+        <p className="mut">Read-only view: add, process and delete postings from a terminal (<code>jobagent queue add</code>, <code>jobagent queue process</code>).</p>
       ) : (
         <details className="box" open>
-          <summary><strong>Add to the queue / start a run</strong></summary>
-          <RunForm onStarted={() => { setStarted(true); setTimeout(reload, 2500); }} />
-          {started && <p className="ok">The run is working in the background. New postings appear in the table below. <button type="button" className="act sm sec" onClick={() => onOpenJobs?.()}>Watch it in Jobs</button></p>}
+          <summary><strong>Add to the queue / process it</strong></summary>
+          <RunForm onChanged={reload} onStarted={() => { setStarted(true); setTimeout(reload, 2500); }} />
+          {started && <p className="ok">The runner was started in the background. <button type="button" className="act sm sec" onClick={() => onOpenJobs?.()}>Watch it in Jobs</button></p>}
         </details>
       )}
       <div className="tools">

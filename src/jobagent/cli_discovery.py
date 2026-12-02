@@ -74,6 +74,99 @@ def register(app: typer.Typer, console) -> None:
             table.add_row(str(r["id"]), r["company"] or "", (r["title"] or "")[:40], (r["location"] or "")[:28],
                           r["role_id"] or "", f"{r['match_score'] or 0:.2f}", (r["notes"] or "")[:60])
         console.print(table)
+        waiting = conn.execute("SELECT name FROM sqlite_master WHERE name = 'queue_requests'").fetchone() and conn.execute(
+            "SELECT company, status, note FROM queue_requests WHERE status != 'done' ORDER BY id").fetchall()
+        for r in waiting or []:
+            console.print(f"company lookup {r['status']}: {r['company']} {r['note'] or ''}", highlight=False, markup=False)
+
+    @queue_app.command("add")
+    def queue_add(
+        inputs: list[str] = typer.Argument(None, help="Job links, company names (comma lists ok) and/or CSV/XLSX files."),
+        file: str = typer.Option(None, "--file", "-f", help="A text file with one input per line."),
+        retry: bool = typer.Option(False, "--retry", help="Also queue postings already worked that did not finish."),
+        restore_removed: bool = typer.Option(False, "--restore-removed", help="Also queue postings you had deleted."),
+    ) -> None:
+        """Save many job links and companies to the queue without running anything (also while a run is active). Companies are
+        looked up when the queue is processed."""
+        from pathlib import Path
+
+        from jobagent.config import get_settings
+        from jobagent.tools import queue_ingest as I
+
+        lines = list(inputs or [])
+        try:
+            if file:
+                lines += Path(file).read_text(encoding="utf-8-sig").splitlines()
+            conn = I.connect(get_settings())
+            got = I.add(conn, lines, retry=retry, restore_removed=restore_removed)
+        except (OSError, ValueError) as exc:
+            console.print(f"queue add: {exc}", style="red", highlight=False, markup=False)
+            raise typer.Exit(1) from exc
+        for r in got["results"]:
+            console.print(f"{r['outcome']}: {r['input']} - {r['note']}", highlight=False, markup=False, soft_wrap=True)
+        console.print("queue add: " + ", ".join(f"{n} {k}" for k, n in sorted(got["counts"].items())), highlight=False)
+        console.print("Work the queue with `jobagent queue process`.", highlight=False)
+        if set(got["counts"]) & {"invalid", "refused", "needs_retry"}:
+            raise typer.Exit(1)
+
+    @queue_app.command("process")
+    def queue_process(
+        through: str = typer.Option("apply", help="scrape, tailor or apply (fills to the review screen; never submits)."),
+        limit: int = typer.Option(5, help="At most N postings in this run."),
+        browser_mode: str = typer.Option("docker", help="docker, desktop or auto."),
+        force: bool = typer.Option(False, help="Refresh input stages and regenerate documents."),
+        no_ats: bool = typer.Option(False, "--no-ats", help="Skip optional ATS scans."),
+        filling_strategy: str = typer.Option(None, help="original, experimental or adaptive."),
+        document_strategy: str = typer.Option(None, help="current or incremental."),
+        ats_refine: bool = typer.Option(False, "--ats-refine", help="Targeted incremental ATS revisions."),
+    ) -> None:
+        """Be the one queue runner: look up waiting companies, then take queued postings one at a time, including ones added while
+        it runs. Refused while another run is active. Never submits."""
+        from jobagent.config import get_settings
+        from jobagent.tools import queue_ingest as I
+
+        options = {"force": force, "no_ats": no_ats}
+        options.update({k: v for k, v in (("filling_strategy", filling_strategy), ("document_strategy", document_strategy)) if v})
+        if ats_refine:
+            options["ats_refine"] = True
+        log = runlog("queue-run")
+        try:
+            outcome = I.process(get_settings(), through=through, limit=limit, browser_mode=browser_mode, options=options, log=log)
+        except ValueError as exc:
+            console.print(f"queue process: {exc}", style="red", highlight=False, markup=False)
+            raise typer.Exit(1) from exc
+        if I.failed(outcome):
+            raise typer.Exit(1)
+
+    @queue_app.command("status")
+    def queue_status() -> None:
+        """What is waiting, what is held back by pacing or by your absence, and whether a runner is active."""
+        from jobagent.config import get_settings
+        from jobagent.tools import queue_ingest as I
+
+        s = I.status(get_settings())
+        a = s["actor"]
+        console.print(f"runner: {'active (%s, pid %s)' % (a['kind'], a['pid']) if a['active'] else 'none active'}", highlight=False)
+        console.print(f"postings: {s['queued']} queued ({s['deferred']} waiting for you), {s['running']} running", highlight=False)
+        for p in s["paced"]:
+            console.print(f"pacing: {p['waiting']} posting(s) of {p['company']} wait ({p['recent']} recent applications)", highlight=False)
+        for r in s["requests"]:
+            label = "looked up" if r["status"] == "done" else r["status"]
+            console.print(f"company {label}: {r['company']} {r['note'] or ''}" +
+                          (f" ({r['waiting']} posting(s) still waiting)" if r["waiting"] else ""), highlight=False, markup=False)
+
+    @queue_app.command("requeue")
+    def queue_requeue(ids: list[int] = typer.Argument(...)) -> None:
+        """Queue chosen postings again (unsure, skipped, failed, blocked or earlier-worked ones; never sent or closed ones)."""
+        from jobagent.config import get_settings
+        from jobagent.tools import queue_ingest as I
+
+        got = I.requeue(I.connect(get_settings()), list(ids))
+        console.print(f"queue requeue: {got['queued']} queued", highlight=False)
+        for r in got["refused"]:
+            console.print(f"job {r['id']}: {r['why']}", highlight=False, markup=False)
+        if got["refused"]:
+            raise typer.Exit(1)
 
     def _decide(ids: list[int], status: str) -> None:
         from jobagent import db
@@ -120,11 +213,16 @@ def register(app: typer.Typer, console) -> None:
             raise typer.BadParameter(str(e)) from e
         from jobagent import db
         from jobagent.config import get_settings
-        from jobagent.tools import jobqueue as Q
         from jobagent.tools.scrape import _slug
 
         from jobagent.tools.queue_runner import run_queue
 
-        conn = db.connect()
-        run_queue(conn, through=through, limit=limit, company=company, outputs_dir=get_settings().outputs_dir,
-                  slug_of=_slug, log=runlog("queue-run"), browser_mode=browser_mode)
+        from jobagent.tools import queue_ingest as I
+
+        try:
+            with I.actor(get_settings().state_dir, "queue run"):
+                run_queue(db.connect(), through=through, limit=limit, company=company, outputs_dir=get_settings().outputs_dir,
+                          slug_of=_slug, log=runlog("queue-run"), browser_mode=browser_mode)
+        except I.ActorBusy as exc:
+            console.print(f"queue run: {exc}", style="red", highlight=False, markup=False)
+            raise typer.Exit(1) from exc

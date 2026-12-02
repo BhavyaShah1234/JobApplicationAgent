@@ -76,6 +76,28 @@ def presence(settings) -> dict:
     return P.status(settings.state_dir)
 
 
+def queue_status(settings) -> dict:
+    """What is waiting and whether a runner is active (tools/queue_ingest.status); empty values when the database cannot be read."""
+    from jobagent.tools import queue_ingest
+    try:
+        return queue_ingest.status(settings)
+    except sqlite3.Error:
+        return {"actor": queue_ingest.actor_status(settings.state_dir), "queued": 0, "deferred": 0, "running": 0, "paced": [],
+                "requests": [], "available": True, "startable": 0, "error": "the job database cannot be read right now"}
+
+
+def _mark_requeueable(conn, rows: list[dict]) -> None:
+    """Set each row's `can_requeue` by the rule `queue_ingest.requeue` applies; False for all when that cannot be checked."""
+    from jobagent.tools import queue_ingest as I
+    try:
+        earlier = I.Earlier(conn)
+        for r in rows:
+            r["can_requeue"] = not I.requeue_refusal(conn, r, earlier)
+    except sqlite3.Error:
+        for r in rows:
+            r["can_requeue"] = False
+
+
 def queue(settings, limit: int = 300) -> list[dict]:
     """Discovered postings, newest update first.
 
@@ -84,17 +106,21 @@ def queue(settings, limit: int = 300) -> list[dict]:
         limit: At most this many rows.
 
     Returns:
-        One dict per posting with company, title, status, role, match score, note and address.
+        One dict per posting with company, title, status, role, match score, note and address; `has_application` (any application on
+        record, which forbids deleting) and `can_requeue` (what `queue_ingest.requeue` would accept).
     """
     conn = ro_conn(settings)
     if conn is None:
         return []
     try:
         keep = ("id", "company", "title", "location", "status", "notes", "role_id", "match_score", "claimed_by", "updated_at", "url", "has_application",
-                "deferred_at")
-        return [{k: (str(r[k])[:200] if isinstance(r.get(k), str) else r.get(k)) for k in keep if k in r}
-                for r in _rows(conn, "SELECT jobs.*, EXISTS(SELECT 1 FROM applications a WHERE a.job_id = jobs.id OR a.url = jobs.url) AS has_application "
-                                     "FROM jobs ORDER BY updated_at DESC, id DESC LIMIT ?", (limit,))]
+                "deferred_at", "source", "can_requeue")
+        # postings waiting or being worked come first, so a long discovery history never pushes them off the list
+        found = _rows(conn, "SELECT jobs.*, EXISTS(SELECT 1 FROM applications a WHERE a.job_id = jobs.id OR a.url = jobs.url) AS has_application "
+                            "FROM jobs ORDER BY (status IN ('queued', 'running')) DESC, updated_at DESC, id DESC LIMIT ?", (limit,))
+        _mark_requeueable(conn, found)
+        return [{k: (str(r[k])[:2000 if k == "url" else 200] if isinstance(r.get(k), str) else r.get(k)) for k in keep if k in r}
+                for r in found]
     finally:
         conn.close()
 

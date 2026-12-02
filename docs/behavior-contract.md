@@ -12,7 +12,7 @@ Project-progress answers use the phase/step/substep/status tables in [PROJECT_ST
 - Read, keep or delete mail that is not tied to an application or an agent-owned domain; the mailbox is shared with personal mail. Outcome sync is read-only.
 - Reset an existing portal account's password without the owner's explicit approval for that account and recovery flow, or create a duplicate account to work around a rejected login. Approved recovery still obeys its bounded request/confirmation checks; missing email or rejection stops it.
 - Hide or rewrite an eligibility conflict to make a posting appear suitable. The owner-selected default is `eligibility_mode: warn`: record quoted citizenship, clearance and sponsorship findings, show them at review/approval, and continue. Optional `stop` mode blocks before work unless the owner explicitly overrides that posting; `off` disables screening. A warning is not proof that the candidate meets the requirement.
-- Send one employer a stream of applications: the queue paces per company (default 2 per 7 days); an explicit URL is never blocked.
+- Send one employer a stream of applications: the queue paces per company (default 2 per 7 days); `jobagent run URL` is never blocked (a link saved to the queue is paced like any queued posting, see docs/queue.md).
 - Put secrets, the contacts CSV, state, outputs or `.env` into a commit or an image.
 
 **Later owner-directed behavior**

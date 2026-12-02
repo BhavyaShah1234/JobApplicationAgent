@@ -4,26 +4,118 @@ import { vi } from "vitest";
 import Queue from "./Queue.jsx";
 import { mockFetch } from "../test/mockFetch.js";
 
-const ROW = (id, status, extra = {}) => ({ id, company: `Co${id}`, title: `Role ${id}`, status, has_application: false, role_id: "swe", match_score: 0.7, updated_at: "2026-11-17T09:00:00Z", notes: "", url: `https://jobs.example.test/${id}`, ...extra });
+const ROW = (id, status, extra = {}) => ({ id, company: `Co${id}`, title: `Role ${id}`, status, has_application: false, can_requeue: ["failed", "blocked", "needs_attention", "needs_review", "skipped"].includes(status), role_id: "swe", match_score: 0.7, updated_at: "2026-11-17T09:00:00Z", notes: "", url: `https://jobs.example.test/${id}`, ...extra });
 const ROWS = [ROW(1, "queued"), ROW(2, "needs_review"), ROW(3, "running"), ROW(4, "applied"), ROW(5, "queued", { has_application: true }), ROW(6, "skipped")];
 const cfg = { read_only: false };
 
+const STATE = { actor: { active: false, kind: "" }, queued: 2, deferred: 0, running: 0, paced: [], requests: [], available: true, startable: 2 };
+const sent = (fetch, path) => fetch.mock.calls.filter(([p]) => p === path).map(([, init]) => JSON.parse(init.body));
+
 function setup(extra = {}) {
-  const fetch = mockFetch({ "/api/queue": ROWS, "/api/queue/delete": { deleted: 1, refused: [] }, "/api/run": { pid: 77, note: "Runs in the background." }, ...extra });
+  const fetch = mockFetch({ "/api/queue": ROWS, "/api/queue/status": STATE, "/api/queue/delete": { deleted: 1, refused: [] }, "/api/queue/start": { pid: 77, note: "working up to 5 posting(s); it stops at the review screen" },
+    "/api/queue/add": { results: [{ input: "https://jobs.example.test/9", outcome: "added", note: "queued" }, { input: "Acme Robotics", outcome: "added", note: "waiting: its roles are looked up when the queue is processed" }], actor: STATE.actor }, ...extra });
   render(<Queue config={cfg} onOpenJobs={vi.fn()} />);
   return fetch;
 }
+const type = (text) => userEvent.type(screen.getByRole("textbox", { name: "Job links and companies" }), text);
 
-test("the start form is on the queue page and starts a run", async () => {
+test("many pasted lines are only saved by Add to queue, with a result for each", async () => {
   const fetch = setup();
   await screen.findByText("Co1");
-  await userEvent.type(screen.getByPlaceholderText(/One per line/), "https://jobs.example.test/9{enter}Acme Robotics");
-  await userEvent.click(screen.getByRole("button", { name: "Start" }));
-  const call = fetch.mock.calls.find(([p]) => p === "/api/run");
-  expect(call[1].headers["X-Dashboard"]).toBe("1");
-  expect(JSON.parse(call[1].body)).toMatchObject({ inputs: ["https://jobs.example.test/9", "Acme Robotics"], through: "apply", limit: 5, browser_mode: "auto" });
-  expect(await screen.findByText(/Started \(pid 77\)/)).toBeInTheDocument();
+  const lines = Array.from({ length: 12 }, (_, i) => `https://jobs.example.test/${i + 20}`);
+  await type(`${lines.join("{enter}")}{enter}Acme Robotics`);
+  await userEvent.click(screen.getByRole("button", { name: "Add to queue" }));
+  expect(sent(fetch, "/api/queue/add")).toEqual([{ inputs: [...lines, "Acme Robotics"], retry: false, restore_removed: false }]);
+  expect(fetch.mock.calls.find(([p]) => p === "/api/queue/add")[1].headers["X-Dashboard"]).toBe("1");
+  expect(await screen.findByText(/Saved 2 to the queue/)).toBeInTheDocument();
+  expect(within(screen.getByRole("list", { name: "Result for each input" })).getAllByRole("listitem")).toHaveLength(2);
+  expect(sent(fetch, "/api/queue/start")).toEqual([]);
+});
+
+test("Add and process saves first and then starts one runner with the chosen options", async () => {
+  const fetch = setup();
+  await screen.findByText("Co1");
+  await type("https://jobs.example.test/9");
+  await userEvent.click(screen.getByRole("checkbox", { name: "Skip optional ATS scans" }));
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Go as far as" }), "tailor");
+  await userEvent.click(screen.getByRole("button", { name: "Add and process" }));
+  expect(await screen.findByText(/Started the queue \(pid 77\)/)).toBeInTheDocument();
+  const order = fetch.mock.calls.map(([p]) => p).filter((p) => p === "/api/queue/add" || p === "/api/queue/start");
+  expect(order).toEqual(["/api/queue/add", "/api/queue/start"]);
+  expect(sent(fetch, "/api/queue/start")).toEqual([{ through: "tailor", limit: 5, browser_mode: "auto", no_ats: true, force: false }]);
   expect(screen.getByRole("button", { name: "Watch it in Jobs" })).toBeInTheDocument();
+});
+
+test("while a run is working, adding is possible and no second run is started", async () => {
+  const actor = { active: true, kind: "queue runner" };
+  const fetch = setup({ "/api/queue/status": { ...STATE, actor }, "/api/queue/add": { results: [{ input: "Late Co", outcome: "added", note: "" }], actor } });
+  expect(await screen.findByText("A run is working (queue runner).")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Start waiting queue" })).toBeDisabled();
+  await type("Late Co");
+  await userEvent.click(screen.getByRole("button", { name: "Add and process" }));
+  expect(await screen.findByText(/already working, so no second one was started/)).toBeInTheDocument();
+  expect(sent(fetch, "/api/queue/start")).toEqual([]);
+});
+
+test("the waiting queue is started without typing anything", async () => {
+  const fetch = setup();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start waiting queue" })).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", { name: "Start waiting queue" }));
+  expect(sent(fetch, "/api/queue/start")).toHaveLength(1);
+  expect(sent(fetch, "/api/queue/add")).toEqual([]);
+});
+
+test("lines that were not queued stay in the box with the reason, and the options to include them are sent", async () => {
+  const fetch = setup({ "/api/queue/add": { results: [{ input: "https://jobs.example.test/1", outcome: "added", note: "" }, { input: "https://jobs.example.test/2", outcome: "needs_retry", note: "was already worked" }, { input: "https://nohost", outcome: "invalid", note: "not a complete address" }], actor: STATE.actor } });
+  await screen.findByText("Co1");
+  await type("https://jobs.example.test/1{enter}https://jobs.example.test/2{enter}https://nohost");
+  await userEvent.click(screen.getByRole("checkbox", { name: /Re-add postings I deleted/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Add to queue" }));
+  expect(await screen.findByText(/Saved 1 to the queue\. 2 not queued/)).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Job links and companies" })).toHaveValue("https://jobs.example.test/2\nhttps://nohost");
+  expect(screen.getByText("was already worked")).toBeInTheDocument();
+  expect(sent(fetch, "/api/queue/add")[0].restore_removed).toBe(true);
+});
+
+test("a refused start and an unreachable server are said plainly, and typed text is kept", async () => {
+  setup({ "/api/queue/start": { __status: 400, body: { error: "nothing to start: every queued posting is held back by per-company pacing" } } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start waiting queue" })).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", { name: "Start waiting queue" }));
+  expect(await screen.findByText(/held back by per-company pacing/)).toBeInTheDocument();
+});
+
+test("a failed add keeps what was typed", async () => {
+  setup({ "/api/queue/add": () => { throw new Error("offline"); } });
+  await screen.findByText("Co1");
+  await type("Acme");
+  await userEvent.click(screen.getByRole("button", { name: "Add to queue" }));
+  expect(await screen.findByText(/Could not contact the dashboard/)).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Job links and companies" })).toHaveValue("Acme");
+});
+
+test("company lookups, pacing and leftovers are shown truthfully and a lookup can be removed", async () => {
+  const fetch = setup({ "/api/queue/status": { ...STATE, paced: [{ company: "acme", waiting: 3, recent: 2 }], requests: [
+    { id: 4, company: "Beta", status: "pending", note: "", waiting: 0 }, { id: 5, company: "Gamma", status: "done", note: "4 queued", waiting: 3 }, { id: 6, company: "Delta", status: "failed", note: "discovery: no careers page found", waiting: 0 }] },
+    "/api/queue/requests/delete": { deleted: 1, refused: [] } });
+  expect(await screen.findByText("waiting for lookup")).toBeInTheDocument();
+  expect(screen.getByText(/3 postings of acme held by pacing/)).toBeInTheDocument();
+  expect(screen.getByText(/4 queued · 3 postings still waiting/)).toBeInTheDocument();
+  expect(screen.getByText(/no careers page found/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Remove lookup Beta" }));
+  expect(sent(fetch, "/api/queue/requests/delete")).toEqual([{ ids: [4] }]);
+});
+
+test("unfinished and unsure postings can be queued again; sent, running and recorded ones cannot", async () => {
+  const fetch = setup({ "/api/queue": [ROW(1, "failed"), ROW(2, "needs_review"), ROW(3, "running"), ROW(4, "applied"), ROW(5, "failed", { has_application: true, can_requeue: false }), ROW(8, "blocked", { has_application: true, can_requeue: true }), ROW(7, "queued", { company: "", title: "", source: "pasted" })], "/api/queue/requeue": { queued: 1, refused: [] } });
+  await userEvent.click(await screen.findByRole("button", { name: "Run again Co1 Role 1" }));
+  expect(sent(fetch, "/api/queue/requeue")).toEqual([{ ids: [1] }]);
+  expect(await screen.findByText("Queued 1 posting.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Queue Co2 Role 2" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Run again Co8 Role 8" })).toBeInTheDocument(); // a failed attempt on record
+  expect(screen.getByRole("checkbox", { name: "Select Co8 Role 8" })).toBeDisabled(); // but still not deletable
+  for (const n of [3, 4, 5]) expect(screen.queryByRole("button", { name: new RegExp(`(Run again|Queue) Co${n} `) })).toBeNull();
+  expect(screen.getByText("not read yet")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "https://jobs.example.test/7" })).toBeInTheDocument();
 });
 
 test("only waiting postings without an application can be selected", async () => {
@@ -90,6 +182,7 @@ test("a read-only dashboard has neither the start form nor any delete control", 
   render(<Queue config={{ read_only: true }} />);
   await screen.findByText("Co1");
   expect(screen.queryByPlaceholderText(/One per line/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /Add|Start|Run again/ })).toBeNull();
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
   expect(screen.getByText(/Read-only view/)).toBeInTheDocument();

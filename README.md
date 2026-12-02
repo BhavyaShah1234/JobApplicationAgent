@@ -124,7 +124,10 @@ jobagent submit outputs/COMPANY/JOB_ID COMPANY
 | Mixed-input pipeline | `jobagent run 'Company name' /app/data/asu_contacts.csv --through scrape --limit 1` | Discovery/queue processing only through scrape; files must be mounted inside the container. |
 | List queue / uncertain matches | `jobagent queue --status all` / `jobagent queue --review` | There is no `queue list` subcommand. |
 | Decide uncertain match | `jobagent queue approve 123` / `jobagent queue reject 123` | Queue decisions, not submission approval. |
-| Process queue | `jobagent queue run --company COMPANY --through apply --limit 1` | Serial workflow to review; never submits. |
+| Save links and companies | `jobagent queue add 'URL' 'URL' 'Company name'` / `jobagent queue add -f list.txt` | Durable queue; adding also works while a run is active. |
+| Process saved queue | `jobagent queue process --through apply --limit 5` | At most five postings in total; serial; never submits. |
+| Queue worker status / retry | `jobagent queue status` / `jobagent queue requeue 123` | Retry is explicit; filled, sent or possibly sent applications are protected. |
+| Process one employer | `jobagent queue run --company COMPANY --through apply --limit 1` | Legacy employer-filtered queue runner; never submits. |
 | Inspect applications | `jobagent applications` | Durable application/submission states. |
 | Recheck uncertain submission | `jobagent confirm outputs/COMPANY/JOB_ID` | Check receipts before considering any retry; do not blindly resubmit. |
 | Portal session | `jobagent portal-login 'URL'` | Uses the vault/mailbox and may sign up; not a password-reset command. |
@@ -206,7 +209,11 @@ jobagent skills approve 'PyTorch'
 `skills sync` can discover/scrape new postings; `skills prune` removes old place-name noise. Neither is required for every fill test. Docs: [`docs/steps/4c-skill-graph.md`](docs/steps/4c-skill-graph.md).
 
 ## Queue, pacing and eligibility
-`jobagent queue run` claims jobs atomically (worker id + a 15-minute lease renewed by a heartbeat) so two runners never take one job;
+On the dashboard’s **Queue** page, use **Add to queue**, **Add and process**, or **Start waiting queue**. Links are saved immediately; company names are saved as pending discovery requests. You can append inputs during an active run. The limit is the total postings per start; the remainder stay queued. File inputs from the dashboard must be inside the mounted `data/` folder. See [`docs/queue.md`](docs/queue.md) for retries, restart recovery and limits.
+
+Only one `jobagent run`, `queue run`, `queue process` or dashboard-started runner can hold `state/queue-actor.lock` at a time. A second start is refused; adding to the queue remains available. Direct `jobagent apply` retains its separate browser lock. The queue protects earlier filled/sent applications, including ambiguous aliases, before stages run; it never automatically retries failures. A direct `run URL` or `apply` is outside that queue-specific duplicate guard.
+
+Links added to the queue are paced under the employer read from the posting before tailoring or filling. An explicit direct `jobagent run URL` remains outside queue pacing. `jobagent queue run` claims jobs atomically (worker id + a 15-minute lease renewed by a heartbeat) so two runners never take one job;
 a killed run resumes. `jobagent run` with company names/files discovers, queues and works jobs under per-company pacing
 (`pacing_max_per_company`, `pacing_window_days` in `config/queue.yaml`; 0 turns it off). `eligibility_mode` is `warn` by default:
 U.S.-citizenship, clearance and no-sponsorship conflicts are reported without stopping under `warn`; `stop` enforces the configured eligibility checks. An explicit URL can bypass discovery filters, not source or approval guards.

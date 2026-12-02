@@ -7,6 +7,8 @@ is refused with the reason. A deleted address is remembered in `queue_removed`, 
 
 import sqlite3
 
+from jobagent.tools.queue_ingest import url_key
+
 DELETE_FROM = frozenset({"queued", "needs_review", "skipped", "failed", "blocked"})
 MAX_IDS = 500
 
@@ -37,7 +39,9 @@ def delete(conn: sqlite3.Connection, ids: list[int]) -> dict:
             elif conn.execute("SELECT 1 FROM applications WHERE job_id = ? OR url = ? LIMIT 1", (jid, row["url"])).fetchone():
                 refused.append({"id": jid, "why": "it has an application on record"})
             else:
-                conn.execute("INSERT OR REPLACE INTO queue_removed (url, company, title) VALUES (?, ?, ?)", (row["url"], row["company"], row["title"]))
+                # also the canonical address, which is how discovery looks a deleted posting up (a pasted link is kept as given)
+                for url in dict.fromkeys((row["url"], url_key(row["url"]) if row["url"].lower().startswith("http") else row["url"])):
+                    conn.execute("INSERT OR REPLACE INTO queue_removed (url, company, title) VALUES (?, ?, ?)", (url, row["company"], row["title"]))
                 conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
                 deleted += 1
     return {"deleted": deleted, "refused": refused}
