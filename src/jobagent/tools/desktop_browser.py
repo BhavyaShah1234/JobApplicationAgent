@@ -156,8 +156,10 @@ def open_request(root, request, proxy, launcher=None, alive=None, validate=None)
     browser_root = agent_profile_root(root, request['url'])
     if request['action']=='handoff':
         from .desktop_handoff import prepare
-        prepare(browser_root,request['url'],proxy.port)
-        return {'ok':True,'protocol':PROTOCOL,'url':request['url'],'prepared':True}
+        prepared=prepare(browser_root,request['url'],proxy.port,
+                         **({'entry_url':request['entry_url']} if 'entry_url' in request else {}))
+        return {'ok':True,'protocol':PROTOCOL,'url':request['url'],'prepared':True,
+                'entry_url':prepared.get('entry_url')}
     path = browser_root / 'session.json'
     manifest = json.loads(path.read_text()) if path.exists() else None
     if manifest and manifest.get('kind')=='consented':
@@ -413,19 +415,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stage', choices=['serve','handoff'])
     parser.add_argument('url',nargs='?',help='Public posting URL for an ordinary-Chrome handoff')
+    parser.add_argument('--application-url',help='Explicit exact application page reached from this posting; grants no other job or origin-wide entry')
     args=parser.parse_args()
     # The host bridge intentionally requires only Python's standard library.
     root=Path.cwd()/'state'/ROOT
     if args.stage=='serve':
+        if args.application_url is not None:parser.error('--application-url is only for handoff')
         serve(root)
         return
     if not args.url or not public_destination(args.url):parser.error('handoff requires a public HTTPS posting URL')
+    if args.application_url is not None:
+        from .desktop_handoff import valid_entry
+        if not valid_entry(args.application_url):parser.error('--application-url requires a complete public HTTPS application page')
     import socket
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
         client.settimeout(25);client.connect(str(root/'bridge.sock'))
-        client.sendall((json.dumps({'protocol':PROTOCOL,'action':'handoff','url':args.url})+'\n').encode())
+        client.sendall((json.dumps({'protocol':PROTOCOL,'action':'handoff','url':args.url,
+            **({'entry_url':args.application_url} if args.application_url is not None else {})})+'\n').encode())
         reply=json.loads(client.makefile('rb').readline(8192))
-    if not reply.get('ok') or reply.get('protocol')!=PROTOCOL or reply.get('url')!=args.url or not reply.get('prepared'):
+    if (not reply.get('ok') or reply.get('protocol')!=PROTOCOL or reply.get('url')!=args.url or not reply.get('prepared')
+            or (args.application_url is not None and reply.get('entry_url')!=args.application_url)):
         raise RuntimeError(reply.get('error','Handoff preparation failed; restart the updated host desktop bridge'))
     print('Ordinary agent-owned Chrome is open. Reach the application/profile form manually.\n'
           'In a new tab, open chrome://inspect/#remote-debugging and enable remote debugging; close that tab.\n'

@@ -100,7 +100,7 @@ def persistent_context(settings: Settings | None = None) -> Iterator[BrowserCont
         yield ctx
 
 
-def handoff_tab_allowed(requested, page, related_urls=(), *, lease=None, target_id=None):
+def handoff_tab_allowed(requested, page, related_urls=(), *, lease=None, target_id=None, entry_url=None):
     """Bind initial attachment to the job or an explicitly trusted credential-only login.
 
     A person can reach a shared identity service before enabling Chrome's connection.
@@ -110,6 +110,9 @@ def handoff_tab_allowed(requested, page, related_urls=(), *, lease=None, target_
     from jobagent.tools import desktop_browser as D, desktop_handoff as H
     if not D.public_destination(page.url):
         return False
+    if entry_url is not None:
+        if not H.valid_entry(entry_url) or H.conflicting_job(requested,entry_url):return False
+        if H.same_entry(entry_url,page.url):return True
     if H.same_posting(requested, page.url):
         return True
     current = D.origin(page.url)
@@ -187,6 +190,7 @@ def application_context(mode, url, settings=None, *, related_urls=()):
                 type(reply.get('port')) is not int or not 1024 <= reply['port'] <= 65535 or reply.get('url') != url:
             raise RuntimeError(reply.get('error', 'Desktop bridge identity mismatch'))
         handoff=reply.get('handoff') is True
+        entry_url=reply.get('entry_url') if handoff else None
         view_url=reply.get('view_url') if reply.get('view_url')=='http://127.0.0.1:6083/vnc.html' else ''
         if view_url:print('Application browser: '+view_url)
         endpoint=f"http://127.0.0.1:{reply['port']}"
@@ -228,7 +232,7 @@ def application_context(mode, url, settings=None, *, related_urls=()):
             if handoff:
                 try:lease=json.loads(lease_path.read_text())
                 except (OSError, ValueError):lease={}
-                if not handoff_tab_allowed(url,page,related_urls,lease=lease,target_id=target_id):
+                if not handoff_tab_allowed(url,page,related_urls,lease=lease,target_id=target_id,entry_url=entry_url):
                     raise RuntimeError('The handoff tab belongs to a different posting; return to the requested application')
             if handoff:ctx.jobagent_background=True
             if view_url:ctx.jobagent_desktop_view_url=view_url
@@ -240,7 +244,7 @@ def application_context(mode, url, settings=None, *, related_urls=()):
             if not reply.get('guarded'):                      # not started through the public-only proxy: not trusted
                 raise Blocked('This desktop browser was started without the public-only network proxy; stop it and restart '
                               'the host desktop bridge (PYTHONPATH=src python3 -m jobagent.tools.desktop_browser serve)')
-            policy = desktop_browser.Scope(ctx, page, url, related_urls, fresh=fresh,
+            policy = desktop_browser.Scope(ctx, page, url, (*related_urls,*([entry_url] if entry_url else [])), fresh=fresh,
                                            store=lease_path,
                                            target_id=target_id)
             policy(page)

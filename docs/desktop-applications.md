@@ -213,3 +213,14 @@ step is blocked instead of being reported as final review.
 Garmin's observed flow is Candidate Profile → Job Specific Questions → Confirm
 Application. This continuation change is unit/browser tested and deployed; its
 final live acceptance is pending the owner's Chrome connection approval.
+
+
+### Exact cross-site application entry
+
+If ordinary Chrome reaches a separate application host, first verify that its URL is the posting’s published Apply destination. With no apply/submit process active, bind that exact public page to the existing agent-owned browser:
+
+```bash
+PYTHONPATH=src python3 -m jobagent.tools.desktop_browser handoff 'POSTING_URL' --application-url 'EXACT_PUBLIC_APPLICATION_URL'
+```
+
+Use the job’s `apply_url` (or `source_url` when absent) as `POSTING_URL`. Never supply an authentication callback or token-bearing URL. This explicit operator grant accepts only the declared page at initial attachment; it does not discover or prove the posting-to-application relationship. Other existing scope, single-tab, owned-process and Chrome approval checks still apply. Changing the grant invalidates the previous tab lease. Omitting the flag keeps the existing grant; it lasts until replaced or that Chrome process exits. A later cross-site route may require a new exact grant with the filler stopped. An outdated host bridge must be restarted without closing the browser; its guarded proxy port must remain unchanged.

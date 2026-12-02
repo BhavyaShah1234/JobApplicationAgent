@@ -74,18 +74,25 @@ def connection_reply(root, manifest, proxy_port):
         raise RuntimeError('The loopback debugging listener is not owned by this Chrome process')
     return {'ok':True,'protocol':manifest['protocol'],'url':manifest['url'],'guarded':True,
             'fresh':False,'handoff':True,'port':port,'websocket_path':path,'expires_at':time.time()+300,
+            'entry_url':manifest.get('entry_url'),
             'view_url':manifest.get('view_url','')}
 
 
-def prepare(root, url, proxy_port):
+def prepare(root, url, proxy_port, *, entry_url=None):
     """Open only an agent-owned profile, with no automation/debugging startup flags."""
     from . import desktop_browser as D
     if not D.public_destination(url):raise ValueError('Handoff requires a public HTTPS posting URL')
+    if entry_url is not None and (not valid_entry(entry_url) or conflicting_job(url,entry_url)):
+        raise ValueError('The declared application entry must be a complete public HTTPS page URL, not just an origin')
     root.mkdir(parents=True,exist_ok=True,mode=0o700)
     store=root/'session.json';old=json.loads(store.read_text()) if store.exists() else None
     if old and old.get('url')!=url:raise RuntimeError('Another task owns this browser profile')
     if old and D.process_alive(old['pid']):
         validate_identity(root,old,proxy_port)
+        if entry_url is not None and old.get('entry_url')!=entry_url:
+            old['entry_url']=entry_url
+            store.write_text(json.dumps(old,indent=2));os.chmod(store,0o600)
+            (root/'approved.json').unlink(missing_ok=True)
         return old
     profile=root/'profile'
     if profile.exists() and old is None:raise RuntimeError('Unrecognized profile; refusing to attach')
@@ -108,10 +115,33 @@ def prepare(root, url, proxy_port):
     manifest={'protocol':D.PROTOCOL,'kind':'consented','url':url,'pid':process.pid,
               'profile':str(profile.resolve()),'proxy_port':proxy_port,'started_ns':started,
               'view_url':os.environ.get('JOBAGENT_DESKTOP_VIEW_URL','')}
+    if entry_url is not None:manifest['entry_url']=entry_url
     store.write_text(json.dumps(manifest,indent=2));os.chmod(store,0o600)
     # A new process must not inherit the old process's tab approval. Site storage stays intact.
     (root/'approved.json').unlink(missing_ok=True)
     return manifest
+
+
+def valid_entry(url):
+    """An explicit application page grant never authorizes an entire origin."""
+    from . import desktop_browser as D
+    return isinstance(url,str) and len(url)<=2048 and D.public_destination(url) and bool(urlsplit(url).path.strip('/'))
+
+
+def conflicting_job(source, entry):
+    """Reject explicit entries known to name another job on the same origin."""
+    from . import desktop_browser as D
+    if D.origin(source)!=D.origin(entry):return False
+    a=re.match(r'^/jobs/(\d+)(?:/|$)',unquote(urlsplit(source).path))
+    b=re.match(r'^/jobs/(\d+)(?:/|$)',unquote(urlsplit(entry).path))
+    return bool(a and b and a[1]!=b[1])
+
+
+def same_entry(expected, actual):
+    """Require the declared destination's origin, full path, query and fragment."""
+    from . import desktop_browser as D
+    a,b=urlsplit(expected),urlsplit(actual)
+    return (D.origin(expected),a.path.rstrip('/'),a.query,a.fragment)==(D.origin(actual),b.path.rstrip('/'),b.query,b.fragment)
 
 
 def same_posting(requested, current):
