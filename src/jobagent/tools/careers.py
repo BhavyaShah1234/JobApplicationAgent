@@ -193,6 +193,105 @@ def guess_greenhouse(company: str, website: str = "", get=None) -> dict | None:
     return None
 
 
+
+def guess_lever(company: str, get=None, issues: list[str] | None = None) -> dict | None:
+    """Require an active public feed and the hosted board's exact employer name.
+
+    Guesses cannot establish identity after transliterating a company name. Report
+    indeterminate requests separately so a temporary refusal never becomes a cached miss.
+    """
+    from jobagent.tools.jobqueue import employer_key
+
+    if not re.search(r"[a-z0-9]", company.lower()) or not company.isascii():
+        return None
+    issues = issues if issues is not None else []
+    get = get or (lambda u: httpx.get(u, headers=UA, timeout=15, follow_redirects=True))
+    key = employer_key(company)
+    flat = lambda text: re.sub(r"[^a-z0-9]", "", employer_key(text))
+    candidates = dict.fromkeys([re.sub(r"[^a-z0-9]", "", company.lower()),
+                               re.sub(r"[^a-z0-9]+", "-", company.lower()).strip("-"),
+                               key.replace("-", ""), key])
+    for token in candidates:
+        if not token:
+            continue
+        feed_url = f"https://api.lever.co/v0/postings/{token}?mode=json"
+        board_url = f"https://jobs.lever.co/{token}"
+        try:
+            feed = get(feed_url)
+            if feed.status_code in (403, 429) or feed.status_code >= 500:
+                issues.append(f"Lever feed returned HTTP {feed.status_code}")
+                return None
+            if feed.status_code != 200:
+                continue
+            data = feed.json()
+            if not isinstance(data, list):
+                issues.append("Lever feed returned an unexpected format")
+                return None
+            if not data:
+                continue
+            final = urlparse(str(feed.url))
+            if (final.scheme != "https" or final.hostname != "api.lever.co" or
+                    final.username or final.password or final.path != f"/v0/postings/{token}"):
+                issues.append("Lever feed redirected away from its public board")
+                return None
+
+            def owned(job):
+                """True only for postings hosted on this exact employer's board."""
+                if not isinstance(job, dict):
+                    return False
+                u = urlparse(str(job.get("hostedUrl", "")))
+                return bool(job.get("id") and u.scheme == "https" and u.hostname == "jobs.lever.co" and
+                            not u.username and not u.password and u.path.split("/")[1:2] == [token])
+
+            if not all(owned(job) for job in data):
+                continue
+            board = get(board_url)
+            if board.status_code in (403, 429) or board.status_code >= 500:
+                issues.append(f"Lever board returned HTTP {board.status_code}")
+                return None
+            if board.status_code != 200:
+                continue
+            final = urlparse(str(board.url))
+            if (final.scheme != "https" or final.hostname != "jobs.lever.co" or final.username or
+                    final.password or final.path.rstrip("/") != "/" + token):
+                issues.append("Lever board redirected away from its public board")
+                return None
+            titles = lh.fromstring(board.text).xpath("//title/text()")
+            if len(titles) != 1 or flat(titles[0]) != flat(company):
+                continue
+            return {"family": "lever", "token": token, "url": board_url, "active": True}
+        except Exception as exc:
+            issues.append(f"Lever lookup failed ({type(exc).__name__})")
+            return None
+    return None
+
+
+def guess_active_board(company: str, website: str = "", issues: list[str] | None = None) -> dict | None:
+    """Prefer a verified active provider over an empty speculative Greenhouse board."""
+    issues = issues if issues is not None else []
+    guessed = guess_greenhouse(company, website)
+    if guessed:
+        unknown = {**guessed, "active": None}
+        try:
+            response = httpx.get(f"https://boards-api.greenhouse.io/v1/boards/{guessed['token']}/jobs",
+                                 headers=UA, timeout=15, follow_redirects=True)
+            if response.status_code != 200:
+                issues.append(f"Greenhouse jobs returned HTTP {response.status_code}")
+                return unknown  # A refusal or failure does not establish an empty board.
+            payload = response.json()
+            jobs = payload.get("jobs") if isinstance(payload, dict) else None
+            if not isinstance(jobs, list):
+                issues.append("Greenhouse jobs returned an unexpected format")
+                return unknown
+            if jobs:
+                return {**guessed, "active": True}
+            guessed = {**guessed, "active": False}
+        except Exception as exc:
+            issues.append(f"Greenhouse jobs lookup failed ({type(exc).__name__})")
+            return unknown
+    return guess_lever(company, issues=issues) or guessed
+
+
 def _cache_path(company: str):
     from jobagent.tools.jobqueue import slug
 
@@ -204,7 +303,9 @@ def cached(company: str) -> dict | None:
     try:
         data = json.loads(p.read_text())
         # Older misses on UKG/KPMG predate their adapters. Refresh those unknown boards once.
-        current = data.get('board') or data.get('resolver_version',0) >= 2
+        board=data.get('board') or {}
+        current=(data.get('resolver_version',0)>=3 or bool(board and board.get('family')!='greenhouse'))
+        current=current and ('active' not in board or board['active'] is True)
         if current and datetime.now(UTC) - datetime.fromisoformat(data["resolved_at"]) < TTL:
             return data
     except Exception:
@@ -264,8 +365,9 @@ def resolve(company: str, website: str | None = None, log=print, refresh: bool =
                 log(f"careers: {company}: chosen by the model, please check: {found['url']}")
         except Exception as e:
             log(f"careers: {company}: model pick failed ({type(e).__name__})")
-    result = {"company": company, "url": "", "how": "none", "board": None, "blocked": False, "resolver_version": 2,
+    result = {"company": company, "url": "", "how": "none", "board": None, "blocked": False, "resolver_version": 3,
               "resolved_at": datetime.now(UTC).isoformat(timespec="seconds")}
+    probe_issues: list[str] = []
     if found:
         final, markup, status, blocked = _get(found["url"])
         board = board_of(final) or (scan_for_board(markup, final) if markup else None)
@@ -274,11 +376,18 @@ def resolve(company: str, website: str | None = None, log=print, refresh: bool =
         result.update(url=final if status and status < 400 else found["url"], how=how, board=board,
                       blocked=bool(blocked and not board))
         if not result["board"]:
-            result["board"] = guess_greenhouse(company, website or found["url"])
+            result["board"] = guess_active_board(company, website or found["url"], issues=probe_issues)
+            if result["board"] and result["board"].get("active") is True:
+                log(f"careers: {company}: active {result['board']['family']} board guessed from the company name; "
+                    "verified against its public postings and employer name")
             result["blocked"] = bool(blocked and not result["board"])
         if blocked and not result["board"]:
             log(f"careers: {company}: {found['url']} answered with a bot check or refusal; open it yourself")
-    if result["url"]:  # a miss is never cached: the next run searches again
+    for issue in probe_issues:
+        log(f"careers: {company}: {issue}; provisional lookup will not be cached")
+    board = result.get("board") or {}
+    provisional = bool(probe_issues) or ("active" in board and board["active"] is not True)
+    if result["url"] and not provisional:
         p = _cache_path(company)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(result, indent=2))

@@ -14,6 +14,7 @@ def isolated_careers_unit_tests(monkeypatch):
         pytest.fail('Careers unit tests must stub every external lookup')
 
     monkeypatch.setattr(C.httpx, 'get', unexpected_network)
+    monkeypatch.setattr(C, 'guess_lever', lambda *a, **k: None)
     monkeypatch.setattr(research, '_search', unexpected_network)
     monkeypatch.setattr(C.time, 'sleep', lambda _: None)
 
