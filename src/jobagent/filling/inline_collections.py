@@ -19,6 +19,7 @@ match, or saved cards that cannot be attributed are blockers, never repaired by 
 import json
 import re
 import time
+from playwright.sync_api import Error as PlaywrightError
 from collections import Counter
 from datetime import datetime
 
@@ -304,29 +305,61 @@ class InlineCollections:
 
         Returns:
             True when the click happened without any form submission; False after recording a blocker (no click, or a
-            submission attempt that was cancelled).
+            submission attempt that was cancelled, or an uncertain action that must not be retried).
         """
         attr = 'data-jf-collection-add' if kind == 'add' else 'data-jf-collection-update'
         frame = view.frames[c['frame']]
         locator = frame.locator(_selector(attr, c['key']))
-        if locator.count() != 1:
-            self._fail(filler, ident, f'the {kind} control is not exactly one owned control now; not clicked')
-            return False
-        handle = locator.element_handle(timeout=1500)
-        reason = handle.evaluate(ACTION_CHECK_JS, [kind, c['key'], attr]) if handle else 'the control disappeared'
-        if reason:
-            self._fail(filler, ident, f'{reason}; the {kind} action was not clicked')
-            return False
-        frame.evaluate(GUARD_ON_JS)
+        handle = None
         try:
-            handle.click(timeout=3000)
+            try:
+                if locator.count() != 1:
+                    self._fail(filler, ident, f'the {kind} control is not exactly one owned control now; not clicked')
+                    return False
+                handle = locator.element_handle(timeout=1500)
+                reason = handle.evaluate(ACTION_CHECK_JS, [kind, c['key'], attr]) if handle else 'the control disappeared'
+            except PlaywrightError:
+                self._fail(filler, ident, f'the control changed while re-verifying; the {kind} action was not clicked')
+                return False
+            if reason:
+                self._fail(filler, ident, f'{reason}; the {kind} action was not clicked')
+                return False
+            try:
+                frame.evaluate(GUARD_ON_JS)
+            except PlaywrightError:
+                # Installation might have happened before the response failed.
+                # No click is attempted, and removal is still best-effort.
+                try:
+                    frame.evaluate(GUARD_OFF_JS)
+                except PlaywrightError:
+                    pass
+                self._fail(filler, ident, f'the submit guard could not be confirmed; the {kind} action was not clicked')
+                return False
+            click_error = None
+            try:
+                handle.click(timeout=3000)
+            except PlaywrightError as exc:
+                click_error = type(exc).__name__
+            finally:
+                try:
+                    submitted = frame.evaluate(GUARD_OFF_JS)
+                except PlaywrightError:
+                    submitted = None
+            self.actions += 1  # even a failed click may already have dispatched
+            if submitted:
+                self._fail(filler, ident, f'the {kind} click tried to submit a form; the submission was cancelled')
+                return False
+            if click_error or submitted is None:
+                self._fail(filler, ident, f'the {kind} click could not be confirmed'
+                           f'{" (" + click_error + ")" if click_error else ""}; its effect is unknown, so it was not retried')
+                return False
+            return True
         finally:
-            submitted = frame.evaluate(GUARD_OFF_JS)
-        self.actions += 1
-        if submitted:
-            self._fail(filler, ident, f'the {kind} click tried to submit a form; the submission was cancelled')
-            return False
-        return True
+            if handle is not None:
+                try:
+                    handle.dispose()
+                except PlaywrightError:
+                    pass
 
     # --- controller --------------------------------------------------------------------------------------------------
     def step(self, filler, page, live, view, todo, unchanged, pending_resume):
