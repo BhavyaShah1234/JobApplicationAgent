@@ -15,6 +15,7 @@ from .discovery import Discovery
 from .uploads import UploadProof
 from .live_view import LiveView
 from .routing import route,resolve_routed,binding_valid,evidence_allows,field_packet,word_limits,unlisted_school,needs_entity_binding,PURPOSE_BOUND,DETERMINISTIC_BOUND
+from . import service_predicates
 
 
 def read_view(page):
@@ -522,7 +523,8 @@ class PlannedFiller:
                 quoted=bool(m.quote.strip() and m.quote in self.narrative_sources.get(m.source,''))
                 if not f or len(bound)!=len(ids) or not all(evidence_allows(f,x,routes[f.id]) for x in bound):continue
                 if bound and not binding_valid(f,bound,m.value or (from_fact(f,bound[0]).value if len(bound)==1 else '') or '',routes[f.id]):continue
-                if not bound and (not quoted or owner_only(f) or entity_scope(f.section) or routes[f.id].family in PURPOSE_BOUND | {'experience_years'} or
+                if not bound and (not quoted or owner_only(f) or entity_scope(f.section) or
+                                  routes[f.id].family in PURPOSE_BOUND | {'experience_years',service_predicates.CURRENT_TARGET} or
                                   (f.kind!='textarea' and m.source not in ('resume','cover_letter'))):continue
                 if not bound and routes[f.id].family=='test_score':
                     from .routing import family
@@ -559,7 +561,13 @@ class PlannedFiller:
                         'sources':self.narrative_sources,'all_facts':[asdict(x) for x in (self.facts if len(self.facts)<=20 else model_facts)]}))],first='function_calling')
                 for f,bound,m,d in proposals:
                     if f.id in checked.supported_ids:
-                        provenance=[x.source for x in bound]
+                        # Only the reply to this very question stays "human": that source
+                        # bypasses policy and purpose checks, which a model's reuse of
+                        # another question's human answer has not earned.
+                        direct=(len(bound)==1 and scope_allows(f,bound[0]) and
+                                norm(f.label) in map(norm,bound[0].aliases) and
+                                not bound[0].instructions and from_fact(f,bound[0]).value==d.value)
+                        provenance=[x.source if x.source!='human' or direct else 'model-mapped:human' for x in bound]
                         if m.quote and m.quote in self.narrative_sources.get(m.source,''):
                             provenance.append('document:'+m.source+' quote:'+m.quote)
                         answers[f.id]=Decision(d.value,'; '.join(provenance),

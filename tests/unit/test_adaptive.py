@@ -1,6 +1,7 @@
 """Decision survival must never imply stale evidence or live completion."""
 from dataclasses import replace
 import json
+import pytest
 from types import SimpleNamespace
 
 from jobagent.filling.adaptive import AdaptiveFiller
@@ -237,7 +238,8 @@ def test_same_question_in_different_portal_step_is_not_restored(tmp_path):
     assert not resumed.cache
 
 
-def test_language_policy_source_change_invalidates_saved_decisions(tmp_path, monkeypatch):
+@pytest.mark.parametrize('policy_name', ['language_proficiency.py', 'salary.py'])
+def test_filling_policy_source_change_invalidates_saved_decisions(tmp_path, monkeypatch, policy_name):
     from pathlib import Path
     filler, view = world(tmp_path)
     accept(filler, view)
@@ -245,7 +247,7 @@ def test_language_policy_source_change_invalidates_saved_decisions(tmp_path, mon
 
     def changed(path, *args, **kwargs):
         text = original(path, *args, **kwargs)
-        return text + '\n# changed proficiency evidence policy\n' if path.name == 'language_proficiency.py' else text
+        return text + '\n# changed evidence policy\n' if path.name == policy_name else text
 
     monkeypatch.setattr(Path, 'read_text', changed)
     resumed, fresh = world(tmp_path)

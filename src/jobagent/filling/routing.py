@@ -10,10 +10,10 @@ from rapidfuzz import fuzz
 from jobagent.tools import forms
 from .facts import norm,Decision,Fact,from_fact,choice,entity_scope,loose_entity_scope,ENTITY_COMPONENTS,scope_allows,owner_only,expanded_immigration_support,key
 from .education import STUDY_COMPONENTS
-from . import language_proficiency
+from . import language_proficiency,service_predicates
 
 DECLARATIONS=frozenset({'government_referral','government_relationship','ethics_ack',
-                        'outside_activity','employer_personal_ties','immigration_support','ip_ownership'})
+                        'outside_activity','employer_personal_ties','immigration_support','ip_ownership'}) | service_predicates.EXACT_ONLY
 PURPOSE_BOUND=DECLARATIONS | {'owner_identifier','work_documentation','government_employment',
     'age_threshold','work_restrictions','citizenship_countries','citizenship_status','visa_history','veteran',
     'enterprise_software_experience','technical_skill_possession','opt_participation',
@@ -121,6 +121,7 @@ def family(text):
     if employer_support_question(text):return 'immigration_support'
     if government_employment_question(text):return 'government_employment'
     if expanded_immigration_support(text):return 'immigration_support'
+    if boundary:=service_predicates.classify(text):return boundary
     from .locality import question as locality_question
     if locality_question(text):return 'job_locality'
     rules=[
@@ -632,6 +633,10 @@ def route(field,facts):
     if (contact_party(field.label+' '+field.section+' '+field.help)=='applicant' and
             (rows:=language_proficiency.records(field,facts,kind)) is not None):
         return Route(field.id,language_proficiency.FAMILY,['owner'],[x.id for x in rows])
+    if kind==service_predicates.NAMED_EMPLOYER and service_predicates.targets_current_employer(field.label,facts):
+        # The owner's standing this-employer history applies when the caption names only the employer applied to.
+        return Route(field.id,service_predicates.CURRENT_TARGET,['owner'],
+                     [x.id for x in service_predicates.current_employer_facts(field,facts)])
     found=[x for x in candidates(field,facts) if same_qualification(field,x)]
     # A portal may call a country selector simply 'location'. Its actual
     # catalogue disambiguates the answer type before choosing a source.
@@ -983,6 +988,8 @@ def binding_valid(field,bound,value,route_info):
     if any(x.id not in route_info.fact_ids for x in bound):return False
     if route_info.family==language_proficiency.FAMILY:
         return language_proficiency.supports(field,bound,value,route_info)
+    if route_info.family==service_predicates.CURRENT_TARGET:
+        return bool(bound) and all(x.authority=='owner' and scope_allows(field,x) for x in bound)
     if route_info.family=='experience_years':
         # A duration needs facts about THIS subject in THIS unit; JD minimums, an overall figure or an unrelated fact do not qualify, and a
         # typed number that no bound fact states is an estimate. Option labels (ranges, thresholds) are checked by the option projection.
@@ -996,7 +1003,10 @@ def binding_valid(field,bound,value,route_info):
         if not supported(value,bound,field):return False
     if route_info.family=='why_company' and field.kind in ('text','textarea') and len(re.findall(r'\b\w+\b',value))<5:
         return False
-    if (route_info.family=='other' and norm(value) in ('yes','no','true','false') and
+    # A choice such as "No, I have not ..." is the same predicate answer as a bare No.
+    decorated=(field.kind in ('radio','checkbox','checkboxes','select','combobox','buttons') and
+               re.match(r'(?i)\s*(?:yes|no)\s*(?:[,.;:(]|[-–—]\s|\s+i\b)',str(value)))
+    if (route_info.family=='other' and (norm(value) in ('yes','no','true','false') or decorated) and
             not any(norm(field.label) in map(norm,x.aliases) for x in bound) and
             any(fact_family(x)!='other' for x in bound)):
         return False  # an unclassified predicate cannot borrow a typed neighbour's boolean
@@ -1052,6 +1062,10 @@ def personal_facts(ctx):
         address=next((entry.get('answer') for _,entry in applicant.entries(ctx.get('_applicant') or {})
                       if entry.get('question')=='Current address'),None)
     result=[]
+    if company:=(ctx.get('_jd') or {}).get('company'):
+        # Identifies the employer applied to; its own section keeps it from answering any control.
+        result.append(Fact(service_predicates.HIRING_COMPANY_ID,['Hiring company'],str(company),'jd/company',
+                           'Position Details',authority='document'))
     pay=(ctx.get('_jd') or {}).get('pay_range') or {}
     if isinstance(pay,dict) and pay.get('min') is not None and pay.get('max') is not None:
         value=f"{pay.get('currency') or ''} {pay['min']} - {pay['max']} {pay.get('period') or ''}".strip()

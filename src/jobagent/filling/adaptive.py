@@ -49,8 +49,10 @@ class AdaptiveFiller(PlannedFiller):
         self.unavailable_choices = {}
         self._live = None
         package = Path(__file__).parent
-        self.implementation = digest({'code':{name:(package/name).read_text() for name in
-            ('adaptive.py','adaptive_view.py','planned.py','routing.py','language_proficiency.py','facts.py','discovery.py','live_view.py','adapter.py')},
+        # Every sibling policy can change which evidence authorizes an answer.
+        # A fixed filename list silently missed newly extracted policy helpers.
+        self.implementation = digest({'code':{path.name:path.read_text()
+            for path in sorted(package.glob('*.py'))},
             'model':getattr(self.model,'model_name','')})
         if checkpoint_path:
             try:
@@ -195,7 +197,7 @@ class AdaptiveFiller(PlannedFiller):
         for field in fields:
             decision = decisions[field.id]
             fact = self.session_facts.get(decision.fact_id)
-            if fact is None or fact.instructions or decision.value is None:continue
+            if decision.source!='human' or fact is None or fact.instructions or decision.value is None:continue
             if (fact.target_key==key(field) and self.human_scopes.get(fact.id)==self.signature(field)):
                 continue
             # The shared planner's global question alias can collapse two
@@ -210,8 +212,9 @@ class AdaptiveFiller(PlannedFiller):
             self.human_answers[(self.step,key(field))] = decisions[field.id]
         self._forget_humans(replaced)
         for field in fields:
-            for ident in decisions[field.id].fact_id.split(','):
-                if ident in self.session_facts:self.human_scopes[ident]=self.signature(field)
+            if decisions[field.id].source=='human':
+                for ident in decisions[field.id].fact_id.split(','):
+                    if ident in self.session_facts:self.human_scopes[ident]=self.signature(field)
             self.bindings[key(field)] = {'schema': self.signature(field),
                                          'evidence': self.evidence(decisions[field.id])}
         return decisions
