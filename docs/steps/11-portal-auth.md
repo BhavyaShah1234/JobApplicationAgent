@@ -1,8 +1,9 @@
 # Step 11 — Portal sign-in and registration
 
-Before an application is filled (step 12), the agent must be signed in to the employer's job portal with its own
-email (`bhavya24091952@gmail.com`). It signs in first; it registers only when the portal has no account for that
-email. Password recovery requires the applicable owner authorization. An uncertain registration stops instead of automatically creating the account again.
+Before filling (step 12), the agent checks whether the employer requires an account. It uses its saved agent
+email for account flows. Guest applications can proceed without signup only after the code verifies an actual
+application form. For account portals it signs in first; it registers only when the portal establishes that no
+account exists for that email. Password recovery requires the applicable owner authorization. An uncertain registration stops instead of automatically creating the account again.
 
 **Current verification (2026-12-03): partial.** Historical logs show account creation and credential reuse on several Workday employers, Amazon and SuccessFactors. Lever takes direct applications and does not establish signup coverage. The retained mail audit includes completed Workday/Amazon `portal_verify` rows, but does not by itself establish the full original acceptance: three account portals, new and existing flows, used verification mail in Trash, confirmation mail untouched, and credential reuse. Current live checks are tracked separately in `PROJECT_STATUS.md` and `PORTAL_VALIDATION.md`; passing unit tests does not close that evidence gap.
 
@@ -24,11 +25,13 @@ flowchart TD
     P -- "yes" --> WD["Workday adapter<br/>Sign In > email > Create Account"]
     P -- "no" --> AG["General portal agent<br/>model picks one action per step<br/>over the visible fields (incl. iframes)"]
     WD --> S1
-    AG --> S1
-    S1["1. Sign in first<br/>vault portal:host password,<br/>else the shared password"] --> OK{"Signed in?<br/>(account email or name on the page<br/>or on its profile page)"}
+    AG --> G{"Actual guest application verified?"}
+    G -- "yes" --> GUEST[/"No account needed; application filler continues"/]
+    G -- "no" --> S1
+    S1["1. Sign in first<br/>vault portal:host password,<br/>else the shared password"] --> OK{"Signed in?<br/>(matching account email and account controls<br/>with no active password or code prompt)"}
     OK -- "yes" --> DONE[/"Signed in; vault + portal notes updated"/]
     OK -- "no account" --> REG["2. Register<br/>credentials saved in the vault first;<br/>email, password, legal name, phone"]
-    REG --> MAIL["3. Verification mail<br/>sender in the portal's family, sent after the action;<br/>link opened or code typed and submitted;<br/>mail trashed + verification_log row"]
+    REG --> MAIL["3. Verification mail<br/>sender in the portal's family, sent after the action;<br/>link opened or code typed and submitted;<br/>exact used mail trashed only after corroboration"]
     MAIL --> S1
     S1 -- "CAPTCHA shown" --> H["Handed to the user in noVNC<br/>(answer 'done'); never solved by the agent"]
     H --> S1
@@ -41,23 +44,26 @@ flowchart TD
 | Shared password for every portal (user's choice, so sign-in works the first time) | vault `portal_default` (`state/vault.enc`, encrypted) |
 | Each portal: email, password used there, account / verified flags, dates | vault `portal:<host>` |
 | A portal that refuses the shared password (too weak / common) gets its own strong password, saved before it's typed | `portal:<host>` (`note` says so); Amazon is one |
-| Lever / Greenhouse: no account needed (the posting's form takes applications directly) | `portal:<host>` `no_account: true` |
+| Verified guest application: no account needed (not inferred from the provider name alone) | `portal:<host>` `no_account: true` |
 
 ## Rules
 
 | Rule | Where |
 |---|---|
-| Sign in before registering; register only when the portal says no account exists; a used verification mail proves an account exists, so never register twice; never reset a password | `portal_auth.ensure_account` |
+| Sign in before registering; register only when the portal says no account exists; a used verification mail prevents duplicate registration; password recovery requires applicable owner authorization | `portal_auth.ensure_account` |
 | Only fields a person would fill are filled: hidden fields (honeypots) are never listed to the model | `portal_agent.SNAPSHOT_JS` |
 | The model types placeholders only: `{EMAIL}`, `{PASSWORD}`, `{ALT_PASSWORD}`, `{FIRST_NAME}`, `{LEGAL_FIRST_NAME}`, `{LAST_NAME}`, `{PHONE}`, `{CODE}`; a password only into a password field | `portal_agent.run` |
-| "Signed in" only with proof: the account email or first name on the page, or on the site's own profile page (a "Sign out" link isn't proof) | `portal_agent.signed_in_evidence` |
+| "Signed in" requires the exact matching account email and corroborating account controls or a verified profile/application identity. A name alone, a sign-out caption alone, or a stale header beside an active password/code form does not qualify | `portal_agent.signed_in_evidence` |
 | A visible CAPTCHA (also inside a portal's iframe) goes to the user; a hidden pre-loaded one doesn't; a puzzle that keeps coming back stops the run | `challenge.detect`, `portal_agent.run` |
 | The same action three times stops the run with a screenshot (`state/logs/portal-stuck-<host>.png`) | `portal_agent.run` |
 | Workday adapter can't find its elements (a redesigned page): the general agent takes over the same portal | `portal_auth.ensure_account` |
 | Sign out: the agent opens the account menu and clicks Sign out / Log out; done when the landing page no longer shows the account (the profile page isn't revisited: a remembered browser can be signed straight back in) | `portal_auth.sign_out`, `portal_agent.run(goal="sign_out")` |
 | Verification mail: sender domain in the portal's family (e.g. Workday tenants mail from myworkday.com, amazon.jobs from amazon.dev) and sent after the agent's action; used mail trashed with a `verification_log` row; nothing else is touched | `inbox.wait_for_verification`, `db.ATS_SENDER_FAMILIES` |
 
-## Portal survey (`asu_contacts.csv`, top 120 companies)
+## Historical portal survey (`asu_contacts.csv`, top 120 companies)
+
+This is the original discovery sample, not a current market-share count or a validation matrix. Oracle Recruiting
+Cloud and Taleo are different services; their combined historical count below does not validate either service.
 
 | Platform | Companies | Account to apply |
 |---|---|---|
@@ -80,21 +86,22 @@ flowchart TD
   never sent (iCIMS says "Check your email" either way), and "Continue with Google" answered that the iCIMS account must
   already be linked to Google. A new candidate's account is created by starting an application ("Apply for this job
   online", email, then a profile form with a password); the posting's `/login` page only signs in. So for iCIMS, as for
-  Oracle, registration happens at the start of step 12. The agent now stops password attempts after two rejections
-  (lockout risk) and tries "Continue with Google" where offered.
-- iCIMS and Oracle Cloud show an hCaptcha puzzle after the email is submitted. hCaptcha closes by itself after a
-  while and re-appears on every submit, so the user must say when it's solved.
+  Oracle, registration happens at the start of step 12. The agent observes persisted rejection limits and stops rather than retrying unknown credentials. Google login
+  is not a general recovery route; an existing account may require prior linking. Some tenants need an owner-led
+  ordinary-Chrome entry followed by an explicitly approved same-session debugging connection.
+- iCIMS and Oracle Cloud show an hCaptcha puzzle after the email is submitted. A challenge may disappear or recur after an intermediate save. The controller rechecks the current page;
+  a filled email or an old "done" answer does not establish that a new challenge has cleared.
 - Oracle pre-loads a full-size hCaptcha frame hidden with opacity 0: only a frame that's really shown counts.
-- amazon.jobs: "My career" menu shows "Sign out" even when signed out; the codes come from amazon.dev in six
-  one-digit boxes; it refused the shared password as a new password; its sign-in service (on amazon.com) remembers
+- amazon.jobs: "My career" menu shows "Sign out" even when signed out; verification mail can come from amazon.dev; the observed UI used six
+  one-digit boxes. It refused the shared password as a new password; its sign-in service remembers
   the browser, so a later sign-in may skip the password.
 - **Inbox date bug:** the verification wait searched `SINCE <UTC date>`, but Gmail compares its own (Pacific)
   calendar date, so every code arriving after about 5 pm Arizona time was invisible. It now searches from the day
   before and checks each message's own timestamp.
 - The model often says "click Continue" but re-sends the same fill: a repeated fill becomes Enter; an entered code
   is submitted by code.
-- Workday keeps the sign-in in session cookies (`CALYPSO_SESSION`, `PLAY_SESSION`): a sign-in doesn't survive into
-  the next `jobagent` command's browser, so the application (step 12) signs in and applies in one browser session.
+- Workday sessions can depend on session cookies (`CALYPSO_SESSION`, `PLAY_SESSION`). Persistence across commands
+  depends on the tenant and browser lifecycle; step 12 therefore checks sign-in in the application session.
   Sign-in then sign-out in one session works (Adobe: open the account button, "Sign Out").
 - amazon.jobs looks the same signed in or out (its menu always has "Sign out"); the model never declared itself
   signed out, so a click on a Sign out / Log out control followed by a clear landing page counts. Sign-in then
@@ -106,7 +113,7 @@ flowchart TD
 |---|---|---|---|
 | JD scrape (step 7) | Mostly: structured data, then visible text by headings, a model labels sections; vision fallback | 5 ATS families + company pages | promo / degree text sometimes labelled as duties; postings behind a sign-in |
 | Workday adapter | No by itself (Workday's element ids), but falls back to the general agent | Adobe, Symbotic | |
-| General agent | Yes by design (reads the visible page each step), reliability depends on the model; every mistake seen so far is now a code guard | Lever, Amazon | phone / SMS checks, authenticator apps, Google/LinkedIn-only sign-in, CAPTCHAs (user in noVNC) |
+| General agent | Reads the visible page each step; robustness depends on the model, current controls and verified outcomes | Lever, Amazon | phone / SMS checks, authenticator apps, Google/LinkedIn-only sign-in, CAPTCHAs (user in noVNC) |
 | Sign out | Yes (account menu, Sign out / Log out) | Adobe (Workday), Amazon | |
 
 Next for robustness: a test suite of about 10 portals (one per platform in `asu_contacts.csv`) with success rates
@@ -136,3 +143,29 @@ Observation sets account existence and its evidence only. It does not verify the
 - Missing verification mail ends the run after one five-minute wait for sign-in, registration and approved recovery. A later explicit run can inspect the current state; the model cannot stack repeated five-minute waits in the same run.
 
 These guards do not solve CAPTCHAs, lift provider restrictions, verify an unknown password or guarantee that a portal sends email. `_confirm_email` reports site acceptance separately from its logged cleanup outcome; a successful sign-in alone is not evidence that cleanup completed.
+
+
+## Current success and mail-ownership checks (2026-12-03)
+
+The general agent's model chooses visible actions; code independently verifies its terminal claims. A claimed
+`no_account_needed` requires one real application form owning candidate name, an email-entry control and an application document
+slot or application action. Signup, profile, newsletter, contact and explicit resume-checker forms are refused.
+Real HTML `form=` ownership is respected. Unsupported form-less or shadow-owned layouts can be refused safely;
+this predicate does not establish that every guest portal works. A CAPTCHA iframe by itself does not imply an
+account is required, and the predicate does not inspect CAPTCHA-provider internals.
+
+Normal sign-in proof and verification-mail cleanup are separate. A normal signed-in view requires matching
+identity and corroborating controls, with no active password, one-time-code field or verification prompt in the
+portal documents. Visible sign-out controls must be real controls, rather than hidden, clipped or offscreen text.
+The stronger mail-cleanup check additionally binds the used code to the selected message, its request completion,
+portal origin and a fresh authenticated view. A bounded deferred check can inspect the current page or model-chosen
+read-only profile links; ambiguous extra POSTs or an interrupted transition leave the message untouched. An
+immediately accepted code can corroborate identity only on its exact acceptance URL for the next two model
+steps, ending at the next non-wait action. It is not permanent sign-in evidence.
+
+`portal-login` exits nonzero for unconfirmed sign-in. `verified_mail=False` on a password-only successful login
+is expected: it does not mean a verification message failed. Tests cover these guards, but the current full
+three-portal new/existing-account, reuse and mailbox acceptance remains **partial**. The current strict-identity
+Adobe Workday check signed in in 41.5 seconds without registration or an application submission. Amazon's earlier
+run reached its profile but failed its terminal proof; a later observation fix exposes ordinary visible header
+text to the model and still requires live verification. See the dated run records before treating that as fixed.

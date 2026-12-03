@@ -14,6 +14,8 @@ specific application.** Human challenges (CAPTCHA, Cloudflare, phone/Google chec
 
 The ATS panel remains **4/5, average unavailable**; account validation, iCIMS’s expanded matrix and UKG remain incomplete. Dashboard core functionality is accepted, while notification delivery on the owner’s desktop remains unconfirmed, so parent step 17 is partial in the strict count. Accepted portal matrices retain their revisions and supervised limits; latest-image live smokes across all accepted services are a separate pending follow-up. Explicit access restrictions still stop a site. These results establish neither universal autonomy nor improved ATS scores/interview rates.
 
+**Unreleased portal hardening:** current work after the release above adds independently checked guest-form/sign-in claims, bounded verification-mail ownership, and BambooHR Fabric dropdown/upload handling. The candidate image `92ef5a7` matches all 162 installed runtime files. It is not deployed or service-wide accepted; BambooHR, Jobvite and Oracle validation remains open. See [Step 11](docs/steps/11-portal-auth.md) and the current portal evidence before treating an adapter or focused test pass as a completed service.
+
 ## Contents
 1. [How it works](#how-it-works) · 2. [Install](#install) · 3. [Your files](#your-files-what-is-mounted) · 4. [Models and VPN](#models-and-vpn)
 5. [Everyday commands](#everyday-commands) · 6. [Filling strategies and document strategies](#filling-strategies-and-document-strategies)
