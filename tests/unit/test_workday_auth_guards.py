@@ -154,3 +154,12 @@ def test_unknown_registration_dispatch_is_not_replayed_with_enter(monkeypatch):
     page.locator=lambda selector:Dialog() if selector=='[data-automation-id="signInContent"]' else Control()
     assert auth._wd_create(page,'agent@example.test','secret')=='no result after creating the account'
     assert calls.count('create-dispatch')==1
+
+
+@pytest.mark.parametrize('kind',[auth.challenge.Blocked,auth.challenge.DesktopFallback])
+def test_adapter_challenge_decisions_propagate_without_generic_retry(adapter,monkeypatch,kind):
+    calls,stored,run=adapter
+    def stopped(*args,**kwargs):raise kind('fixture: human handoff or hard restriction')
+    monkeypatch.setattr(auth,'_ensure_with_adapter',stopped)
+    with pytest.raises(kind):run()
+    assert calls==[] and not stored

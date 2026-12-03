@@ -424,8 +424,10 @@ def ensure_account(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, email:
                                  register_only=register_only, account_url=account_url)
     try:
         return _ensure_with_adapter(page, url, vault, inbox, hitl, email, log=log, fresh=fresh)
-    except PortalError:
-        raise  # a real answer from the portal (e.g. the account exists with another password)
+    except (PortalError, challenge.Blocked):
+        # A human-verification stop or desktop handoff is a workflow decision,
+        # never permission for a second agent to navigate and retry the site.
+        raise
     except Exception as e:  # the adapter's elements weren't there (a redesigned page): the general agent takes over
         log(f"portal {urlparse(url).netloc}: {platform} adapter failed ({type(e).__name__}: {str(e)[:100]}); "
             "handing over to the general agent")
