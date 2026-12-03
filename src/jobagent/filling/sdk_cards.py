@@ -1,0 +1,90 @@
+"""Read SDK history dates through an owned local Edit/Cancel inspection.
+
+The captured collapsed cards show years, not months. Their summaries identify
+which source record may be inspected; only a reopened editor supplies full dates.
+Nothing here types, saves a record, deletes one or submits an application.
+"""
+import json
+import re
+
+from jobagent.tools import forms
+from jobagent.tools.shadow import field_element
+
+
+def summary_matches(entity, summary, values):
+    """Match named summary components and year boundaries, without asserting months.
+
+    Args:
+        entity: Experience or education section type.
+        summary: Named components read from the current collapsed card.
+        values: One source record's expected editor values.
+
+    Returns:
+        Whether this summary uniquely could represent that source record.
+    """
+    roles = {'experience': {'title':'title', 'company':'company', 'description':'description'},
+             'education': {'institution':'school', 'major':'field', 'degree':'degree', 'description':'description'}}[entity]
+    clean = lambda s: re.sub(r'\s+', ' ', str(s or '')).strip().casefold()
+    if set(summary) != {*roles, 'date'}:
+        return False
+    if any(clean(summary[k]) != clean(values.get(role)) for k, role in roles.items()):
+        return False
+    start = forms.month_of(values.get('start', ''))
+    end = forms.month_of(values.get('end', ''))
+    if not start or not (end or values.get('current') == 'checked'):
+        return False
+    want = start[:4] + ' - ' + ('Present' if values.get('current') == 'checked' else end[:4])
+    return clean(summary['date']) == clean(want)
+
+
+def edit_target(view, info, card):
+    """Return exactly the live native Edit button belonging to this saved card.
+
+    Args:
+        view: Current form extraction, including its frame objects.
+        info: Owned SDK section metadata.
+        card: One recognized collapsed card and its DOM identity.
+
+    Returns:
+        The verified native button's element handle.
+
+    Raises:
+        forms.FillError: The action is missing, ambiguous or no longer owned.
+    """
+    frame = view.frames[info['frame']]
+    loc = field_element(frame, '[data-jf-sdk-edit='+json.dumps(card['id'])+']')
+    if loc.count() != 1:
+        raise forms.FillError('The saved card has no single owned Edit button')
+    handle = loc.element_handle(timeout=2000)
+    ok = handle.evaluate(r'''(e,[entity,id])=>{
+      if(!e.isConnected || e.tagName!=='BUTTON' || e.type!=='button' || e.form || e.disabled ||
+          e.getAttribute('data-jf-sdk-edit')!==id)return false;
+      const host=e.getRootNode().host, entry=host?.closest('oc-'+entity+'-entry'), reg=window.__jobagentFieldNodes;
+      return !!host && host.localName==='spl-button' && host.getAttribute('data-test')===entity+'-entry-edit' &&
+        (host.getAttribute('splarialabel')||'').startsWith('Edit '+entity+' ') && !host.hasAttribute('disabled') &&
+        !!entry && !!reg && reg.epoch+':'+reg.ids.get(entry)===id && !entry.querySelector('oc-'+entity+'-edit-form');
+    }''', [info['entity'], card['id']])
+    if not ok:
+        raise forms.FillError('The saved card Edit action changed; nothing was clicked')
+    return handle
+
+
+class CardAudits:
+    """Per-run full-editor readings, retained only for the unchanged current card."""
+
+    def __init__(self):
+        self.open = {}
+        self.readings = {}
+
+    def cached(self, ident, card):
+        """Return the last full readback only for the same node and exact summary."""
+        held = self.readings.get((ident, card['id']))
+        return dict(held['values']) if held and held['summary'] == card['summary'] and card['known'] else None
+
+    def cards(self, ident, info):
+        """Read every saved entry; one missing or changed card invalidates the set."""
+        cards = info.get('cards', [])
+        if len(cards) != len(info['saved']):
+            return None
+        found = [self.cached(ident, c) for c in cards]
+        return found if all(c is not None for c in found) else None

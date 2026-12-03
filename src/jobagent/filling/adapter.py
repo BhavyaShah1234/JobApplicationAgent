@@ -447,6 +447,13 @@ def fill_page(page,ctx,files,model,log,record,page_no,env,known=None,errors=()):
         missing=[x for x in inline_blockers if x not in result['blockers']]
         if missing:
             result.update(state='blocked',ready=False,blockers=result['blockers']+missing)
+    sdk=getattr(filler,'sdk',None)
+    if sdk is not None:
+        sdk_rows,sdk_blockers=sdk.report_rows(filler.step,view,filler.facts,page_no)
+        record.extend(sdk_rows)
+        missing=[x for x in sdk_blockers if x not in result['blockers']]
+        if missing:
+            result.update(state='blocked',ready=False,blockers=result['blockers']+missing)
     # A widget can disappear after dispatch, and its native required marker may
     # be absent even when the visible form requires a resume. Neither situation
     # makes a provided, recognised document optional to our verification.

@@ -765,7 +765,7 @@ FIELDS_JS = r"""(start) => {
   for (const [entity,spec] of Object.entries(SDK_RECORDS)) for (const sec of all(spec.section)) {
     const key='sdk:'+entity;
     const info={key,entity,required:false,problems:[],add_safe:false,add_enabled:false,editors:0,editor_id:'',saved:[],empty_entries:0,save_safe:false,
-                save_enabled:false,roles:{},missing_roles:[],unread_editor_controls:0,validation_messages:0};
+                save_enabled:false,cancel_safe:false,cancel_enabled:false,cards:[],roles:{},missing_roles:[],unread_editor_controls:0,validation_messages:0};
     sdk.push(info);
     sec.setAttribute('data-jf-sdk-owner',key);
     const roots_=[...sec.querySelectorAll(':scope > div[data-test="'+entity+'"]')];
@@ -812,6 +812,42 @@ FIELDS_JS = r"""(start) => {
     const closed=entries.filter(x=>!editors.includes(x));
     info.empty_entries=closed.filter(emptyEntry).length;
     info.saved=closed.filter(x=>!emptyEntry(x)).map(skeleton);
+    // Actual SDK summaries expose years only. Preserve their named components
+    // and one owned Edit action; a controller must reopen to verify full dates.
+    for(const entry of closed.filter(x=>!emptyEntry(x))){
+      const summary={},suffixes=entity==='experience'?['title','date','company','description']:['institution','date','major','degree','description'];
+      let known=entry.localName===spec.entry && entry.querySelectorAll(':scope > div[data-test="'+entity+'-entry"]').length===1;
+      for(const suffix of suffixes){
+        const nodes=entry.querySelectorAll('[data-test="'+entity+'-entry-'+suffix+'"]');
+        if(nodes.length!==1){known=false;continue;}
+        const clone=nodes[0].cloneNode(true);
+        if(suffix==='title'||suffix==='institution')clone.querySelectorAll('[data-test="'+entity+'-entry-date"]').forEach(n=>n.remove());
+        summary[suffix]=clean(clone.textContent);
+      }
+      const details=entry.querySelectorAll('[data-test="'+entity+'-entry-is-edit-enabled"] > .entry-details');
+      if(entry.querySelector('input,select,textarea,[contenteditable]') ||
+          entry.querySelector('[value],[data-value],[aria-valuenow]') ||
+          [...entry.querySelectorAll('*')].some(n=>!['div','p','span','img','spl-button','spl-icon'].includes(n.localName)) ||
+          (details.length===1 && clean(entry.textContent)!==clean(details[0].textContent)))known=false;
+      if(details.length!==1 || clean(details[0].textContent)!==clean(suffixes.map(s=>{
+        // The date is nested in the title/institution in the published summary.
+        return s==='date'?'':s===suffixes[0]?summary[s]+' '+summary.date:summary[s];
+      }).join(' ')))known=false;
+      const host=entry.querySelectorAll('spl-button[data-test="'+entity+'-entry-edit"]');
+      if(host.length!==1)known=false;
+      if(!registry.ids.has(entry))registry.ids.set(entry,++registry.next);
+      const id=registry.epoch+':'+registry.ids.get(entry);
+      let safe=false,enabled=false;
+      if(known){
+        const buttons=[...(shadowOf(host[0])?.querySelectorAll('button')||[])];
+        if(buttons.length===1 && buttons[0].type==='button' && !buttons[0].form &&
+            (host[0].getAttribute('splarialabel')||'').startsWith('Edit '+entity+' ')){
+          buttons[0].setAttribute('data-jf-sdk-edit',id);safe=true;
+          enabled=!buttons[0].disabled && !host[0].hasAttribute('disabled');
+        }
+      }
+      info.cards.push({id,summary,known,edit_safe:safe,edit_enabled:enabled});
+    }
     if([...lists[0].childNodes].some(n=>n.nodeType===3 && clean(n.textContent)))info.saved.push(['#text']);
     if(editors.length!==1)continue;
     const forms_=editors[0].querySelectorAll(spec.form);
@@ -820,6 +856,9 @@ FIELDS_JS = r"""(start) => {
     if(!registry.ids.has(form))registry.ids.set(form,++registry.next);
     info.editor_id=registry.epoch+':'+registry.ids.get(form);
     action(form,entity+'-save','Save '+entity+' entry','save');
+    for(const verb of ['adding','editing']){
+      action(form,entity+'-cancel','Cancel '+verb+' '+entity+' entry','cancel');
+    }
     const owners=Object.entries(spec.parts).map(([role,selector])=>[role,[...form.querySelectorAll(selector)]]);
     for(const [role,hosts] of owners)if(hosts.length>1)info.problems.push('the editor has several '+role+' components');
     const controls=all('[data-jf]').filter(e=>within(e,form));
@@ -1091,8 +1130,8 @@ def read_page(page: Page) -> PageView:
                     from jobagent.tools.shadow import prepare
                     prepare(f)
                 f.evaluate("() => { const w = r => { r.querySelectorAll('[data-jf], [data-jf-opt], [data-jf-add], [data-jf-collection-add], "
-                           "[data-jf-collection-update], [data-jf-collection-owner], [data-jf-sdk-action], [data-jf-sdk-owner]')"
-                           ".forEach(e => {e.removeAttribute('data-jf-sdk-action'); e.removeAttribute('data-jf-sdk-owner'); e.removeAttribute('data-jf'); "
+                           "[data-jf-collection-update], [data-jf-collection-owner], [data-jf-sdk-action], [data-jf-sdk-owner], [data-jf-sdk-edit]')"
+                           ".forEach(e => {e.removeAttribute('data-jf-sdk-edit'); e.removeAttribute('data-jf-sdk-action'); e.removeAttribute('data-jf-sdk-owner'); e.removeAttribute('data-jf'); "
                            "e.removeAttribute('data-jf-opt'); e.removeAttribute('data-jf-add'); e.removeAttribute('data-jf-collection-add'); "
                            "e.removeAttribute('data-jf-collection-update'); e.removeAttribute('data-jf-collection-owner')}); "
                            "r.querySelectorAll('*').forEach(h => { const s=h.shadowRoot||window.__jobagentClosedRoots?.get(h); if(s)w(s); }); }; w(document); }")

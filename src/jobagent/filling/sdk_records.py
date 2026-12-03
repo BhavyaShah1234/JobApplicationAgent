@@ -9,10 +9,9 @@ and holds nothing the record does not state -> fill that record's literal compon
 guarded local Save -> wait for exactly one more saved entry to settle -> verify its card -> next record. A different editor
 node in the same section is never touched.
 
-The SHAPE OF A SAVED CARD HAS NOT BEEN CAPTURED. `unmapped_cards` therefore reads nothing out of any saved entry: after the
-first Save of a section, and for any entry already present, the section is a blocker and nothing more is added to it. Only
-the value-free structure of such an entry is reported, for mapping. Nothing here clicks Submit, Next, Cancel, Edit or
-Delete, no control of these editors reaches the planner or a model, and no component is invented.
+Captured collapsed cards show years only. Owned Edit/Cancel inspections read full dates from the saved editor before a
+record is adopted; a year is never treated as proof of a month. Unknown cards still block. Nothing here clicks Submit,
+Next or Delete, no editor control reaches the planner or a model, and no component is invented.
 """
 import json
 import re
@@ -26,6 +25,7 @@ from jobagent.tools import forms
 from jobagent.tools.shadow import field_element
 
 from .facts import entity_scope, key, norm
+from .sdk_cards import CardAudits, edit_target, summary_matches
 
 ENTITIES = ('experience', 'education')          # the order in which sections are entered
 SOURCE_GROUP = {'experience': 'employment', 'education': 'education'}
@@ -59,14 +59,15 @@ ACTION_CHECK_JS = r'''(e, [entity, kind, action, editor]) => {
   if (e.tagName !== 'BUTTON' || e.type !== 'button' || e.form) return 'the control is not a native button[type=button] outside any form';
   if (e.disabled || e.getAttribute('aria-disabled') === 'true') return 'the control is disabled';
   const host = e.getRootNode().host;
-  const name = kind === 'add' ? 'Add ' + entity + ' entry' : 'Save ' + entity + ' entry';
-  if (!host || host.localName !== 'spl-button' || host.getAttribute('aria-label') !== name || host.hasAttribute('disabled'))
+  const name = kind === 'add' ? 'Add ' + entity + ' entry' : kind === 'save' ? 'Save ' + entity + ' entry' : 'Cancel adding ' + entity + ' entry';
+  const names=kind==='cancel'?[name,'Cancel editing '+entity+' entry']:[name];
+  if (!host || host.localName !== 'spl-button' || !names.includes(host.getAttribute('aria-label')) || host.hasAttribute('disabled'))
     return 'the control is no longer inside the "' + name + '" component';
   const wrapper = host.parentElement;
-  const test = kind === 'add' ? 'add-' + entity : entity + '-save';
+  const test = kind === 'add' ? 'add-' + entity : entity + '-' + kind;
   if (!wrapper || wrapper.localName !== 'oc-button' || wrapper.getAttribute('data-test') !== test || !host.closest('oc-' + entity))
     return 'the control is outside its own section';
-  if (kind === 'save') {
+  if (kind !== 'add') {
     const form = host.closest('oc-' + entity + '-edit-form'), registry = window.__jobagentFieldNodes;
     if (!form) return 'the control is outside the open editor';
     if (!registry || registry.epoch + ':' + registry.ids.get(form) !== editor) return 'the open editor was replaced';
@@ -281,6 +282,7 @@ class SdkRecords:
         self.noted = set()
         self.receipts = {}      # (step, key) -> record ids whose saved card was verified
         self.actions = 0        # fills and clicks; extends the filler's round budget
+        self.audits = CardAudits()
 
     @staticmethod
     def excluded(f):
@@ -294,6 +296,8 @@ class SdkRecords:
 
     def _bindings(self, page, step):
         page._jobagent_sdk_bindings = {k: v for (at, k), v in self.intent.items() if at == step}
+        page._jobagent_sdk_bindings.update({k:(v['record'],v['position'],v['editor'])
+            for (at,k),v in self.audits.open.items() if at==step and v.get('editor')})
 
     def _targets(self, ident, checked):
         """Record values as entered: an optional location holds what its strict picker accepted, or nothing."""
@@ -304,6 +308,8 @@ class SdkRecords:
         """(cards or None, error text). A mapper that raises or returns something else never counts as a reading."""
         try:
             cards = self.card_reader(page, view, info)
+            if cards is None and self.card_reader is unmapped_cards:
+                cards = self.audits.cards((getattr(self, '_step', 0), info['key']), info)
         except Exception as exc:
             return None, f'the saved-card reader failed ({type(exc).__name__})'
         if cards is not None and (not isinstance(cards, list) or len(cards) != len(info['saved'])
@@ -317,7 +323,7 @@ class SdkRecords:
         return False
 
     def step(self, filler, page, live, view, rows, pending_resume):
-        """Take at most one action in at most one section.
+        """Advance one owned section, with bounded local actions and readback.
 
         Args:
             filler: The PlannedFiller (facts, step, events, record_state).
@@ -331,6 +337,7 @@ class SdkRecords:
             True when the page changed and must be re-read.
         """
         self._bindings(page, filler.step)
+        self._step = filler.step
         if pending_resume:
             return False
         counts = Counter(info['key'] for info in view.sdk)
@@ -347,6 +354,9 @@ class SdkRecords:
             records = history_records(filler.facts, entity)
             checked = {r: record_values(entity, row) for r, row in records.items()}
             targets = self._targets(ident, checked)
+            if ident in self.audits.open:
+                if self._audit_step(filler,page,live,view,info,ident,targets):return True
+                continue
             for n, (record_id, row) in enumerate(records.items(), 1):
                 if row.get('note') and (ident, record_id) not in self.noted:
                     self.noted.add((ident, record_id))
@@ -376,6 +386,8 @@ class SdkRecords:
                 self._fail(filler, ident, error + '; nothing was added')
                 continue
             if cards is None:
+                if self._begin_audit(filler,page,live,view,info,ident,targets):return True
+                if ident in self.failed:continue
                 filler.events.append({'event': 'sdk_saved_entry_unmapped', 'section': info['key'],
                                       'saved_entry_structure': info['saved']})
                 self._fail(filler, ident, f'the section already holds {len(info["saved"])} saved entr(y/ies): {UNMAPPED}; '
@@ -400,6 +412,77 @@ class SdkRecords:
                          targets[remaining[0]]):
                 return True
         return False
+
+    def _begin_audit(self, filler, page, live, view, info, ident, targets):
+        """Open one uniquely source-matched saved card for full-date inspection."""
+        if self.card_reader is not unmapped_cards or info['editors'] or any(i['editors'] for i in view.sdk):return False
+        cards=info.get('cards',[])
+        if len(cards)!=len(info['saved']):return False
+        for card in cards:
+            if self.audits.cached(ident,card) is not None:continue
+            matches=[rid for rid,values in targets.items() if card['known'] and summary_matches(info['entity'],card['summary'],values)]
+            if len(matches)!=1 or not(card['edit_safe'] and card['edit_enabled']):return False
+            record=matches[0]
+            held={'record':record,'position':list(targets).index(record)+1,'editor':'','summary':card['summary'],
+                  'before':[(c['id'],c['summary']) for c in cards],'id':card['id']}
+            self.audits.open[ident]=held  # one attempt, recorded before dispatch
+            handle=None
+            try:
+                handle=edit_target(view,info,card);handle.evaluate(GUARD_ON_JS)
+                try:handle.click(timeout=3000)
+                finally:submitted=view.frames[info['frame']].evaluate(GUARD_OFF_JS)
+                self.actions+=1
+                if submitted:raise forms.FillError('the local Edit tried to submit; cancelled')
+            except (PlaywrightError,forms.FillError) as exc:
+                self._fail(filler,ident,f'the saved-card inspection could not open ({type(exc).__name__}); not retried')
+                return False
+            after,opened=self._wait(page,live,info,self._settled(lambda _,i:i['editor_id'] if i['editors']==1 else None))
+            if opened is None:
+                self._fail(filler,ident,'no single saved editor appeared after Edit; not clicked again');return False
+            held['editor']=opened['editor_id'];self._bindings(page,filler.step)
+            filler.events.append({'event':'sdk_card_inspection_opened','section':info['key'],'record':held['position']})
+            return True
+        return False
+
+    def _audit_step(self, filler, page, live, view, info, ident, targets):
+        """Read a reopened record, then Cancel once and retain only an unchanged card."""
+        held=self.audits.open[ident]
+        if info['editors']!=1 or info['editor_id']!=held['editor']:
+            return self._fail(filler,ident,'the saved editor being inspected changed; nothing was typed or saved')
+        drafts=[f for f in view.fields if f.sdk==info['key'] and f.frame==info['frame']]
+        by_role={f.sdk_role:f for f in drafts};values=targets.get(held['record'],{})
+        location=by_role.get('location')
+        if location is not None and values.get('location'):
+            if location.value and forms.strict_place(values['location'],[location.value])==location.value:
+                self.places[(*ident,held['record'])]=location.value
+                values['location']=location.value
+            elif not location.value and not location.required:
+                self._unplaced(filler,ident,(held['record'],held['position']),info,
+                               'the saved optional location is empty')
+                values['location']=''
+        needed={k for k,v in values.items() if v and k!='current'}
+        if values.get('current'):needed.discard('end')
+        problems=[]
+        if info['unread_editor_controls'] or len(drafts)!=len(by_role) or needed-set(by_role):
+            problems.append('the saved editor does not expose every sourced component')
+        if any(f.invalid or not holds(role,f.value,values.get(role,'')) for role,f in by_role.items()):
+            problems.append('a saved editor component does not match its exact source value')
+        if not(info.get('cancel_safe') and info.get('cancel_enabled')):
+            return self._fail(filler,ident,'the inspected editor has no owned local Cancel; nothing was saved')
+        readback={role:f.value for role,f in by_role.items()}
+        if readback.get('current')=='checked':readback['end']='Present'
+        if not self._dispatch(filler,ident,view,info,'cancel',held['editor']):return False
+        after,closed=self._wait(page,live,info,self._settled(lambda _,i:repr(i.get('cards')) if not i['editors'] else None))
+        if closed is None:return self._fail(filler,ident,'the saved editor did not close after one Cancel; not retried')
+        cards=closed.get('cards',[])
+        if [(c['id'],c['summary']) for c in cards]!=held['before']:
+            problems.append('the saved cards changed during their read-only inspection')
+        self.audits.open.pop(ident);self._bindings(page,filler.step)
+        if problems:return self._fail(filler,ident,'; '.join(problems)+'; nothing was typed or saved during inspection')
+        self.audits.readings[(ident,held['id'])]={'summary':held['summary'],'values':readback}
+        filler.events.append({'event':'sdk_card_inspection_verified','section':info['key'],'record':held['position'],
+                              'evidence':'full reopened editor readback; local Cancel; unchanged saved summary'})
+        return True
 
     def _current(self, view, info):
         found = [i for i in view.sdk if i['key'] == info['key'] and i['frame'] == info['frame']]
@@ -621,6 +704,8 @@ class SdkRecords:
         self._bindings(page, filler.step)
         cards, error = self._cards(page, after, closed)
         if cards is None:
+            if not error and self._begin_audit(filler,page,live,after,closed,ident,targets):return True
+            if ident in self.failed:return False
             filler.events.append({'event': 'sdk_saved_entry_unmapped', 'section': info['key'], 'record': record[1],
                                   'saved_entry_structure': closed['saved']})
             return self._fail(filler, ident, f'record {record[1]} was saved once, but {error or UNMAPPED}; '
@@ -639,6 +724,7 @@ class SdkRecords:
             A list of blocker strings; [] only when each section's cards are exactly its distinct source records.
         """
         blockers = []
+        self._step=step
         for info in view.sdk:
             ident, entity = (step, info['key']), info['entity']
             name = self.label(ident)
@@ -663,3 +749,47 @@ class SdkRecords:
             elif attribute(cards, targets) != set(targets):
                 blockers.append(f'{name}: the sourced records are not each saved exactly once')
         return list(dict.fromkeys(blockers))
+
+    def report_rows(self, step, view, facts, page_no):
+        """Report saved components using full reopened readbacks and the current card.
+
+        A collapsed year is never reported as a verified month. A changed or
+        unknown card remains a blocker even when it used to be verified.
+
+        Args:
+            step: The filler's current step identifier.
+            view: Current extraction containing the owned saved cards.
+            facts: Current sourced employment and education records.
+            page_no: Application page number for report rows.
+
+        Returns:
+            Verified component rows and any incomplete-history blockers.
+        """
+        self._step=step
+        blockers=self.verify(step,view,facts)
+        rows=[]
+        for info in view.sdk:
+            ident=(step,info['key']);entity=info['entity']
+            records=history_records(facts,entity)
+            checked={rid:record_values(entity,row) for rid,row in records.items()}
+            targets=self._targets(ident,checked)
+            cards,error=self._cards(None,view,info)
+            if error or cards is None or info['editors'] or attribute(cards,targets) is None:continue
+            for card in cards:
+                matches=[rid for rid,values in targets.items() if card_matches(card,values)]
+                if len(matches)!=1:continue
+                rid=matches[0];position=list(records).index(rid)+1
+                for role,shown in card.items():
+                    found=records[rid].get(role) or (records[rid].get('end') if role=='current' else []) or []
+                    answer='Present' if role=='end' and targets[rid].get('current')=='checked' else targets[rid].get(role,'')
+                    rows.append({'page':page_no,'section':f'{_title(entity)} SDK saved record {position}',
+                        'label':SOURCE_ALIASES[entity].get(role,role),'kind':'checkbox' if role=='current' else 'text',
+                        'required':role in (*IDENTITY[entity],'start'),'identity':f'sdk-saved:{info["key"]}:{rid}:{role}',
+                        'field_key':('sdk-saved',info['key'],rid,role),'fact_id':','.join(f.id for f in found),
+                        'source':'; '.join(f.source for f in found),'options':[],'before':'','answer':answer,
+                        'why':'full saved editor readback and unchanged owned summary card','flag':'','filled':shown,
+                        'error':'','answered':True,'verified':True,'outcome':'verified','frame':info['frame'],'slot':position,
+                        'clear':not bool(answer),'readback':shown,'held_file_sha256':None,'upload_verification':None,
+                        'replaced_attachment_count':0,'collection_receipt':{'kind':'sdk','source_record':rid,
+                          'evidence':'guarded Edit; full control readbacks; Cancel; unchanged card with year summary'}})
+        return rows,blockers

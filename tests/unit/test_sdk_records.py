@@ -2,8 +2,9 @@
 
 The section, header and open-editor structure below is rebuilt from the native captures in
 outputs/verification/portal-queue-completion-20261202/sap-editors/ (editors opened and cancelled only). The shadow roots of
-the spl-* components, their behaviour, and EVERYTHING ABOUT A SAVED ENTRY are synthetic stand-ins: no saved SAP card has been
-captured. `standin_cards` is an injected test mapper, not evidence of the real card shape; the production mapper reads nothing.
+the spl-* components and saved entries IN THIS FIXTURE are synthetic stand-ins. `standin_cards` is an injected test mapper,
+not real-card evidence. The separate test_sdk_saved_cards module uses the subsequently captured year-only summary structure
+and exercises the production Edit/readback/Cancel controller; its component behavior is still an offline simulation.
 """
 import json
 from dataclasses import replace
