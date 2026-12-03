@@ -67,7 +67,7 @@ def new_password(length: int = 18) -> str:
 
 def platform_of(url: str) -> str:
     host = (urlparse(url).hostname or '').lower()
-    if "myworkdayjobs.com" in host or "myworkdaysite.com" in host:
+    if host in {'myworkdayjobs.com','myworkdaysite.com'} or host.endswith(('.myworkdayjobs.com','.myworkdaysite.com')):
         return "workday"
     if host in {'icims.com','icims.eu'} or host.endswith(('.icims.com','.icims.eu')):
         return "icims"
@@ -132,14 +132,19 @@ def _wd_sign_in(page: Page, email: str, password: str) -> str:
     _wd_open_email_form(page)
     page.locator('[data-automation-id="email"]').first.fill(email)
     page.locator('[data-automation-id="password"]').first.fill(password)
-    _wd_click(page, "signInSubmitButton")
-    _shot(page, "signin")
-    for _ in range(20):
-        page.wait_for_timeout(1000)
-        if _wd_signed_in(page):
-            return ""
-        if err := _wd_error(page):
-            return err
+    try:
+        _wd_click(page, "signInSubmitButton")
+        _shot(page, "signin")
+        for _ in range(20):
+            page.wait_for_timeout(1000)
+            if _wd_signed_in(page):
+                return ""
+            if err := _wd_error(page):
+                return err
+    except Exception as exc:
+        # The credential action may already have reached the server. A generic
+        # agent must not replay it just because readback or a screenshot failed.
+        raise PortalError('Workday sign-in outcome is unconfirmed; no automatic replay was started') from exc
     return "no result after signing in"
 
 
@@ -154,8 +159,8 @@ def _wd_create(page: Page, email: str, password: str) -> str:
     box = page.locator('[data-automation-id="createAccountCheckbox"]')  # some tenants ask to accept terms
     if box.count() and box.first.is_visible() and not box.first.is_checked():
         box.first.check()
-    _wd_click(page, "createAccountSubmitButton")
-    for attempt in range(2):
+    try:
+        _wd_click(page, "createAccountSubmitButton")
         for _ in range(15):
             page.wait_for_timeout(1000)
             if _wd_signed_in(page):
@@ -169,9 +174,9 @@ def _wd_create(page: Page, email: str, password: str) -> str:
                 return ""
             if err := _wd_error(page):
                 return err
-        if attempt == 0:  # the click didn't take: submit the form with Enter
-            page.locator('[data-automation-id="verifyPassword"]').first.press("Enter")
-    _shot(page, "create")
+        _shot(page, "create")
+    except Exception as exc:
+        raise PortalError('Workday account creation is unconfirmed; no automatic registration replay was started') from exc
     return "no result after creating the account"
 
 
@@ -382,8 +387,9 @@ def ensure_with_agent(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, ema
     values = {**candidate_values(email, password), "ALT_PASSWORD": alt}
     out = portal_agent.run(page, url, values, inbox, hitl, host, log=log, notes=mem.data.get("notes", []),
                            goal="register" if register_only else "sign_in")
-    if out["state"] == "failed":            # every failed sign-in run is a strike at this host, whatever the page said (cross-run cap)
-        portal_agent.record_rejection(host)
+    # The agent records each observed credential rejection at its actual
+    # submission. A challenge, missing email or navigation failure is not an
+    # additional wrong-password attempt.
     if out.get("alt_password_used"):
         old = vault.get(key) or {}
         vault.set(key, **{**old, "password": alt, "note": "this portal rejected the shared password; its own "
@@ -483,11 +489,14 @@ def sign_out(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, email: str, 
 
 def _ensure_with_adapter(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, email: str, log=print,
                          fresh: bool = False) -> PortalLogin:
+    from jobagent.tools import portal_agent
     platform = platform_of(url)
     site, sign_in, create, signed_in = ADAPTERS[platform]
     host = urlparse(url).netloc.lower()
     key = f"portal:{host}"
     res = PortalLogin(host, platform)
+    if why := portal_agent.recent_lockout(host) or portal_agent.too_many_recent_rejections(host):
+        raise PortalError(why)
     mem = PortalMemory(portal_key(url))
     db.record_agent_domain(inbox.conn, f"https://{host}", "portal")  # its mail is the agent's from now on
 
@@ -501,37 +510,61 @@ def _ensure_with_adapter(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, 
         old = vault.get(key) or {}
         vault.set(key, **{**old, "email": email, "password": password, "platform": platform, **extra})
 
+    def attempt_sign_in():
+        """Share the generic agent's credential rejection budget across runs."""
+        if why := portal_agent.recent_lockout(host) or portal_agent.too_many_recent_rejections(host):
+            raise PortalError(why)
+        error = sign_in(page, email, password)
+        if error and portal_agent.REJECTED.search(error):
+            portal_agent.record_rejection(host)
+        if error and portal_agent.TOO_MANY.search(error):
+            portal_agent.record_lockout(host)
+            raise PortalError(f'{host}: the portal reports a lockout; no further sign-in or registration attempted')
+        return error
+
+    creds = vault.get(key) or {}
+    email = creds.get('email') or email
     if fresh:  # test a real sign-in: forget this portal's session first
         _clear_site_cookies(page, host)
     visit()
     if signed_in(page):
         res.signed_in = True
         res.notes.append("session still signed in")
-    creds = vault.get(key) or {}
     password = creds.get("password") or portal_password(vault)
     err = ""
     if not res.signed_in:  # 1. sign in (an account made for another posting at this employer is reused)
-        err = sign_in(page, email, password)
+        err = attempt_sign_in()
         if not err:
             res.signed_in = True
             save(password, verified=True, account=True)
         elif creds.get("attempted") or creds.get("account"):
             # registered earlier but the email isn't confirmed yet (Workday then says "wrong email or password or
             # your account might be locked"): use that verification mail before ever registering again
-            since = datetime.fromisoformat(creds.get("created") or creds["attempted"])
-            if _confirm_email(page, inbox, host, since, log, "portal_verify", timeout_s=90):
+            stamp = creds.get('created') or creds.get('attempted')
+            try:
+                since = datetime.fromisoformat(stamp) if stamp else None
+            except (TypeError, ValueError):
+                since = None
+            # A verified existing account cannot be repaired by consuming old
+            # activation mail, and legacy vault entries may have no timestamp.
+            if (since is not None and not creds.get('verified') and
+                    _confirm_email(page, inbox, host, since, log, "portal_verify", timeout_s=90)):
                 res.verified_mail = True
                 for _ in range(2):  # Workday can take a moment after activation
                     visit()
-                    if signed_in(page) or not sign_in(page, email, password):
+                    if signed_in(page) or not attempt_sign_in():
                         res.signed_in = True
                         break
                     page.wait_for_timeout(10000)
             # a used verification mail proves the account exists: never register again
-            save(password, verified=res.signed_in, account=res.verified_mail or res.signed_in,
-                 created=since.isoformat())
+            save(password, verified=res.signed_in,
+                 account=bool(creds.get('account') or res.verified_mail or res.signed_in))
             creds = vault.get(key) or {}
     if not res.signed_in and not creds.get("account"):  # 2. register (only if no account is known to exist)
+        if creds.get('attempted'):
+            raise PortalError(f'{host}: a previous registration is unconfirmed; no duplicate account request was sent')
+        if why := portal_agent.recent_lockout(host) or portal_agent.too_many_recent_rejections(host):
+            raise PortalError(why)
         since = datetime.now(UTC)
         save(password, attempted=since.isoformat(), verified=False)  # saved before submitting
         log(f"portal {host}: no account yet (sign-in said: {err or 'nothing'}); registering {email}")
@@ -549,7 +582,7 @@ def _ensure_with_adapter(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, 
             if _confirm_email(page, inbox, host, since, log, "portal_verify"):
                 res.verified_mail = True
             visit()
-            serr = sign_in(page, email, password)
+            serr = attempt_sign_in()
             res.signed_in = not serr
             if serr:
                 res.notes.append(f"sign-in after creation: {serr}")

@@ -2,13 +2,11 @@
 
 Before an application is filled (step 12), the agent must be signed in to the employer's job portal with its own
 email (`bhavya24091952@gmail.com`). It signs in first; it registers only when the portal has no account for that
-email; it never resets a password and never registers twice on the same portal.
+email. Password recovery requires the applicable owner authorization. An uncertain registration stops instead of automatically creating the account again.
 
-**Status (2026-11-03):** Workday (Adobe, Symbotic), Lever and Amazon's own portal pass: account created, email
-confirmed from the inbox, the used verification mail moved to Trash with an audit row, and a second run with the
-session cleared signs in with the stored password without registering again. Oracle Cloud (JPMorgan) and iCIMS
-(General Dynamics) create accounts only when an application is started, so they move to step 12; both show an
-hCaptcha after the email that the user solves in noVNC.
+**Current verification (2026-12-03): partial.** Historical logs show account creation and credential reuse on several Workday employers, Amazon and SuccessFactors. Lever takes direct applications and does not establish signup coverage. The retained mail audit includes completed Workday/Amazon `portal_verify` rows, but does not by itself establish the full original acceptance: three account portals, new and existing flows, used verification mail in Trash, confirmation mail untouched, and credential reuse. Current live checks are tracked separately in `PROJECT_STATUS.md` and `PORTAL_VALIDATION.md`; passing unit tests does not close that evidence gap.
+
+Oracle Cloud and iCIMS can create a candidate profile while entering an application. A login-only screen may have no signup route. The account agent stops at application/profile actions; the application filler handles authorized intermediate profile saves with final application submission disabled. A saved profile is not evidence that the application reached review.
 
 ## Run it
 
@@ -127,3 +125,14 @@ and acknowledged with its own control; repeatedly closing it does not satisfy th
 The normal apply/submit harness can observe an already authenticated identity after combined profile creation. This observer is deliberately restricted to employer-hosted iCIMS origins. It requires the exact employer origin, prepared vault credentials for the same email, a visible read-only/disabled matching email, candidate/profile/contact context, same-origin profile and dashboard/application navigation, a sign-out control, and no password form. Editable or hidden email, a name alone, a generic successful HTTP response and another tenant do not qualify.
 
 Observation sets account existence and its evidence only. It does not verify the password, set a creation timestamp, reset rejection counters, clear a hold or change credentials. Sites exposing only editable identity remain unobserved until stronger proof appears. Real Chrome fixture coverage establishes these guards; a current real iCIMS observation and end-to-end acceptance remain separate pending live checks.
+
+## Authentication guards added in December 2026
+
+- Workday adapter selection requires the actual provider domain, rather than a matching substring in an unrelated host.
+- The adapter uses the same persisted rejection and server-lockout limits as the general account agent, including activation retries. Known-account metadata and the saved account email survive failed sign-in.
+- Missing or malformed legacy activation timestamps do not crash into a second authentication path. A previously verified account does not wait for old activation mail on its first failed login.
+- A post-dispatch readback failure is unconfirmed, rather than permission for a generic agent to replay the action. An uncertain registration is not resubmitted with Enter or recreated on a rerun.
+- The general wrapper does not count a missing email, human challenge or navigation failure as an extra wrong-password attempt. The general agent records actual credential rejections itself.
+- Missing verification mail ends the run after one five-minute wait for sign-in, registration and approved recovery. A later explicit run can inspect the current state; the model cannot stack repeated five-minute waits in the same run.
+
+These guards do not solve CAPTCHAs, lift provider restrictions, verify an unknown password or guarantee that a portal sends email. `_confirm_email` reports site acceptance separately from its logged cleanup outcome; a successful sign-in alone is not evidence that cleanup completed.

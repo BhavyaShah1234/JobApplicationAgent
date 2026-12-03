@@ -715,9 +715,10 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                 history.append("no verification mail arrived within 5 minutes")
                 if goal == 'reset_password':
                     state['reason'] = 'No recovery email arrived within five minutes; reset is unconfirmed and no further request was made'
-                    log(f"portal {host}: {state['reason']}")
-                    break
-                continue
+                else:
+                    state['reason'] = 'No verification email arrived within five minutes; sign-in/registration is unconfirmed and no further email request was made'
+                log(f"portal {host}: {state['reason']}")
+                break
             if why := recovery_refusal(goal, label=mail.subject or '', url=v.link or ''):
                 state['reason'] = why
                 history.append(why + '; the recovery email was left untouched')

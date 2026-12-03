@@ -39,3 +39,22 @@ def test_missing_reset_email_ends_the_flow_instead_of_waiting_or_requesting_agai
         'company.example.test',lambda msg:None,None,[],'reset_password',[])
     assert calls==[1] and result['state']=='failed' and 'No recovery email' in result['reason']
     assert not result['registered'] and not result['verified_mail']
+
+
+@pytest.mark.parametrize('goal',['sign_in','register'])
+def test_missing_verification_email_ends_signin_and_registration_without_repeated_waits(page,monkeypatch,tmp_path,goal):
+    page.set_content('<h1>Check your email</h1><p>We have sent a verification code to your email.</p>')
+    page.wait_for_timeout=lambda ms:None
+    calls=[]
+    def missing(*args,**kwargs):
+        calls.append(kwargs.get('timeout_s'))
+        raise TimeoutError('fixture: no verification email')
+    monkeypatch.setattr(portal_agent.llm,'writer',lambda *a,**kw:object())
+    monkeypatch.setattr(portal_agent.llm,'structured_invoke',lambda *a,**kw:portal_agent.AuthAction(action='code_sent',thought='The page confirms a code was sent'))
+    monkeypatch.setattr(portal_agent,'MAX_STEPS',2)
+    monkeypatch.setattr(portal_agent,'_lockout_file',lambda host:tmp_path/'lockout.json')
+    monkeypatch.setattr(portal_agent,'_rejections_file',lambda host:tmp_path/'rejections.json')
+    result=portal_agent._run(page,page.url,{},SimpleNamespace(wait_for_verification=missing),None,
+        'company.example.test',lambda msg:None,None,[],goal,[])
+    assert calls==[300] and result['state']=='failed' and 'No verification email' in result['reason']
+    assert not result['registered'] and not result['verified_mail']
