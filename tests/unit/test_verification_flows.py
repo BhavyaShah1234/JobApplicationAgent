@@ -144,7 +144,7 @@ def test_a_rejected_first_code_then_a_correct_second_one_trashes_only_the_second
 
 def test_signing_in_some_other_way_does_not_claim_a_selected_candidate(tmp_path, monkeypatch, page):
     out, inbox, conn = run_agent(tmp_path, monkeypatch, page, [("code_sent", ""), ("signed_in", "")],
-                                 "<h1>Welcome agent@gmail.com</h1><p>Your account</p>")      # already signed in without using the mail
+                                 "<h1>Welcome agent@gmail.com</h1><p>Your account</p><a href=#>Sign out</a>")  # identity + authenticated control, without using the mail
     assert out["state"] == "signed_in" and inbox._imap.moved == [] and consumed(conn) == []
 
 
@@ -224,3 +224,12 @@ def test_the_real_generic_loop_does_not_own_a_code_the_page_says_failed_even_wit
 def test_the_dedicated_caller_does_not_trash_on_a_contradicted_account_view(tmp_path, page):
     done, inbox, audit, logs = run_confirm(tmp_path, page, "contradicted_account")
     assert done is False and inbox._imap.moved == [] and audit["status"] == "open" and audit["consumed_message_id"] is None
+
+
+def test_immediate_code_acceptance_does_not_relax_identity_for_the_rest_of_the_run(tmp_path, monkeypatch, page):
+    script=[('code_sent',''),('deliver_second',''),('fill','{CODE}'),
+            ('wait',''),('wait',''),('wait',''),('signed_in',''),('signed_in',''),('signed_in','')]
+    out,inbox,conn=run_agent(tmp_path,monkeypatch,page,script,FORM.format(handler=ACCEPT))
+    assert out['state']=='failed'
+    assert 'account-identity' in out.get('reason','')
+    assert inbox._imap.moved==[] and consumed(conn)==[]

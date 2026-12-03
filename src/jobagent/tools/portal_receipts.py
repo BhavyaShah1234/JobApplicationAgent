@@ -283,12 +283,58 @@ def judge(snapshot: dict, receipt: Receipt) -> tuple[bool, str]:
         return False, "a verify or resend control is visible"
     if V.REJECTED.search(body) or V.PROMPT.search(body) or V.contradicts(body):
         return False, "the page carries verification or rejection text"
-    if not any(_SIGN_OUT.search(x or "") for x in snapshot.get("strict_labels") or []):
+    if not has_sign_out(snapshot):
         return False, "no visible sign-out control"                  # positive signals use only what is really on screen (strict_*)
     shown = (snapshot.get("strict_text") or "")[:20000] + "\n" + "\n".join(snapshot.get("strict_values") or [])
     if not _token(receipt.recipient).search(shown):
         return False, "the receipt's own address is not shown"
     return True, "the receipt's own address and a sign-out control are visible"
+
+
+# Benign "code" fields on a signed-in profile page (a postal or country code is not a one-time code).
+_PLAIN_CODE = re.compile(r"(?i)\b(?:postal|post|zip|area|country|dial(?:ing)?|promo(?:tion)?|referral|source|state|currency|language|stock|sort)[\s_-]*codes?\b")
+
+
+def has_sign_out(snapshot: dict) -> bool:
+    """A genuine, currently visible sign-out control from the strict snapshot."""
+    return any(_SIGN_OUT.search(label or '') for label in snapshot.get('strict_labels') or [])
+
+
+def account_form_refusal(snapshot: dict) -> str:
+    """Why an active sign-in or code-entry form rules the page out as a signed-in account, or '' when none is showing. Pure; independent of
+    any identity text, so every identity route (the page text, a profile input, a read-only application field) can ask it first: an address
+    shown only inside a field of a form that still wants a password or a code is not a signed-in account. Exactly the guards (X1) a visible
+    password field, (X2) a visible one-time-code field (a postal, country or similar code field is not one) and (X3) code-entry or
+    "we have sent" prompt text. Pending, contradicted or rejection text and open dialogs are NOT checked: those are mail-cleanup rules."""
+    if snapshot.get("password"):
+        return "a password field is visible (a sign-in form)"
+    for otp, name in snapshot.get("code_fields") or []:
+        if otp or _CODE_FIELD.search(_PLAIN_CODE.sub("", name or "")):
+            return "a one-time-code field is visible"
+    if V.PROMPT.search((snapshot.get("text") or "")[:20000]):
+        return "the page asks for or announces a verification code"
+    return ""
+
+
+def account_view(snapshot: dict, email: str, *, code_accepted: bool = False) -> tuple[bool, str]:
+    """Does this snapshot show the account that owns ``email`` as signed in? Pure: no page, no clock, no receipt. For ORDINARY sign-in
+    claims, not for mail cleanup (``judge`` is the strict proof for that and is unchanged).
+
+    Needs all of: (P1) the exact address as a bounded token in the strict (really on screen) TEXT: not an input value, not a longer
+    address, not phantom text; (P2) a visible genuine sign-out control in the strict control list, or ``code_accepted``: the site has
+    just accepted the code, which stands in for P2 ONLY and never for the identity or the guards below. And none of: (X1) a visible
+    password field, (X2) a visible one-time-code field (a postal or country code field is not one), (X3) code-entry or "we have sent"
+    prompt text. Pending, contradicted or rejection text and an open dialog do NOT count against it: they matter to the mail-cleanup
+    proof, not to whether the page is the signed-in account. The first name is never evidence here. Returns (accepted, reason)."""
+    if not email:
+        return False, "no address to look for"
+    if why := account_form_refusal(snapshot):
+        return False, why
+    if not _token(email).search((snapshot.get("strict_text") or "")[:20000]):
+        return False, "the account's address is not shown as text"
+    if not (code_accepted or has_sign_out(snapshot)):
+        return False, "no visible sign-out control"
+    return True, "the account's address is shown with " + ("the site's acceptance of the code" if code_accepted else "a sign-out control")
 
 
 def allowed_anchor(candidate: dict, receipt: Receipt, page_url: str, modal_open: bool = False) -> tuple[bool, str]:

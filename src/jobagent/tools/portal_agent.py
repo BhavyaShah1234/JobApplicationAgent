@@ -485,6 +485,28 @@ def application_action_refusal(loc) -> str | None:
             'Continue through the application filler with submission disabled.') if application is True else None
 
 
+def open_account_menu_choices(toggle) -> list[str]:
+    """Read the published choices of this already-open menu, without closing it."""
+    return toggle.evaluate(r'''e => {
+      const shown=n=>{const r=n.getBoundingClientRect();return r.width>0&&r.height>0&&
+        n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})};
+      const trigger=e.hasAttribute('aria-expanded')||e.hasAttribute('aria-haspopup')||
+        e.matches('.dropdown-toggle,.menu-toggle,[role=menu]');
+      if(!trigger)return [];
+      const controlled=(e.getAttribute('aria-controls')||'').split(/\s+/).filter(Boolean)
+        .map(id=>e.getRootNode().getElementById(id)).filter(Boolean);
+      const siblings=[...(e.parentElement?.children||[])].filter(n=>n!==e&&
+        n.matches('[role=menu],.dropdown-menu'));
+      const owners=[...new Set([...controlled,...siblings])].filter(shown);
+      if(owners.length!==1)return [];
+      const labels=[...owners[0].querySelectorAll('a[href],button,[role=menuitem]')]
+        .filter(n=>n!==e&&shown(n)&&!n.matches(':disabled,[aria-disabled=true]'))
+        .map(n=>(n.innerText||n.getAttribute('aria-label')||'').replace(/\s+/g,' ').trim())
+        .filter(t=>t&&!/\b(?:sign|log)[\s-]*(?:out|up)\b|delete|reset|password/i.test(t));
+      return [...new Set(labels)].slice(0,8);
+    }''')
+
+
 def _body_has_code(body: str, code: str) -> bool:
     """Compare a transient request's form/JSON values; never keep its body or code."""
     if not code or len(body) > 100_000:
@@ -649,6 +671,7 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
     receipt_watch = receipt_watch or _ReceiptWatch()
     history: list[str] = []
     state = {"state": "failed", "registered": False, "verified_mail": False, "steps": history}
+    accepted_identity_url, accepted_identity_step = '', -10
     code_mail, accepted_mail = None, None      # the candidate whose code {CODE} holds / the one the site was seen to accept
     since = datetime.now(UTC)
     code, challenges, repeats, last_action, pw_submitted, wrong_pw = "", 0, 0, None, False, 0
@@ -816,7 +839,7 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
         if a.action == "signed_out":
             # judged on the page the site lands on: visiting its profile page again can sign a remembered browser
             # straight back in (amazon.jobs' sign-in service does)
-            if goal == "sign_out" and not _shows_account(page, values):
+            if goal == "sign_out" and not _shows_account_loose(page, values):
                 state["state"] = "signed_out"
                 break
             history.append("CLAIMED signed out but the account still shows: find the Sign out / Log out control")
@@ -834,21 +857,31 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                 history.append('Model reported failure, but the current same-origin profile independently verified the saved email and signed-in controls')
                 log(f'portal {host}: current profile identity verified; continuing as signed in')
                 break
-            identity = ((_shows_account(page, values) or portal_receipts.prove(page, receipt_watch.receipt, poll_s=0).accepted)
-                        if receipt_watch.receipt is not None and receipt_watch.receipt.live() else None)
-            if a.action == "signed_in" and not (identity if identity is not None else signed_in_evidence(page, values)):
+            identity = False
+            if a.action == 'signed_in':
+                identity = (accepted_mail is not None and page.url == accepted_identity_url and
+                            step <= accepted_identity_step + 2 and _shows_account(page, values, code_accepted=True))
+                if receipt_watch.receipt is not None and receipt_watch.receipt.live():
+                    # A pending receipt permits passive current-page proof only.
+                    identity = identity or _shows_account(page, values) or portal_receipts.prove(
+                        page, receipt_watch.receipt, poll_s=0).accepted
+                elif not identity:
+                    identity = signed_in_evidence(page, values)
+            if a.action == "signed_in" and not identity:
                 unconfirmed_claims[view] = unconfirmed_claims.get(view, 0) + 1
                 if unconfirmed_claims[view] >= 3:
                     state['reason'] = 'The same page failed account-identity verification three times; account sign-in is unconfirmed.'
                     history.append(state['reason'])
                     log(f"portal {host}: {state['reason']}")
                     break
-                history.append("CLAIMED signed in but the page shows no account (no email or name): open the "
+                history.append("CLAIMED signed in but the current page does not establish the account identity: open the "
                                "profile / account page (it shows the email when signed in) and sign in if it asks")
                 log(f"portal {host}: 'signed in' not confirmed by the page; continuing")
                 continue
             state["state"] = a.action
             break
+        if a.action != 'wait':
+            accepted_identity_url = ''  # another action ends the one-page acceptance corroboration
         if a.action in ("code_sent", "link_sent"):
             receipt_watch.clear('another verification email was requested')
             if goal == 'reset_password' and (why := recovery_delivery_refusal(view, frames)):
@@ -886,6 +919,7 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                 history.append("opened the emailed confirmation link")
                 if verification.outcome(page, None, settle_s=6, email=values.get("EMAIL", "")) == "accepted":
                     accepted_mail = mail        # this very link, seen to work
+                    accepted_identity_url, accepted_identity_step = page.url, step
             else:
                 code = v.code or ""
                 code_mail = mail                # selected, not used: a newer candidate supersedes it
@@ -976,13 +1010,17 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
         if a.action == 'fill' and (why := credential_fill_refusal(a.value, (loc.get_attribute('type') or '').lower())):
             history.append(why)
             continue
-        if receipt_watch.receipt is not None:
-            if a.action == 'click':
-                receipt_watch.receipt.allow_profile_action(loc, page.url)
-            else:
-                receipt_watch.clear('a non-profile action followed the code submission')
         if a.action == "click":
             nav_label = _label(frames, a)
+            try:
+                choices = open_account_menu_choices(loc) if goal in ('sign_in', 'register') else []
+            except PlaywrightError:
+                history.append('Account menu changed before inspection; read its current controls again')
+                continue
+            if choices:
+                history.append(f'refused: "{nav_label}" is an already-open account menu; '
+                               f'choose one of its visible options {choices}, rather than toggling it closed')
+                continue
             if goal != "sign_out" and re.search(r"(?i)\b(?:sign|log)[\s-]*out\b", nav_label):
                 history.append("refused: signing out is outside this task; verify the existing account without ending its session")
                 continue
@@ -1006,6 +1044,11 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                 login_candidate = {"posts": len(posts), "banner_before": bool(REJECTED.search(shown_text)),
                                    "submit_like": a.action == "press_enter" or (
                                        bool(SUBMIT_LABEL.search(label_now)) and not NOT_A_SUBMIT.search(label_now))}
+        if receipt_watch.receipt is not None:
+            if a.action == 'click':
+                receipt_watch.receipt.allow_profile_action(loc, page.url)
+            else:
+                receipt_watch.clear('a non-profile action followed the code submission')
         submitting_code = a.action == 'fill' and code and '{CODE' in a.value
         code_posts = len(posts)
         if submitting_code:
@@ -1027,7 +1070,7 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                 loc.click(timeout=10000)
                 if goal == "sign_out" and re.search(r"(?i)\b(sign|log)\s?out\b", label):
                     page.wait_for_timeout(4000)
-                    if not _shows_account(page, values):  # the site took the sign-out; its landing page is clear
+                    if not _shows_account_loose(page, values):  # the site took the sign-out; its landing page is clear
                         history.append(f"clicked \"{label}\"; the account no longer shows")
                         state["state"] = "signed_out"
                         break
@@ -1054,6 +1097,7 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                 verdict = verification.outcome(page, lambda: loc.is_visible(), settle_s=6, email=values.get("EMAIL", ""))
                 if verdict == "accepted":
                     accepted_mail = code_mail
+                    accepted_identity_url, accepted_identity_step = page.url, step
                 else:
                     history.append("the site did not accept that code yet")
                 receipt_watch.finish(code_mail, verdict, values.get('EMAIL', ''), posts[code_posts:])
@@ -1226,8 +1270,7 @@ def _google_step(page: Page, email: str) -> str:
 
 
 def signed_in_evidence(page: Page, values: dict) -> bool:
-    """The account is shown: its email or the candidate's first name on this page, or else on the site's own
-    profile / account page (many portals show neither on their home or menu pages, e.g. amazon.jobs)."""
+    """Verify exact identity here or on the site's published same-origin profile/account link."""
     if _shows_account(page, values):
         return True
     original = page.url
@@ -1258,14 +1301,35 @@ def signed_in_evidence(page: Page, values: dict) -> bool:
     return False
 
 
+def _account_snapshots(page, *, exact_origin=False):
+    """Read active documents belonging to this portal; contradictions veto all routes."""
+    origin = urlparse(page.url)
+    domain = db.registrable_domain(origin.hostname or '')
+    found = []
+    for frame in page.frames:
+        current = urlparse(frame.url)
+        if frame is not page.main_frame:
+            if exact_origin:
+                if (current.scheme,current.netloc)!=(origin.scheme,origin.netloc):continue
+            elif not domain or current.scheme!=origin.scheme or db.registrable_domain(current.hostname or '')!=domain:
+                continue
+        if not challenge._frame_active(frame):continue
+        try:snapshot=frame.evaluate(portal_receipts._LOOK)
+        except Exception:return None
+        if portal_receipts.account_form_refusal(snapshot):return None
+        found.append((frame,snapshot))
+    return found if any(frame is page.main_frame for frame,_ in found) else None
+
+
 def _verified_profile_identity(page: Page, email: str) -> bool:
     """Read exact current profile identity without navigating or trusting a name alone."""
     origin=urlparse(page.url)
     if not email or origin.scheme!='https' or not origin.hostname:return False
+    snapshots = _account_snapshots(page, exact_origin=True)
+    if snapshots is None:return False
     if _readonly_application_identity(page,email):return True
-    for frame in page.frames:
-        current=urlparse(frame.url)
-        if (current.scheme,current.netloc)!=(origin.scheme,origin.netloc):continue
+    for frame,snapshot in snapshots:
+        if not portal_receipts.has_sign_out(snapshot):continue
         try:
             if frame.evaluate(r'''email=>{
                 const visible=e=>!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
@@ -1312,8 +1376,35 @@ def _readonly_application_identity(page: Page, email: str) -> bool:
         return False
 
 
-def _shows_account(page: Page, values: dict) -> bool:
-    """The page itself shows the account: its email or the candidate's first name."""
+def _shows_account(page: Page, values: dict, *, code_accepted: bool = False) -> bool:
+    """Require exact current account identity; a menu, first name or code prompt is insufficient."""
+    email = values.get('EMAIL', '')
+    if not email:
+        return False
+    snapshots = _account_snapshots(page)
+    if snapshots is None:return False
+    for f,snapshot in snapshots:
+        try:
+            if portal_receipts.account_view(snapshot, email, code_accepted=code_accepted)[0]:
+                return True
+            if not portal_receipts.has_sign_out(snapshot):continue
+            if f.evaluate(r"""email => {
+                  const visible = e => !!(e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
+                  const els = s => [...document.querySelectorAll(s)].filter(visible);
+                  return !document.querySelector('input[type=password]') &&
+                    els('h1,h2,h3,[role=heading]').some(e => /(?:my|candidate|applicant)\s+profile|^profile\s+information$/i.test(e.innerText.trim())) &&
+                    els('a,button,[role=button]').some(e => /^(?:sign|log)\s*out$/i.test(e.innerText.trim())) &&
+                    [...document.querySelectorAll('input[type=email],input[name*=email i],input[id*=email i]')].some(e =>
+                      e.type !== 'hidden' && e.value.trim().toLowerCase() === email.toLowerCase());
+                }""", values["EMAIL"]):
+                return True
+        except Exception:
+            continue
+    return _readonly_application_identity(page, email)
+
+
+def _shows_account_loose(page: Page, values: dict) -> bool:
+    """Conservative logout check: an identity cue can mean the session is still open."""
     keys = [values.get("EMAIL", ""), values.get("FIRST_NAME", "").split()[0] if values.get("FIRST_NAME") else ""]
     for f in page.frames:
         try:

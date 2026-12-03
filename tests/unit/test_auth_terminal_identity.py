@@ -10,9 +10,12 @@ from jobagent.tools import portal_agent as PA
     ('<h2>Profile Information</h2><button>Sign Out</button><input type=email value="owner@example.test">',True),
     ('<h2>Profile Information</h2><button>Sign Out</button><input type=email value="other@example.test">',False),
     ('<h2>Profile Information</h2><button>Sign Out</button><input type=email value="owner@example.test"><input type=password>',False),
+    ('<h2>Profile Information</h2><input type=email value="owner@example.test"><div style="opacity:0"><a href=/out>Sign Out</a></div>',False),
     ('<h2>Welcome owner</h2><button>Sign Out</button>',False),
     ('<h2>Profile Information</h2><button hidden>Sign Out</button><input type=email value="owner@example.test">',False),
     ('<h2>Profile Information</h2><button>Sign Out</button><input type=hidden name=email value="owner@example.test">',False),
+    ('<h2>Profile Information</h2><button>Sign Out</button><input type=email value="owner@example.test"><input autocomplete=one-time-code>',False),
+    ('<h2>Profile Information</h2><button>Sign Out</button><input type=email value="owner@example.test"><p>Enter the verification code</p>',False),
 ])
 def test_failed_terminal_action_requires_exact_current_profile_identity(monkeypatch,tmp_path,html,expected,goal):
     with sync_playwright() as pw:

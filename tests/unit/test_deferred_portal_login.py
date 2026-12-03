@@ -68,7 +68,7 @@ def login(tmp_path, monkeypatch):
                     content = profile
                 else:
                     content = {'/verify': html, '/applications': dashboard,
-                               '/account': '<h1>Account</h1><a href="/details">My details</a>', '/details': profile.replace('<a href="/logout">Sign out</a>', '<a href="/profile">My profile</a>') if defect=='ordinary_identity' else profile}.get(path, '')
+                               '/account': '<h1>Account</h1><a href="/details">My details</a>', '/details': profile + '<label>Postal code<input name=postalCode></label>' if defect=='ordinary_identity' else profile}.get(path, '')
                 route.fulfill(status=200, content_type='text/html', body=content)
             page.route('**/*', serve)
             page.goto(ORIGIN + '/verify')
