@@ -428,6 +428,9 @@ def ensure_account(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, email:
     """Signed in to the portal of `url` with the agent's account: sign in first (stored or shared password); register
     only when the portal has no account for the email; never a password reset. Workday has its own adapter; every
     other portal goes to the general agent."""
+    from jobagent.tools.portal_routes import shared_credential_refusal
+    if why := shared_credential_refusal(url) or shared_credential_refusal(getattr(page, 'url', '')):
+        raise PortalError(why)
     platform = platform_of(url)
     if register_only or platform not in ADAPTERS:
         return ensure_with_agent(page, url, vault, inbox, hitl, email, log=log, fresh=fresh, already_open=already_open,
