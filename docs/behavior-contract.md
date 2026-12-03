@@ -1,6 +1,6 @@
 # Behavior contract (current; dated decisions override the original plan)
 
-Last updated 2026-11-28 Phoenix (2026-11-29 UTC): project-status reconciliation and later owner decisions. Each line is something the agent does or never does, whatever a step's code or a model says.
+Last updated 2026-12-03 Phoenix: concealed native-validation readiness checks, project-status reconciliation and later owner decisions. Each line is something the agent does or never does, whatever a step's code or a model says.
 
 Project-progress answers use the phase/step/substep/status tables in [PROJECT_STATUS.md](../PROJECT_STATUS.md). Distinguish implemented behavior, historical acceptance, current validation, partial work and external blockers; do not infer completion from a field count or a passing test alone.
 
@@ -40,7 +40,14 @@ Project-progress answers use the phase/step/substep/status tables in [PROJECT_ST
 - Return a resumable `blocked_by=page_start` result when the bounded startup wait finds neither an application
   nor an opening control. Preserve the checkpoint; an empty careers shell alone never triggers challenge fallback.
 - Confirm that an Add action exposed a new source-backed row before clicking Add again. Hidden native date parts
-  count through their own discovered composite question; unrelated hidden required questions remain blockers.
+  count through their own discovered composite question; unrelated discovered required schema/latent questions remain blockers.
+  Never turn a concealed control into a model question or write its answer. After filling visible questions, passively
+  inspect native validation metadata: a concealed invalid control owned by an active, validating application form blocks
+  readiness and a native validating Next; repeat that check at approval and immediately before dispatch. A plain script-driven
+  intermediate Next may reveal later steps before this final-form check. Disabled/readonly/barred controls, inactive/utility
+  forms and explicit native-validation bypasses do not imply an unanswered current question. This does not discover arbitrary
+  script-only hidden requirements or prove that every server-side condition is satisfied; schemas and live validation errors
+  retain their separate gates.
 - Keep selected search-picker choices as partial option evidence without opening a covered search input just to
   catalogue choices. A prefill still needs an independent answer source; a different sourced answer can replace it.
   Recruitment-source policy still inspects actual referral choices before accepting a fallback.

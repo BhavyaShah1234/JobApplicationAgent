@@ -516,6 +516,8 @@ FIELDS_JS = r"""(start) => {
 
     out.push(f);
   };
+  // native inputs that only back a composite question (Ashby's hidden checkbox behind its Yes / No buttons)
+  const backing = new Map();
   // choice buttons: a question answered by pressing one of a few buttons (Ashby's Yes / No: aria-pressed)
   for (const g of new Set(all('button[aria-pressed]').map(b => b.parentElement))) {
     const btns = [...g.querySelectorAll(':scope > button[aria-pressed]')];
@@ -529,6 +531,7 @@ FIELDS_JS = r"""(start) => {
             options: btns.map(b => clean(b.innerText)),
             value: btns.filter(b => b.getAttribute('aria-pressed') === 'true').map(b => clean(b.innerText)).join('; ')});
     btns.forEach(b => b.setAttribute('data-jf', String(n - 1)));
+    if (hidden && g.hasAttribute('data-jf')) backing.set(hidden, g);
   }
   // A shadow fieldset can own light-DOM radio hosts through its slot. DOM
   // querySelectorAll cannot see that relationship. Walk only its rendered
@@ -1014,8 +1017,65 @@ FIELDS_JS = r"""(start) => {
     const r = h.getBoundingClientRect();
     if (r.width >= 120 && r.height >= 24) opaque.push(h.tagName.toLowerCase());
   }
-  return {shadowRoots: roots.length - 1, shadowFields, opaque: [...new Set(opaque)].slice(0, 10), fields: out, next: n, adds, collections, sdk, buttons: [...new Set(buttons)].slice(0, 60), errors: [...new Set(errors)].slice(0, 20), headings};
-}""".replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_RADIO_DESCENDANTS__', RADIO_DESCENDANTS_JS).replace('__JOBAGENT_ARIA_RADIO_LABEL__', ARIA_RADIO_LABEL_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS).replace('__JOBAGENT_SDK__', json.dumps(SDK_RECORD_SPECS)).replace('__JOBAGENT_SDK_EMPTY__', SDK_EMPTY_ENTRY_JS)
+  // Concealed controls are never read or written, yet the browser refuses to submit a form while one fails its own
+  // constraints. Count them from passive properties only: checkValidity / reportValidity would dispatch events.
+  const nativeInvalid = (() => {
+    const advance = new RegExp(__JOBAGENT_ADVANCE__, 'i'), send = new RegExp(__JOBAGENT_SEND__, 'i');
+    const prototypes = {INPUT: HTMLInputElement, SELECT: HTMLSelectElement, TEXTAREA: HTMLTextAreaElement, BUTTON: HTMLButtonElement};
+    // the browser's own form owner (form="id" included); native getters are immune to controls that shadow properties
+    const owner = e => prototypes[e.tagName] ? Object.getOwnPropertyDescriptor(prototypes[e.tagName].prototype, 'form').get.call(e) : null;
+    const composedParent = a => a.parentElement || a.getRootNode?.().host;
+    const closedDialog = e => { for (let a = e; a; a = composedParent(a)) {
+      if (!Element.prototype.matches.call(a, '.modal,[role=dialog],[role=alertdialog],[aria-modal=true],dialog')) continue;
+      const s = getComputedStyle(a), b = Element.prototype.getBoundingClientRect.call(a);
+      if (s.display === 'none' || s.visibility === 'hidden' || (b.width < 2 && b.height < 2) ||
+          Element.prototype.getAttribute.call(a, 'aria-hidden') === 'true') return true; }
+      return false; };
+    // a hidden control the reader already represents as a question is judged as that question
+    const represented = e => {
+      if (e.hasAttribute('data-jf')) return true;
+      for (let a = composedParent(e); a; a = composedParent(a))
+        if (Element.prototype.matches.call(a, '[role=radio][data-jf][data-jf-opt]')) return true;
+      let widget = backing.get(e);
+      if (!widget && e.matches('select.select2-hidden-accessible') && e.nextElementSibling?.matches('.select2-container'))
+        widget = e.nextElementSibling.querySelector('[data-jf]');
+      if (!widget && e.tagName === 'SELECT' && e.id) {
+        const x = e.getRootNode().getElementById(e.id + '_icimsDropdown');
+        if (x?.hasAttribute('data-jf')) widget = x; }
+      const field = widget && out.find(f => String(f.id) === widget.getAttribute('data-jf'));
+      return !!field && (field.required || !e.required);
+    };
+    // Whether this form is the page's active one and the browser would enforce its constraints.
+    const enforced = form => {
+      if (Element.prototype.hasAttribute.call(form, 'novalidate') || concealed(form) || !shown(form) || closedDialog(form) ||
+          Element.prototype.closest.call(form, 'header,nav,footer,[role=banner],[role=contentinfo],[data-jf-skip]')) return false;
+      const controls = all('button,input[type=submit],input[type=image],input[type=button]')
+        .filter(b => (b.tagName === 'INPUT' || b.tagName === 'BUTTON') && owner(b) === form && vis(b) && shown(b) && !b.matches(':disabled'));
+      const submitter = b => b.type === 'submit' || b.type === 'image';
+      const says = (b, pattern) => pattern.test(clean(b.innerText || b.value || b.getAttribute('aria-label')));
+      const named = controls.filter(b => says(b, advance) || says(b, send));
+      // An unnamed validating submitter must not disappear behind a labelled validation-skipping action.
+      const actions = [...new Set([...named, ...controls.filter(submitter)])];
+      // only a stage whose every action explicitly skips validation bypasses it
+      if (actions.length && actions.every(b => submitter(b) && b.formNoValidate)) return false;
+      // A script-driven intermediate step (a plain Next button, nothing here that submits with validation): the browser checks
+      // nothing yet, and later steps of the same form are still hidden. The final stage is judged again.
+      if (!controls.some(b => submitter(b) && !b.formNoValidate) && actions.some(b => says(b, advance)) &&
+          !actions.some(b => says(b, send))) return false;
+      return controls.length > 0 || all('[data-jf]').some(c => owner(c) === form);
+    };
+    const forms = new Map();
+    return all('input,select,textarea').filter(e => {
+      // willValidate is false for disabled, readonly, type=hidden and every other control barred from validation
+      if (!e.willValidate || e.validity.valid || !concealed(e) || closedDialog(e) || mediaControl(e) || represented(e)) return false;
+      const form = owner(e);
+      if (!form) return false;
+      if (!forms.has(form)) forms.set(form, enforced(form));
+      return forms.get(form);
+    }).length;
+  })();
+  return {nativeInvalid, shadowRoots: roots.length - 1, shadowFields, opaque: [...new Set(opaque)].slice(0, 10), fields: out, next: n, adds, collections, sdk, buttons: [...new Set(buttons)].slice(0, 60), errors: [...new Set(errors)].slice(0, 20), headings};
+}""".replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_RADIO_DESCENDANTS__', RADIO_DESCENDANTS_JS).replace('__JOBAGENT_ARIA_RADIO_LABEL__', ARIA_RADIO_LABEL_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS).replace('__JOBAGENT_SDK__', json.dumps(SDK_RECORD_SPECS)).replace('__JOBAGENT_SDK_EMPTY__', SDK_EMPTY_ENTRY_JS).replace('__JOBAGENT_ADVANCE__', json.dumps(NEXT.pattern.replace('(?i)', ''))).replace('__JOBAGENT_SEND__', json.dumps(SUBMIT.pattern.replace('(?i)', '')))
 
 
 @dataclass
@@ -1106,6 +1166,25 @@ class PageView:
     coverage: Coverage = field(default_factory=Coverage)
     collections: list[dict] = field(default_factory=list)   # inline single-editor collections and their saved summary cards
     sdk: list[dict] = field(default_factory=list)           # SDK record sections (inline editors owned by web components)
+    native_invalid: int = 0     # concealed controls of active forms failing the browser's own validation; not read coverage
+
+
+def native_blockers(view) -> list[str]:
+    """Why the browser itself would refuse the form, judged after the visible questions are filled.
+
+    Kept apart from `Coverage`: a visible answer may still reveal or disable the control, so this never stops filling.
+
+    Args:
+        view: The current page view.
+
+    Returns:
+        One generic blocker with the count, or nothing. No label or value of a concealed control is included.
+    """
+    count = getattr(view, "native_invalid", 0)
+    if not count:
+        return []
+    return [f"{count} concealed form control(s) fail the browser's own validation; they were not read or written: "
+            "review the form in the browser"]
 
 
 READABLE_FRAME = ("http", "about:srcdoc", "about:blank", "data:", "blob:")
@@ -1187,6 +1266,7 @@ def merge_linked_uploads(fields: list) -> list:
 def read_page(page: Page) -> PageView:
     """Every visible field on the page and in its iframes, numbered across frames, plus how much of the page was read."""
     fields, buttons, errors, headings, frames, n, adds, collections, sdk = [], [], [], [], {}, 0, [], [], []
+    native_invalid = 0
     cov = Coverage()
     read, challenge = classify_frames(page)
     cov.challenge_frames = [_where(f.url) for f in challenge]
@@ -1215,6 +1295,12 @@ def read_page(page: Page) -> PageView:
                 cov.unreadable.append({"url": _where(f.url), "reason": f"{type(last).__name__}: {str(last)[:100]}"})
             continue
         frames[k] = f
+        if invalid := snap.get("nativeInvalid", 0):
+            try:
+                active = f == page.main_frame or f.frame_element().is_visible()      # a hidden iframe's form is inactive
+            except Exception:
+                active = True
+            native_invalid += invalid if active else 0
         cov.frames_read += 1
         cov.shadow_roots += snap.get("shadowRoots", 0)
         cov.shadow_fields += snap.get("shadowFields", 0)
@@ -1263,7 +1349,7 @@ def read_page(page: Page) -> PageView:
             k2 = (g.frame, g.label.rsplit(" / ", 1)[-1])
             g.slot, seen[k2] = seen.get(k2, 0), seen.get(k2, 0) + 1
     return PageView(fields, list(dict.fromkeys(buttons)), list(dict.fromkeys(errors)), list(dict.fromkeys(headings)),
-                    frames, adds, cov, collections, sdk)
+                    frames, adds, cov, collections, sdk, native_invalid)
 
 
 # --- option matching ------------------------------------------------------------------------------------------------

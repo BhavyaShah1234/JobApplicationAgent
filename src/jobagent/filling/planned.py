@@ -968,6 +968,8 @@ class PlannedFiller:
                 if inline_blockers:return self.result('blocked',records,started,inline_blockers)
                 sdk_blockers=sdk.verify(self.step,view,self.facts,page)
                 if sdk_blockers:return self.result('blocked',records,started,sdk_blockers)
+                # Only now: filling the visible questions may have revealed or disabled a concealed control.
+                if native:=forms.native_blockers(view):return self.result('blocked',records,started,native)
                 if not advance_pages:return self.result('page_complete',records,started,[])
                 before=wizard.state_of(page,view)
                 if forms.advance(page,view):

@@ -291,6 +291,7 @@ def live_blockers(page: Page, view: forms.PageView, records: list[dict] = (), jo
     out += [f"{f.label[:60]}: required and empty" for f in view.fields if f.required and not f.value and f.kind != "file"]
     known = [p.name for p in (job_dir.glob("*.pdf") if job_dir and job_dir.exists() else [])]
     out += forms.upload_blockers(page, view, list(records), known)
+    out += forms.native_blockers(view)
     if job_dir is not None:
         from jobagent.tools import eligibility
         out += eligibility.review_blockers(job_dir)
@@ -585,7 +586,10 @@ def make_at_review(job_dir: Path, jd: dict, hitl, inbox, conn, log, ask_s: float
             return {"state": "not_ready", "blockers": ["the page or an attached file changed after you approved it; review it and approve again"]}
 
         def still_approved() -> None:                 # run by the click helpers right before the click is dispatched
-            if freeze_payload(page, forms.read_page(page), records, job_dir)[0] != sha:
+            current = forms.read_page(page)
+            if native := forms.native_blockers(current):
+                raise forms.ApprovalInvalidated(native[0])
+            if freeze_payload(page, current, records, job_dir)[0] != sha:
                 raise forms.ApprovalInvalidated("the page or an attached file changed after you approved it")
         # the candidate's 'approve' for THIS application, as the object the sending functions require
         approval = forms.SubmitApproval(str(job_dir), f"approve@{approved_at}", _issuer=forms._ISSUER, payload_sha=sha,

@@ -2098,6 +2098,10 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
         if portal_step := wizard.icims_step(page):
             result['portal_stage'] = portal_step
             result['pages'][-1]['portal_stage'] = portal_step
+        if invalid := forms.native_blockers(view):      # whichever filler ran: neither Next nor a review is offered
+            result.update(state='blocked', blocked_by='page', resumable=True, reason=invalid[0])
+            log('apply: ' + result['reason'])
+            break
         env['_advance_at'] = datetime.now(timezone.utc)      # an emailed link must be newer than this click
         if forms.advance(page, view) is None:
             if _email_gate(page, env, log, ctx.get('_jd', {}).get('source_url') or url):
