@@ -1292,8 +1292,9 @@ def is_disclosure_refusal(value: str) -> bool:
     Full phrases only: a factual No, Other, or a longer statement about a
     demographic trait must never count as declining to disclose that trait.
     """
+    value = value.strip().rstrip('.').strip()
     value = re.sub(r'\s*\((?:United States(?: of America)?|U\.?S\.?(?:A\.?)?|Canada|United Kingdom|UK|Australia|New Zealand)\)\s*$', '', value, flags=re.I)
-    return _norm(value) in {
+    return _norm(value).rstrip('.').strip() in {
         'prefer not to say', 'prefer not to answer', 'prefer not to disclose',
         'i prefer not to say', 'i prefer not to answer', 'i prefer not to disclose',
         'decline', 'decline to state', 'i decline to state',

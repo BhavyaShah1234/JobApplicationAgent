@@ -41,3 +41,21 @@ def test_optional_eeo_selects_choose_opt_out_instead_of_clearing_the_placeholder
     assert world.page.locator('#gender').input_value() == 'O'
     assert world.page.locator('#race').input_value() == 'O'
     assert world.page.evaluate('window.sent') == 0
+
+
+@pytest.mark.parametrize('strategy', ['experimental', 'adaptive'])
+def test_optional_disability_selects_the_punctuated_refusal(world, strategy):
+    world.data['self_identification'] = [
+        {'question': 'Disability status', 'answer': 'Prefer not to say'}]
+    world.setup(
+        '<h1>Preliminary questions</h1><fieldset><legend>Do you have (or have a history/record of having) a disability? (definitions)</legend>'
+        '<label><input type=radio name=disability value=yes>Yes, I have a disability, or have had one in the past.</label>'
+        '<label><input type=radio name=disability value=no>No, I do not have a disability and have not had one in the past.</label>'
+        '<label><input type=radio name=disability value=decline>I do not want to answer.</label></fieldset>'
+        '<button onclick="window.sent++">Submit application</button><script>window.sent=0</script>')
+    result = apply.run(world.page, world.job, 'fixture', model=SourceModel(),
+                       filling_strategy=strategy, log=lambda _: None)
+    assert result['state'] == 'review', result.get('blockers')
+    assert world.page.locator('input[name=disability]:checked').count() == 1
+    assert world.page.locator('input[name=disability]:checked').input_value() == 'decline'
+    assert world.page.evaluate('window.sent') == 0
