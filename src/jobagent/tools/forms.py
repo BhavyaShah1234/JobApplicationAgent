@@ -3193,10 +3193,9 @@ def interstitial_button(view: PageView) -> str | None:
 
 def advance(page: Page, view: PageView) -> str | None:
     """Move the wizard on: the Next button; on a page with no fields also the safe intermediate-screen buttons. Returns what was clicked."""
-    from jobagent.tools.wizard import icims_step, advance_icims_intermediate
-    stage = icims_step(page)
-    if stage and stage['current'] == stage['total']:
-        return None  # final forms/questions can finalize the application through Continue as well as Submit
+    from jobagent.tools.wizard import icims_tracker, icims_holds_advance, advance_icims_intermediate
+    if icims_holds_advance(icims_tracker(page)):
+        return None  # untrusted tracker, last step, or job questions that may finalize the application
     clicked = click_button(page, view, NEXT)
     if clicked is None and not view.fields:
         clicked = click_button(page, view, INTERSTITIAL)

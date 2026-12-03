@@ -2109,13 +2109,11 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
             human = forms.human_check(page)
             if human:
                 result["human_check"] = human  # the candidate ticks it in noVNC; then Submit shows
-            pending_step = wizard.icims_step(page)
-            if pending_step and pending_step['current'] < pending_step['total']:
-                result.update(state='blocked', blocked_by='page', resumable=True,
-                    reason=f"Nonterminal wizard step {pending_step['current']}/{pending_step['total']} "
-                           f"({pending_step['label']}) has no verified continuation; not the final application review")
+            held = wizard.icims_declined_outcome(page, view)
+            if held and held[0] == 'blocked':
+                result.update(state='blocked', blocked_by='page', resumable=True, reason=held[1])
                 log('apply: ' + result['reason'])
-            elif any(forms.SUBMIT.search(b) for b in view.buttons) or human or forms.has_submit_input(page):
+            elif held or any(forms.SUBMIT.search(b) for b in view.buttons) or human or forms.has_submit_input(page):
                 result["state"] = "review"  # only Submit is left: the review screen; the user submits (step 13)
                 log("apply: reached the review screen (Submit not clicked)")
             else:

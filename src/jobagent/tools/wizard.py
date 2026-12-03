@@ -59,16 +59,92 @@ ICIMS_SAVE_JS = '(button)=>{const step=('+ICIMS_STEP_JS+r''')();
 }'''
 
 
-def icims_step(page):
-    """Read a consistent iCIMS wizard tracker from its own job document, including embedded forms."""
-    found=[]
+# tracker nodes that did not parse: iCIMS's own class tells them from another site's elements that merely share the id prefix
+ICIMS_TRACKER_NODES_JS = r"""() => {
+  const nodes=[...document.querySelectorAll('li[id^="Step_"]')];
+  return {nodes:nodes.length,marked:nodes.some(e=>/(^|\s)iCIMS_Steps_/.test(e.getAttribute('class')||''))};
+}"""
+
+
+@dataclass(frozen=True)
+class IcimsTracker:
+    """Three different answers, which a bare None would merge: no tracker (both fields empty: a login or email page, or
+    another portal), one consistent tracker (`step`), or an iCIMS tracker that cannot be trusted (`problem`)."""
+    step: dict | None = None
+    problem: str = ''
+
+
+def icims_tracker(page) -> IcimsTracker:
+    """Inspect every job document of the page, including embedded forms.
+
+    A failed inspection counts only for a frame known to be iCIMS: an iCIMS host, its `in_iframe=1` form address, or an
+    origin whose tracker this page has already shown. Another portal's `/jobs/<id>` frame stays without a tracker."""
+    found,problems=[],[]
+    seen=getattr(page,'_jobagent_icims_origins',None)
+    seen=set(seen) if isinstance(seen,set) else set()
     for frame in getattr(page,'frames',()):
         try:
-            if not re.match(r'^/jobs/\d+(?:/|$)', urlsplit(frame.url).path):continue
-            step=frame.evaluate(ICIMS_STEP_JS)
-            if step:found.append(step)
+            url=urlsplit(frame.url)
+            if not re.match(r'^/jobs/\d+(?:/|$)',url.path):continue
         except Exception:continue
-    return found[0] if len(found)==1 else None
+        detached=getattr(frame,'is_detached',lambda:False)
+        if detached():continue                      # a navigation removed this iframe: it is no longer part of the page
+        host=bool(re.search(r'(?:^|\.)icims\.(?:com|eu)$',url.hostname or '',re.I))
+        origin=f'{url.scheme}://{url.netloc}'.lower()
+        known=host or origin in seen or ('in_iframe','1') in parse_qsl(url.query)
+        step,nodes,failed=None,None,False
+        try:step=frame.evaluate(ICIMS_STEP_JS)
+        except Exception:failed=True
+        if step:
+            found.append(step);seen.add(origin)
+            continue
+        try:nodes=frame.evaluate(ICIMS_TRACKER_NODES_JS)
+        except Exception:failed=True
+        if detached():continue
+        if nodes and (nodes.get('marked') or ((host or origin in seen) and nodes.get('nodes'))):
+            problems.append('its step list is inconsistent');seen.add(origin)
+        elif failed and known:
+            problems.append('an iCIMS job frame could not be inspected')
+    if seen:
+        try:page._jobagent_icims_origins=seen
+        except Exception:pass
+    if len(found)>1:problems.append('more than one frame shows a step list')
+    if problems:return IcimsTracker(problem='; '.join(dict.fromkeys(problems)))
+    return IcimsTracker(step=found[0] if found else None)
+
+
+def icims_step(page):
+    """The one consistent iCIMS step, else None. None does not say the page is safe to advance: see `icims_tracker`."""
+    return icims_tracker(page).step
+
+
+def icims_holds_advance(tracker: IcimsTracker) -> bool:
+    """True when no control on this page may be clicked to move on.
+
+    That is: an untrusted tracker; the last numbered step (Continue can finalize it as well as Submit); and job specific
+    questions in a flow without a proven later questionnaire or Confirm/Review Application, where nothing shows that Next
+    or Continue is any less final than Submit. Remaining disclosure or portal forms are not that proof."""
+    if tracker.problem:return True
+    step=tracker.step
+    if not step:return False
+    if step['current']>=step['total']:return True
+    questions = re.fullmatch(r'(?:candidate|application|job[ -]specific) questions', step['label'], re.I)
+    return bool(questions) and not (step.get('final_confirmation') or step.get('early_questions'))
+
+
+def icims_declined_outcome(page, view) -> tuple[str, str] | None:
+    """What a page is after `forms.advance` clicked nothing: ('blocked', reason), ('review', ''), or None when iCIMS
+    evidence does not decide it and the caller's ordinary rules apply."""
+    tracker=icims_tracker(page)
+    if tracker.problem:
+        return 'blocked',f'iCIMS step tracker cannot be trusted ({tracker.problem}); not the final application review'
+    step=tracker.step
+    if not step:return None
+    if step['current']<step['total']:
+        return 'blocked',(f"Nonterminal wizard step {step['current']}/{step['total']} "
+                          f"({step['label']}) has no verified continuation; not the final application review")
+    if any(forms.NEXT.search(b) or forms.SUBMIT.search(b) for b in view.buttons):return 'review',''
+    return None
 
 
 def _pending_icims_profile_save(page):

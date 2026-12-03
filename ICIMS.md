@@ -1,5 +1,15 @@
 # iCIMS portals: everything learned, what the agent does, what it cannot, and why
 
+## Boundary hardening — 2 December 2026 (Phoenix)
+
+The expanded live matrix is still unchecked. Peraton has since progressed through Candidate Profile and EEO to Job Specific Questions 3/4, where generic Submit remains unproven. SAS/Hyland have the same unresolved finalization question. A later optional form does not establish that a POST is nonfinal; no such Submit was clicked. Historical Garmin results below remain bounded to their recorded runs.
+
+The current guards distinguish an absent tracker from a valid or unreadable/inconsistent one. An unreadable iCIMS tracker blocks continuation and cannot become review merely because Submit is visible. The final numbered step is held even when its control says Continue. Candidate/Application/Job Specific Questions without a proven later questionnaire or Confirm/Review boundary are held. The captured early-profile/EEO routes and ordinary tracker-free login remain supported.
+
+Claude's independent static review found no reachable production bypass in the guarded path. The broader frozen gate recorded 173 passes and two test-reason failures: duplicate frames were already blocked by an earlier verification guard. Corrected tests retain that block and independently assert that the wizard also refuses the click. Claude executed all three changed/new modules: **49 passed in 172.28s**, with no network or live applications. Parent edge-case tests first reproduced three additional false-advance cases before correction. These are offline boundary checks, not portal acceptance or a full-suite result.
+
+Evidence: `outputs/verification/portal-queue-completion-20261202/icims-boundary-correction-proof.json`. SAP/SmartRecruiters has separate SDK components and separate acceptance; its changes do not check off iCIMS. The latest production container is currently absent. Older dated runtime/deployment statements below retain their original historical scope.
+
 ## Latest continuation — 28 November 2026 (Phoenix)
 
 **The expanded service matrix remains unchecked.** Garmin's two roles reached their documented review boundary. SAS and Hyland filled the observed questionnaires but both stop at Job Specific Questions4/5: the remaining step is disclosure/portal forms, and the generic Submit posts to the server without publishing whether it can finalize the application. A numbered remaining form is insufficient evidence to click that ambiguous action under the owner's no-submission instruction. A read-only, owner-approved Hyland inspection found no published next-step link or authoritative client-side finalization decision. No Submit was clicked there.

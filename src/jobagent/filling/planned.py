@@ -966,6 +966,8 @@ class PlannedFiller:
                     progressed,_,_,why=wizard.wait_for_progress(page,before)
                     if progressed!='advanced':return self.result('blocked',records,started,['Next refused: '+str(why)])
                     self.cache={};self.step+=1;continue
+                held=wizard.icims_declined_outcome(page,view)      # a Submit alone does not make an iCIMS page the review
+                if held:return self.result(held[0],records,started,[held[1]] if held[1] else [])
                 if not any(forms.SUBMIT.search(b) for b in view.buttons):
                     return self.result('blocked',records,started,['no review/final application control discovered'])
                 return self.result('review',records,started,[])
