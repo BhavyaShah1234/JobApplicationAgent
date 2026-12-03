@@ -176,3 +176,28 @@ def test_reader_retires_edit_marker_when_card_layout_changes(world):
     world.page.locator('[data-test=experience-entry-date]').evaluate('e=>e.remove()')
     assert not read_view(world.page).sdk[0]['cards'][0]['edit_safe']
     assert world.page.locator('[data-jf-sdk-edit]').count()==0
+
+
+def test_verified_closed_degree_is_retained_when_another_editor_is_interrupted(world):
+    setup(world);filler,result,facts=fill(world)
+    assert result['state']=='page_complete'
+    world.page.evaluate('open("education")')
+    rows,blockers=filler.sdk.report_rows(filler.step,read_view(world.page),facts,1)
+    assert any('inline editor is still open' in b for b in blockers)
+    school=[r for r in rows if r['section'].startswith('Education') and r['label']=='School']
+    assert len(school)==1 and school[0]['verified'] and school[0]['readback']==DEGREES[0]['school'][0]
+
+
+@pytest.mark.parametrize('target',['host','native'])
+def test_edit_disabled_after_capture_is_refused_before_clicking(world,target):
+    from jobagent.filling.sdk_cards import edit_target
+    from jobagent.tools import forms
+    setup(world)
+    row={'title':ROLES[0]['title'],'company':ROLES[0]['company'],'start':'Mar 2024','end':'Present','description':ROLES[0]['description']}
+    world.page.evaluate('r=>seedSaved("experience",r)',row)
+    view=read_view(world.page);info=view.sdk[0];card=info['cards'][0]
+    world.page.locator('[data-test=experience-entry-edit]').evaluate('(h,target)=>(target==="host"?h:h.shadowRoot.querySelector("button")).setAttribute("aria-disabled","true")',target)
+    with pytest.raises(forms.FillError,match='changed'):
+        edit_target(view,info,card)
+    assert not read_view(world.page).sdk[0]['cards'][0]['edit_enabled']
+    assert world.page.evaluate('window.edits.experience')==0

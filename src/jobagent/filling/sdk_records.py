@@ -774,7 +774,7 @@ class SdkRecords:
             checked={rid:record_values(entity,row) for rid,row in records.items()}
             targets=self._targets(ident,checked)
             cards,error=self._cards(None,view,info)
-            if error or cards is None or info['editors'] or attribute(cards,targets) is None:continue
+            if error or cards is None or attribute(cards,targets) is None:continue
             for card in cards:
                 matches=[rid for rid,values in targets.items() if card_matches(card,values)]
                 if len(matches)!=1:continue

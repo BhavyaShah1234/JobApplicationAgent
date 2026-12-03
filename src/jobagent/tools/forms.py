@@ -843,7 +843,8 @@ FIELDS_JS = r"""(start) => {
         if(buttons.length===1 && buttons[0].type==='button' && !buttons[0].form &&
             (host[0].getAttribute('splarialabel')||'').startsWith('Edit '+entity+' ')){
           buttons[0].setAttribute('data-jf-sdk-edit',id);safe=true;
-          enabled=!buttons[0].disabled && !host[0].hasAttribute('disabled');
+          enabled=!buttons[0].disabled && buttons[0].getAttribute('aria-disabled')!=='true' &&
+            !host[0].hasAttribute('disabled') && host[0].getAttribute('aria-disabled')!=='true';
         }
       }
       info.cards.push({id,summary,known,edit_safe:safe,edit_enabled:enabled});

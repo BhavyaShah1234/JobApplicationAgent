@@ -57,11 +57,11 @@ def edit_target(view, info, card):
         raise forms.FillError('The saved card has no single owned Edit button')
     handle = loc.element_handle(timeout=2000)
     ok = handle.evaluate(r'''(e,[entity,id])=>{
-      if(!e.isConnected || e.tagName!=='BUTTON' || e.type!=='button' || e.form || e.disabled ||
+      if(!e.isConnected || e.tagName!=='BUTTON' || e.type!=='button' || e.form || e.disabled || e.getAttribute('aria-disabled')==='true' ||
           e.getAttribute('data-jf-sdk-edit')!==id)return false;
       const host=e.getRootNode().host, entry=host?.closest('oc-'+entity+'-entry'), reg=window.__jobagentFieldNodes;
       return !!host && host.localName==='spl-button' && host.getAttribute('data-test')===entity+'-entry-edit' &&
-        (host.getAttribute('splarialabel')||'').startsWith('Edit '+entity+' ') && !host.hasAttribute('disabled') &&
+        (host.getAttribute('splarialabel')||'').startsWith('Edit '+entity+' ') && !host.hasAttribute('disabled') && host.getAttribute('aria-disabled')!=='true' &&
         !!entry && !!reg && reg.epoch+':'+reg.ids.get(entry)===id && !entry.querySelector('oc-'+entity+'-edit-form');
     }''', [info['entity'], card['id']])
     if not ok:
