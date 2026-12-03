@@ -657,7 +657,7 @@ FIELDS_JS = r"""(start) => {
           }
         }
       }
-      const q = e.getAttribute('data-jf-upload-label') || [fileHeading, own, cap, e.id || e.name].filter(t => t && !/^attach$/i.test(t)).join(' / ');
+      const q = e.getAttribute('data-jf-upload-label') || (__FABRIC_UPLOAD__)(e) || [fileHeading, own, cap, e.id || e.name].filter(t => t && !/^attach$/i.test(t)).join(' / ');
       add(e, {kind: 'file', label: q, required: required(e, q) || !!fileHeading && required(e,fileHeading),   // the question's own marker counts, not only the caption's
               // only files really attached: the box's caption ("ATTACH RESUME/CV") is not a value
               value: e.files && e.files.length ? [...e.files].map(f => f.name).join(', ') : '',

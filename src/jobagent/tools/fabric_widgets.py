@@ -21,16 +21,24 @@ SELECT_JS = r'''e => {
     required:natives[0].required||e.getAttribute('aria-required')==='true'};
 }'''
 
-UPLOAD_LABEL_JS = r'''e => {
-  if(!e.matches('input[type=file]'))return '';
-  const explicit=(e.getAttribute('aria-label')||'').trim();
-  if(explicit&&!/^(?:file-input|file|choose file|upload)$/i.test(explicit))return '';
+UPLOAD_OWNER_JS = r'''e => {
+  if(!e.matches('input[type=file]'))return null;
   const host=e.closest('[data-fabric-component=FileUpload]'),box=host?.parentElement;
-  if(!host||!box)return '';
+  if(!host||!box)return null;
   const controls=[...box.querySelectorAll('input:not([type=hidden]),select,textarea,[role=combobox]')];
   const uploads=[...box.querySelectorAll('[data-fabric-component=FileUpload]')];
-  if(controls.length!==1||controls[0]!==e||uploads.length!==1||uploads[0]!==host)return '';
+  if(controls.length!==1||controls[0]!==e||uploads.length!==1||uploads[0]!==host)return null;
   const captions=[...box.children].filter(n=>n.matches('p[data-fabric-component=BodyText]')&&
     n.getClientRects().length&&n.innerText.trim());
-  return captions.length===1?captions[0].innerText.replace(/\s+/g,' ').trim():'';
+  return captions.length===1?host:null;
 }'''
+
+
+UPLOAD_LABEL_JS = r'''e => {
+  const explicit=(e.getAttribute('aria-label')||'').trim();
+  if(explicit&&!/^(?:file-input|file|choose file|upload)$/i.test(explicit))return '';
+  const host=(__OWNER__)(e);
+  if(!host)return '';
+  return [...host.parentElement.children].find(n=>n.matches('p[data-fabric-component=BodyText]')&&
+    n.getClientRects().length&&n.innerText.trim()).innerText.replace(/\s+/g,' ').trim();
+}'''.replace('__OWNER__', UPLOAD_OWNER_JS)
