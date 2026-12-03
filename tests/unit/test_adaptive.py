@@ -235,3 +235,20 @@ def test_same_question_in_different_portal_step_is_not_restored(tmp_path):
     fresh.headings = ['Previous employment']
     resumed.observe_view(fresh)
     assert not resumed.cache
+
+
+def test_language_policy_source_change_invalidates_saved_decisions(tmp_path, monkeypatch):
+    from pathlib import Path
+    filler, view = world(tmp_path)
+    accept(filler, view)
+    original = Path.read_text
+
+    def changed(path, *args, **kwargs):
+        text = original(path, *args, **kwargs)
+        return text + '\n# changed proficiency evidence policy\n' if path.name == 'language_proficiency.py' else text
+
+    monkeypatch.setattr(Path, 'read_text', changed)
+    resumed, fresh = world(tmp_path)
+    resumed.observe_view(fresh)
+    assert resumed.implementation != filler.implementation
+    assert resumed.cache == {}

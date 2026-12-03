@@ -10,6 +10,7 @@ from rapidfuzz import fuzz
 from jobagent.tools import forms
 from .facts import norm,Decision,Fact,from_fact,choice,entity_scope,loose_entity_scope,ENTITY_COMPONENTS,scope_allows,owner_only,expanded_immigration_support,key
 from .education import STUDY_COMPONENTS
+from . import language_proficiency
 
 DECLARATIONS=frozenset({'government_referral','government_relationship','ethics_ack',
                         'outside_activity','employer_personal_ties','immigration_support','ip_ownership'})
@@ -17,7 +18,7 @@ PURPOSE_BOUND=DECLARATIONS | {'owner_identifier','work_documentation','governmen
     'age_threshold','work_restrictions','citizenship_countries','citizenship_status','visa_history','veteran',
     'enterprise_software_experience','technical_skill_possession','opt_participation',
     'stem_opt_extension','nonimmigrant_employment','termination_history','relocation_origin','job_locality',
-    'work_authorization','experience_declaration'}
+    'work_authorization','experience_declaration',language_proficiency.FAMILY}
 DETERMINISTIC_BOUND=PURPOSE_BOUND | STUDY_COMPONENTS.keys() | {'education_summary','read_ack','residency','posting_title','application_date','current_title','current_employer'}
 
 GOVERNMENT_HISTORY=frozenset({'current or former government employee',
@@ -627,7 +628,11 @@ def candidates(field,facts):
 
 
 def route(field,facts):
-    kind=field_family(field);found=[x for x in candidates(field,facts) if same_qualification(field,x)]
+    kind=field_family(field)
+    if (contact_party(field.label+' '+field.section+' '+field.help)=='applicant' and
+            (rows:=language_proficiency.records(field,facts,kind)) is not None):
+        return Route(field.id,language_proficiency.FAMILY,['owner'],[x.id for x in rows])
+    found=[x for x in candidates(field,facts) if same_qualification(field,x)]
     # A portal may call a country selector simply 'location'. Its actual
     # catalogue disambiguates the answer type before choosing a source.
     catalogue={norm(o) for o in field.options}
@@ -654,6 +659,7 @@ def route(field,facts):
 
 def resolve_routed(field,facts,route_info=None):
     r=route_info or route(field,facts);bank={x.id:x for x in facts};selected=[bank[i] for i in r.fact_ids]
+    if r.family==language_proficiency.FAMILY:return language_proficiency.decide(field,selected)
     owner=[x for x in selected if x.authority=='owner']
     q=_without_boolean_suffix(field.label)
     if r.family=='postal_address':
@@ -975,6 +981,8 @@ def _experience_option_stated(field,value,bound):
 
 def binding_valid(field,bound,value,route_info):
     if any(x.id not in route_info.fact_ids for x in bound):return False
+    if route_info.family==language_proficiency.FAMILY:
+        return language_proficiency.supports(field,bound,value,route_info)
     if route_info.family=='experience_years':
         # A duration needs facts about THIS subject in THIS unit; JD minimums, an overall figure or an unrelated fact do not qualify, and a
         # typed number that no bound fact states is an estimate. Option labels (ranges, thresholds) are checked by the option projection.
