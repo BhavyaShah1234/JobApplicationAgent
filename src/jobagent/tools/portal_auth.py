@@ -249,8 +249,12 @@ def candidate_values(email: str, password: str) -> dict:
 
 
 def account_host(url: str, account_url: str | None = None) -> str:
-    """Universal iCIMS/SuccessFactors login hosts serve separate employer accounts."""
+    """Select the explicit shared endpoint or employer-scoped credential key."""
     host = (urlparse(url).hostname or '').lower()
+    # The public Amazon.jobs frontend and its own passport service share one
+    # candidate account. Keep it distinct from Amazon's retail/hourly accounts.
+    if host in {'amazon.jobs','www.amazon.jobs','passport.amazon.jobs'}:
+        return 'passport.amazon.jobs'
     account = urlparse(account_url or '')
     shared = host in ICIMS_IDENTITY_HOSTS or host.endswith(('.successfactors.com', '.successfactors.eu'))
     if shared and account.scheme == 'https' and account.hostname and account.hostname != host:
@@ -370,6 +374,12 @@ def ensure_with_agent(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, ema
     mem = PortalMemory(portal_key(url))
     db.record_agent_domain(inbox.conn, f"https://{auth_host}", "portal")
     creds = vault.get(key) or {}
+    if not creds and host == 'passport.amazon.jobs':
+        for legacy in ('portal:www.amazon.jobs', 'portal:amazon.jobs'):
+            if previous := vault.get(legacy):
+                creds = previous
+                vault.set(key, **previous)
+                break  # preserve a legacy account before preparing any new credential
     email = creds.get("email") or email
     password = creds.get("password") or portal_password(vault)
     if not creds:

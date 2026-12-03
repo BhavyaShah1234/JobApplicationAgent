@@ -163,3 +163,49 @@ def test_adapter_challenge_decisions_propagate_without_generic_retry(adapter,mon
     monkeypatch.setattr(auth,'_ensure_with_adapter',stopped)
     with pytest.raises(kind):run()
     assert calls==[] and not stored
+
+
+@pytest.mark.parametrize('host',['amazon.jobs','www.amazon.jobs','passport.amazon.jobs'])
+def test_amazon_jobs_frontend_and_passport_reuse_the_same_candidate_credentials(host):
+    assert auth.account_host('https://'+host+'/en/login')=='passport.amazon.jobs'
+
+
+@pytest.mark.parametrize('host',['amazon.com','www.amazon.com','hiring.amazon.com','amazon.jobs.example.test','fakeamazon.jobs'])
+def test_other_amazon_accounts_and_lookalikes_do_not_share_job_portal_credentials(host):
+    assert auth.account_host('https://'+host+'/login')==host
+
+
+def test_public_amazon_jobs_entry_prefers_verified_passport_credentials_over_legacy_frontend_password(monkeypatch):
+    url='https://www.amazon.jobs/en/login';stored={
+        'portal:www.amazon.jobs':{'email':'agent@example.test','password':'stale-password','verified':False},
+        'portal:passport.amazon.jobs':{'email':'agent@example.test','password':'current-password','verified':True,'account':True}}
+    vault=SimpleNamespace(get=lambda k:stored.get(k),set=lambda k,**v:stored.update({k:v}))
+    monkeypatch.setattr(auth,'PortalMemory',lambda *a:SimpleNamespace(data={},note=lambda *a:None,record_visit=lambda *a,**kw:None))
+    monkeypatch.setattr(auth.db,'record_agent_domain',lambda *a:None)
+    monkeypatch.setattr(auth.challenge,'goto',lambda *a,**kw:None)
+    monkeypatch.setattr(auth,'candidate_values',lambda email,password:{'EMAIL':email,'PASSWORD':password})
+    def signin(page,url,values,inbox,hitl,host,**kwargs):
+        assert host=='passport.amazon.jobs' and values['PASSWORD']=='current-password'
+        return {'state':'signed_in','registered':False,'verified_mail':False,'steps':[]}
+    monkeypatch.setattr(agent,'run',signin)
+    result=auth.ensure_with_agent(SimpleNamespace(url=url),url,vault,SimpleNamespace(conn=None),None,'agent@example.test',log=lambda _:None)
+    assert result.signed_in and result.host=='passport.amazon.jobs' and not result.created
+    assert stored['portal:www.amazon.jobs']['password']=='stale-password'
+
+
+@pytest.mark.parametrize('legacy',['www.amazon.jobs','amazon.jobs'])
+def test_missing_passport_entry_preserves_a_legacy_jobs_account_before_authentication(monkeypatch,legacy):
+    url='https://www.amazon.jobs/en/login';saved={'email':'agent@example.test','password':'legacy-password','account':True}
+    stored={'portal:'+legacy:dict(saved)}
+    vault=SimpleNamespace(get=lambda k:stored.get(k),set=lambda k,**v:stored.update({k:v}))
+    monkeypatch.setattr(auth,'PortalMemory',lambda *a:SimpleNamespace(data={},note=lambda *a:None,record_visit=lambda *a,**kw:None))
+    monkeypatch.setattr(auth.db,'record_agent_domain',lambda *a:None)
+    monkeypatch.setattr(auth.challenge,'goto',lambda *a,**kw:None)
+    monkeypatch.setattr(auth,'candidate_values',lambda email,password:{'EMAIL':email,'PASSWORD':password})
+    def signin(page,url,values,inbox,hitl,host,**kwargs):
+        assert all(stored['portal:passport.amazon.jobs'].get(k)==v for k,v in saved.items())
+        assert values['PASSWORD']==saved['password']
+        return {'state':'signed_in','registered':False,'verified_mail':False,'steps':[]}
+    monkeypatch.setattr(agent,'run',signin)
+    result=auth.ensure_with_agent(SimpleNamespace(url=url),url,vault,SimpleNamespace(conn=None),None,'agent@example.test',log=lambda _:None)
+    assert result.signed_in and not result.created and stored['portal:'+legacy]==saved
