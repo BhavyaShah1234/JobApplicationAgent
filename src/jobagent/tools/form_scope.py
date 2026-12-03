@@ -36,6 +36,15 @@ UTILITY_CONTROL_JS = r'''(() => {
   return element => {
     if (element.matches?.('input[type=password],input[type=file]')) return false;
     const form = formOwner(element);
+    // Posting pages can expose their own URL in a read-only copy/share box.
+    // This is not a candidate answer, and must not prevent the real Apply
+    // button from opening the form. Do not exempt editable or form-owned URLs.
+    if (!form && element.matches?.('input[readonly],textarea[readonly]') && !element.required) {
+      const caption = [...(element.labels || [])].map(l => l.innerText).join(' ').trim();
+      if (/^(?:link to (?:this|the) job|(?:share|copy) (?:this )?(?:job )?link)\s*[:*]?$/i.test(caption)) {
+        try { if (new URL(element.value).href === location.href) return true; } catch {}
+      }
+    }
     // SuccessFactors also renders a standalone saved-search alert widget.
     const scope = form || element.closest('.savesearch');
     if (!scope) return false;
