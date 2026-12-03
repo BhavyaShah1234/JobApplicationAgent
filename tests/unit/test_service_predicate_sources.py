@@ -272,3 +272,21 @@ def test_adaptive_model_render_preserves_the_original_human_literal():
     assert rendered.fact_id == original
     assert filler.session_facts[original].value == 'Alternate weekends'
     assert len(batches) == 1
+
+
+def test_target_history_excludes_sponsorship_and_policy_aliases():
+    sponsor = Fact('sponsor', ['Will you in the future require sponsorship for employment visa status?',
+                             'Will you require sponsorship to work for our company?'], 'True', 'applicant/work_authorization')
+    policy = Fact('policy', ["Acknowledgement of the employer's AI policy for interviewers",
+                           "I agree to the employer's AI policy for its hiring work"], 'True', 'applicant/acknowledgements')
+    facts = [*profile(), sponsor, policy]
+    field = radio(0, TARGET)
+    routed = route(field, facts)
+    assert routed.family == P.CURRENT_TARGET
+    assert set(routed.fact_ids) == {THIS_COMPANY, CONTRACTOR}
+    asked = []
+    filler = rigged(PlannedFiller, facts,
+                    lambda _: [Mapping(field_id=0, value='Yes', fact_ids=['sponsor', 'policy'])],
+                    lambda questions: asked.extend(questions) or {})
+    assert filler.plan([field])[0].value is None
+    assert asked and asked[0]['label'] == TARGET

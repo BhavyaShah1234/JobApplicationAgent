@@ -42,7 +42,11 @@ _LEGAL_SUFFIX = {'inc', 'incorporated', 'llc', 'llp', 'ltd', 'limited', 'corp', 
 
 _THIS_EMPLOYER = (r'\b(?:this (?:company|employer|organization)|(?:the|our) (?:company|employer)|company before|'
                   r'(?:worked (?:for|at)|employed by) company|(?:work|worked) for us|previous worker|worked here)\b')
-_HISTORY = r'\b(?:work\w*|employ\w*|contractor|contingent)\b'
+_HISTORY = (r'\b(?:worked|been employed|been an? employee|employment history|provided (?:any )?services|'
+            r'performed (?:any )?services|contractor|contingent)\b|'
+            r'\b(?:previous|prior|former) (?:workers?|employ\w*|contractors?)\b')
+_NOT_HISTORY_EVIDENCE = (r'\b(?:sponsor\w*|visa|immigration|authori[sz]\w*|eligib\w*|consent\w*|acknowledg\w*|'
+                         r'agree\w*|polic(?:y|ies)|privacy|government\w*|federal)\b|\bright to work\b')
 _ANOTHER_PERSON = r'\b(?:relatives?|family|spouse|partner|related|friend|referr\w*|refer)\b'
 
 
@@ -136,4 +140,8 @@ def current_employer_facts(field, facts):
         return bool(re.search(_THIS_EMPLOYER, text))
 
     exact = [fact for fact in allowed if label in map(norm, fact.aliases)]
-    return exact + [fact for fact in allowed if fact not in exact and any(map(standing, fact.aliases))]
+    # A permissive observed alias must not turn the source's actual sponsorship
+    # or policy declaration into employment-history evidence.
+    return exact + [fact for fact in allowed if fact not in exact and fact.aliases and
+                    not re.search(_NOT_HISTORY_EVIDENCE, norm(fact.aliases[0])) and
+                    any(map(standing, fact.aliases))]
