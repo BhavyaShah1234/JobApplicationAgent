@@ -115,12 +115,29 @@ def _without_boolean_suffix(text):
     return re.sub(r'\s+yes (?:or )?no$', '', norm(text))
 
 
+def _employment_immigration_case(text):
+    """Recognize a prospective employer immigration filing about the applicant.
+
+    Args:
+        text: The question caption, including any definition of the filing.
+
+    Returns:
+        Whether it asks the employer to start an employment immigration case.
+    """
+    q=_without_boolean_suffix(text)
+    return bool(re.match(r'^(?:will|do|would) you\b',q)
+        and not re.search(r'\b(?:not|never|without|no|ever|past|previous|formerly|prior|spouse|partner|relative)\b',q)
+        and re.search(r'\b(?:require|need)\b.{0,100}\bto (?:commence|initiate|file|start) an? immigration (?:case|petition)\b',q)
+        and re.search(r'\b(?:in order to employ you|to employ you|employment based)\b',q))
+
+
 def family(text):
     q=norm(text)
     if IP_OWNERSHIP.search(q):return 'ip_ownership'
     if employer_support_question(text):return 'immigration_support'
     if government_employment_question(text):return 'government_employment'
     if expanded_immigration_support(text):return 'immigration_support'
+    if _employment_immigration_case(text):return 'immigration_support'
     if boundary:=service_predicates.classify(text):return boundary
     from .locality import question as locality_question
     if locality_question(text):return 'job_locality'
@@ -706,10 +723,12 @@ def resolve_routed(field,facts,route_info=None):
         # A rule can authorize using published/researched pay; it cannot
         # establish a number on its own. The model may request its allowed lookup.
         return Decision(None,reason='salary rule requires published or researched pay evidence')
-    if (r.family=='immigration_support' and not owner and 'sponsor' in q
+    if (r.family=='immigration_support' and not owner
+            and ('sponsor' in q or _employment_immigration_case(field.label))
             and re.search(r'\bnow\b.*\bor\b.*\bfuture\b',q)
             and not re.search(r'\b(?:not|never|without|no)\b',q)
-            and not expanded_immigration_support(field.label)):
+            and not expanded_immigration_support(field.label)
+            and not (_employment_immigration_case(field.label) and re.search(r'\b(?:opt|cpt)\b',q))):
         # A visa need proves SOME employer support is needed in this combined
         # period. A visa No cannot exclude OPT paperwork. Exact support answers
         # above retain precedence; narrower periods require their own evidence.

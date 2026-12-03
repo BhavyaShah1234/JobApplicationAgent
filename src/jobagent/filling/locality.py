@@ -33,6 +33,7 @@ def question(label):
     q=norm(label)
     if re.search(r'\b(?:ever|previously|formerly|tax|legal residence|permanent residence|permanent residency|citizenship|citizen|nationality|passport|sponsor|visa|born|authorized|authorization|clearance|criminal|felony|disability)\b|\bpast \d|\blast \d',q):return False
     return bool(re.search(r'\bare you (?:currently |presently |already |now )?local to\b|'
+        r'^are you (?:currently|presently) (?:located|based) in (?:the )?[^?]+\barea\b|'
         r'\bdo you (?:currently )?(?:live|reside) within\b.{0,30}\bcommut|'
         r'\bare you (?:currently )?(?:(?:located|based) )?within\b.{0,30}\bcommut',q))
 
@@ -57,7 +58,8 @@ def _matches(field,address,target):
     if not city or not state:return False
     # Do not answer unrelated conditions merely because the location matches.
     if re.search(r'\b(?:weekends?|overnight|shifts?|clearance|licen[cs]e|years?|months?|lift|pounds|travel|certification)\b',q):return False
-    clause=re.search(r'(?:\blocal to|\bcommut(?:able|ing) distance)(.*)',q)
+    clause=re.search(r'(?:\blocal to|\bcommut(?:able|ing) distance|'
+                     r'^are you (?:currently|presently) (?:located|based) in)(.*)',q)
     if clause and ' and ' in clause[1]:
         extra=clause[1].split(' and ',1)[1]
         if not re.fullmatch(r'(?:are you )?(?:able|willing) to work (?:in |at |from )?(?:this |the |an? |our )?(?:hybrid|on site|onsite|office)(?: (?:capacity|arrangement|model))?',extra):return False

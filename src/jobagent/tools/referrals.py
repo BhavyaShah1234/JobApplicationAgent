@@ -30,6 +30,11 @@ EMAIL = re.compile(r"(?i)\be[- ]?mail\b")
 CONTACT_DETAILS = re.compile(
     r"(?i)\b(?:contact\s+(?:information|details)|referrer\s+details)\b"
 )
+CONDITIONAL_REFERRER = re.compile(
+    r"(?i)^\s*(?:were you|have you been)\s+referred by\s+"
+    r"(?:anyone|someone|an? employee)\s+(?:at|of)\s+[^?]+\?\s*"
+    r"if so\s*[,;:]?\s*wh(?:o|om)\s*\?\s*\*?\s*$"
+)
 PRONOMINAL_CONTACT = re.compile(
     r"(?i)\b(?:their|his|her|that person'?s)\b.{0,45}\b(?:name|e[- ]?mail|phone|address)\b"
 )
@@ -298,7 +303,9 @@ def answer_for(field, contact: dict, company: str = "") -> dict | None:
 
     name_requested = bool(NAME.search(context))
     email_requested = bool(EMAIL.search(context))
-    details_requested = bool(CONTACT_DETAILS.search(context))
+    details_requested = bool(CONTACT_DETAILS.search(context) or
+                             field.kind in ('text', 'textarea') and
+                             CONDITIONAL_REFERRER.fullmatch(label))
 
     detail = bool(
         REFERRAL.search(context)
