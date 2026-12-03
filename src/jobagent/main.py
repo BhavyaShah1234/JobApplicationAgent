@@ -864,6 +864,8 @@ def portal_login_cmd(
     with open_inbox() as inbox, persistent_context() as ctx:
         res = ensure_account(ctx.pages[0], url, vault, inbox, open_hitl(log), email, log=log, fresh=fresh)
     console.print(res, highlight=False)
+    if not res.signed_in:
+        raise typer.Exit(1)
 
 
 @app.command("portal-forget")
