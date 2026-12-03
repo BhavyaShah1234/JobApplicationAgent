@@ -16,6 +16,40 @@ from .metrics import CallAudit
 from .resolution import compile_facts
 
 
+def advance_current(page,view):
+    """Move a 'current'-engine page on with the production wizard guard, never a direct Next click.
+
+    Args:
+        page: The browser page.
+        view: The page as read now.
+
+    Returns:
+        The text of the control clicked, or None when nothing may be clicked (no Next, or an iCIMS step that must not be advanced).
+    """
+    from jobagent.tools import forms
+    return forms.advance(page,view)
+
+
+def current_readiness(page,view,blockers):
+    """Whether the last page of a 'current'-engine run is the review, and the blockers that go with it.
+
+    An iCIMS tracker that is untrusted or on a nonterminal step is never a review, even with a Submit caption on the page. Other
+    portals keep the existing rule: no blockers and a Submit-like button.
+
+    Args:
+        page: The browser page.
+        view: The last page as read.
+        blockers: The blockers found so far.
+
+    Returns:
+        (ready, blockers); blockers gains the wizard's reason when the page is held.
+    """
+    from jobagent.tools import forms,wizard
+    held=wizard.icims_declined_outcome(page,view)
+    if held and held[0]=='blocked':return False,[*blockers,held[1]]
+    return not blockers and (bool(held) or any(forms.SUBMIT.search(b) for b in view.buttons)),blockers
+
+
 def revision():
     try:return subprocess.check_output(['git','rev-parse','HEAD'],text=True,stderr=subprocess.DEVNULL).strip()
     except (OSError,subprocess.CalledProcessError):return os.environ.get('JOBAGENT_EXPERIMENT_COMMIT','unavailable; use source hashes')
@@ -155,11 +189,11 @@ def execute(case,engine,pw,root,real_model):
                 view,_=A.fill_page(page,ctx_data,files,model,lambda _:None,records,n,env={'hitl':h,'company':'fixture','host':'fixture'})
                 if view.errors or not view.coverage.complete:break
                 before=wizard.state_of(page,view)
-                if not forms.click_button(page,view,forms.NEXT):break
+                if not advance_current(page,view):break
                 verdict,_,_,_=wizard.wait_for_progress(page,before)
                 if verdict!='advanced':break
-            blockers=A.blockers_of(records)+view.coverage.problems()+view.errors
-            r={'engine':'current','ready':not blockers and any(forms.SUBMIT.search(b) for b in view.buttons),'records':records,'blockers':blockers,
+            ready,blockers=current_readiness(page,view,A.blockers_of(records)+view.coverage.problems()+view.errors)
+            r={'engine':'current','ready':ready,'records':records,'blockers':blockers,
                'active_s':time.monotonic()-start,'questions':h.count,'model_calls':getattr(model,'calls',None)}
         actual={};expected=dict(case['expected'])
         for selector in case['expected']:

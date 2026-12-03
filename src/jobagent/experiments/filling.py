@@ -10,6 +10,7 @@ import shutil
 import time
 import yaml
 from playwright.sync_api import sync_playwright
+from .benchmark import advance_current, current_readiness
 from .engine import Candidate
 from .resolution import Fact, compile_facts
 
@@ -120,11 +121,10 @@ def run(args):
                     view,_=A.fill_page(page,ctx_data,files,model,print,records,n,env={'hitl':h,'company':'experiment','host':'experiment'})
                     if not view.coverage.complete or view.errors:break
                     before=wizard.state_of(page,view)
-                    if not forms.click_button(page,view,forms.NEXT):break
+                    if not advance_current(page,view):break
                     progressed,_,_,_=wizard.wait_for_progress(page,before)
                     if progressed!='advanced':break
-            blockers=A.blockers_of(records)+view.coverage.problems()+view.errors
-            ready=not blockers and any(forms.SUBMIT.search(b) for b in view.buttons)
+            ready,blockers=current_readiness(page,view,A.blockers_of(records)+view.coverage.problems()+view.errors)
             result={'engine':'current','state':'review' if ready else 'blocked','ready':ready,'records':records,
                     'blockers':blockers,'elapsed_s':time.monotonic()-start,'human_wait_s':h.wait,
                     'active_s':time.monotonic()-start-h.wait,'questions':h.questions,'events':h.events}
