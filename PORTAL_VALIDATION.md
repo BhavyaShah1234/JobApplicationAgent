@@ -25,6 +25,14 @@ Evidence: `outputs/verification/project-status-20261129/claude-reruns/runs/sap-s
 
 # Portal validation — 28 November 2026 (Phoenix)
 
+### SDK lifecycle review follow-up — 2 December 2026
+
+Claude's independent review identified cleanup convergence, late-input Cancel, stale audit-cache and partial-report gaps. The repair bounds blank cancellation per section, waits for stable editor contents, rechecks controls before and during Cancel, removes only the original recognized empty-row IDs, defers inspection while another section has an editor open, invalidates observed changed/absent cards, and preserves individually verified report rows. It also waits for a delayed nonempty sourced end date; an ongoing record's disabled empty end remains valid.
+
+Old code reproduces the cleared-validation cleanup defect (one expected failure in 7.16s). An independent parent test reproduces delayed end-date loading before correction (one failure and one pass in 19.73s). The final frozen offline gate passes **112 tests in 797.11s**, including 14 new lifecycle cases and existing SDK, empty-row, SPL-option and metadata checks. Earlier failed/interrupted gates are preserved and not counted as passing. This focused gate is not a full suite or live portal acceptance. The same-node changed-month test observes the edit between captures; an external edit completed entirely between captures remains a limitation.
+
+The live SAP draft remains unchanged after expired Chrome approvals. Live cleanup and final review await a fresh approved connection. Runtime repair: `c8f898d`; private image and installed-file verification metadata: `outputs/verification/portal-queue-completion-20261202/latest-verified-candidate.json`. Production deployment is pending. No application was submitted and no job documents were generated.
+
 ## Current Workday sign-off and project-status reconciliation — 28 November (Phoenix)
 
 **Workday passes the owner’s three-level supervised, unsubmitted review-stage criterion on `9d20e1c`.** Intel JR0287695 and JR0288223 each reached review 76/76 and passed 82/82 independent checks. NVIDIA JR2028979 reached review 62/62 and passed 67/67 checks. Both Intel requisitions share the GPU Software Engineer title but are different postings/JDs; NVIDIA is a different employer on Workday. No final Submit was clicked and no new documents or ATS scans were generated.
