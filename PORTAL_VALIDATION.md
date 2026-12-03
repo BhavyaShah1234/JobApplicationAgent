@@ -329,3 +329,35 @@ Current live evidence is under `outputs/verification/project-status-20261129/cla
 The unattended SAP form later expired and reopened blank. The current continuation therefore refills from the existing sources. A separate handoff correction permits only the evidenced `/screening` child of the exact declared SmartRecruiters tenant/publication, with matching task, Chrome target, leased origin, query and fragment. Expired sessions remain blocked and receive a fixed explanation without exposing or following the redirect query. The matched old resume case failed; the corrected handoff/entry/scope gate passed 168 tests in 12.94 seconds. This is offline regression evidence; live resume of that new branch is still pending.
 
 The fresh `cb6171f` run filled all required screening controls, including sponsorship Yes, Student Visa, permanent authorization No and the preferred non-disclosure choices. Full readback and raw component state agreed, but the incremental verifier incorrectly reported all ten slotted radio groups blank and kept the run blocked. The correction shares composed option ownership and captions between both readers. Its matched old case failed; 16 new cases passed in 49.24 seconds, including the actual planned filler reaching review with one click per choice and no submission. The surrounding gate passed 149 tests in 96.25 seconds. Native review acceptance remains pending the corrected-image retry; no failed run is relabelled successful.
+
+
+## Current SAP review evidence — 3 December 2026 (Phoenix)
+
+The two SAP openings now reach native review with existing documents and submission disabled. This supersedes the earlier pending-review descriptions above; failed runs remain preserved.
+
+| Posting | Native image | Current screening | Independent evidence |
+|---|---|---|---|
+| San Ramon Developer 744000155054281 | `65d166e` | 28/29 verified; only optional program code blank | 76/76 composite readback checks; ten technology-specific month amounts supplied through native HITL in this private run |
+| Palo Alto Developer 744000156301474 | `aaa203e` | 29/30 verified; only optional program code blank | 57/57 composite widget/history/source checks, including actual selected Student Visa provider option |
+
+These are composite persisted-profile/current-screening proofs, not uninterrupted fresh applications or paired speed measurements. Earlier saved-editor observations establish all four jobs and both degrees with full dates. The San Ramon correction's filling time was 69.17 seconds, including 20.03 seconds waiting for one private HITL batch; active filling was 49.14 seconds. Whole native command was 126.86 seconds, including connection/setup/final evidence capture. Its first correction attempt omitted ten optional test answers due to an incomplete supervisor JSON reply; that 18/29 report remains rejected as an all-fields proof. The native guard correctly labelled those existing values unverified.
+
+Tenure quantities in these tests are explicitly synthetic and job-scoped, not verified employment experience. Borrowed documents make both drafts never submittable. An independent citation review remains pending, including a possible English-proficiency leaf-citation issue. Different-employer SmartRecruiters validation is now prepared for ServiceNow 744000162575369; no acceptance is inferred before its native fill and independent audit finish. SmartRecruiters remains unchecked.
+
+Evidence: `outputs/verification/portal-queue-completion-20261202/sap-first-current-review-chain.json`, `sap-first-supervisor-omission.json`, `sap-second-role-review-chain.json`, and the original per-run reports under `outputs/verification/project-status-20261129/claude-reruns/runs/`. Current image `65d166e` matches 155 runtime files/assets; the final quiet full suite, production deployment, push and owned-resource cleanup are still pending.
+
+
+### ServiceNow different-employer result: mechanical pass, semantic rejection
+
+`servicenow-first-retry-65d166e` reached native review **76/79**, with all required widgets verified. The three unfilled optional controls are the resume-autofill dropzone (the separate actual Resume upload is verified), Facebook and X. All four jobs and both degrees pass the **85-check** saved-editor source/date audit. No application was submitted.
+
+This is **not accepted service validation**: government employment of spouse/children was answered from address/relatives-at-company facts; employment at PwC was answered from unrelated government/relatives/application-target history; and a new own-expense relocation follow-up reused a human Yes to general relocation willingness. The latter was not explicitly answered by the supervisor. New generic actor/entity/expense source guards and an actual native retry are required. Failure report: `outputs/verification/portal-queue-completion-20261202/servicenow-first-semantic-rejection.json`.
+
+The independent SAP source review also confirmed that the English proficiency answer cited only the language name. `46daf8a` now binds actual proficiency records, handles conflicting/missing levels conservatively and invalidates adaptive checkpoints when that policy changes. **64** focused checks and **185** surrounding checks pass; the matched old actual browser test selects Fluent despite saved Intermediate and fails. These are offline repair proofs, not a native repaired-image pass.
+
+The initial ServiceNow command took 940.15 seconds, including 876.16 seconds of filling (86.04 seconds waiting for two private HITL batches, 790.12 active seconds). This is a fresh profile/history test with borrowed documents, not a paired speed benchmark. All timings and the rejected source mappings are retained. The service stays unchecked.
+
+
+### Source repairs ready for live retry
+
+`46daf8a` repairs language proficiency; `44b24b5` adds actor/entity/relocation-cost predicate boundaries, keeps model-derived human evidence distinct from direct HITL, preserves the original input when rendering a dropdown value, and fingerprints every filling-policy module for checkpoint invalidation. Current-source gates pass **119 focused cases**, **187 surrounding cases**, and **54 final predicate cases** (overlapping groups are not summed). Matched old code reproduces all three ServiceNow source failures; the initial small family fixture's unoffered third fact was corrected to the actually offered address-only subset before claiming that regression. The existing native reports remain rejected as semantic acceptance; the corrected-image run is still required.
