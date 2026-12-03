@@ -463,3 +463,42 @@ def test_iso_format_repair_does_not_accept_a_widget_that_turned_august_into_janu
     assert result['state'] == 'page_complete', result['blockers']
     assert [r['start'] for r in state(world)['saved']['education']] == ['2024-08-01', '2019-07-01']
     assert [r['end'] for r in state(world)['saved']['education']] == ['2026-05-01', '2023-04-01']
+
+
+def add_captured_empty_template(page, entity, *, change=''):
+    """Insert the sanitized structure of the actually captured empty SDK summary components."""
+    suffixes = ['title','date','company','description'] if entity=='experience' else ['institution','date','major','degree','description']
+    markup = '<div data-test="'+entity+'-entry">'+''.join(
+        '<p data-test="'+entity+'-entry-'+s+'"></p>' for s in suffixes)+''.join(
+        '<spl-button data-test="'+entity+'-entry-'+s+'"></spl-button>' for s in ['edit','delete'])+'</div>'
+    if change=='text':markup=markup.replace('-entry-description"></p>', '-entry-description">Stored work</p>')
+    if change=='missing':markup=markup.replace('<p data-test="'+entity+'-entry-date"></p>', '')
+    if change=='hidden_value':markup+='<input type=hidden value="unknown-record">'
+    if change=='new_control':markup+='<spl-input label=Extra value="unknown-record"></spl-input>'
+    if change=='unknown_node':markup+='<span data-value="unknown-record"></span>'
+    page.evaluate('''([entity,markup])=>{const entry=document.createElement('oc-'+entity+'-entry');entry.innerHTML=markup;
+        document.querySelector('oc-'+entity+' > div > div:last-child').appendChild(entry);}''',[entity,markup])
+
+
+@pytest.mark.parametrize('entity', ['experience','education'])
+def test_captured_completely_empty_summary_template_is_not_saved_history(world, entity):
+    open_page(world);add_captured_empty_template(world.page,entity)
+    info=next(i for i in read_view(world.page).sdk if i['entity']==entity)
+    assert info['saved']==[]
+    assert info['empty_entries']==1
+
+
+@pytest.mark.parametrize('change', ['text','missing','hidden_value','new_control','unknown_node'])
+def test_partial_or_unknown_templates_are_never_discarded_as_empty(world, change):
+    open_page(world);add_captured_empty_template(world.page,'experience',change=change)
+    info=next(i for i in read_view(world.page).sdk if i['entity']=='experience')
+    assert info['empty_entries']==0 and len(info['saved'])==1
+
+
+def test_empty_summary_templates_never_satisfy_required_history_but_do_not_prevent_native_add(world):
+    open_page(world)
+    for entity in ['experience','education']:add_captured_empty_template(world.page,entity)
+    _, result=run(world, data=applicant(roles=ROLES[:1],degrees=DEGREES[:1]), mapper=standin_cards)
+    assert result['state']=='page_complete', result['blockers']
+    assert state(world)['adds']=={'experience':1,'education':1}==state(world)['saves']
+    never_sent(world)

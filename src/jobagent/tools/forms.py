@@ -764,7 +764,7 @@ FIELDS_JS = r"""(start) => {
   };
   for (const [entity,spec] of Object.entries(SDK_RECORDS)) for (const sec of all(spec.section)) {
     const key='sdk:'+entity;
-    const info={key,entity,required:false,problems:[],add_safe:false,add_enabled:false,editors:0,editor_id:'',saved:[],save_safe:false,
+    const info={key,entity,required:false,problems:[],add_safe:false,add_enabled:false,editors:0,editor_id:'',saved:[],empty_entries:0,save_safe:false,
                 save_enabled:false,roles:{},missing_roles:[],unread_editor_controls:0,validation_messages:0};
     sdk.push(info);
     sec.setAttribute('data-jf-sdk-owner',key);
@@ -793,7 +793,25 @@ FIELDS_JS = r"""(start) => {
     const entries=[...lists[0].children];
     const editors=entries.filter(x=>x.localName===spec.entry && x.querySelector(spec.form));
     info.editors=editors.length;
-    info.saved=entries.filter(x=>!editors.includes(x)).map(skeleton);
+    // Captured SDK minimum-entry templates remain after Cancel/Delete. They
+    // are not saved history: every declared summary component and all text is
+    // empty. Unknown layouts or any stored/user value remain unverified cards.
+    const emptyEntry=x=>{
+      if(x.localName!==spec.entry || x.querySelector('input,select,textarea,[contenteditable]') || clean(x.textContent))return false;
+      const knownTags=new Set(['div','p','span','img','spl-button','spl-icon']);
+      if([...x.querySelectorAll('*')].some(n=>!knownTags.has(n.localName)) ||
+          x.querySelector('[value],[data-value],[aria-valuenow]'))return false;
+      if(x.querySelectorAll(':scope > div[data-test="'+entity+'-entry"]').length!==1)return false;
+      const suffixes=entity==='experience'?['title','date','company','description']:['institution','date','major','degree','description'];
+      if(!suffixes.every(s=>{
+        const nodes=x.querySelectorAll('[data-test="'+entity+'-entry-'+s+'"]');
+        return nodes.length===1 && !clean(nodes[0].textContent);
+      }))return false;
+      return ['edit','delete'].every(s=>x.querySelectorAll('spl-button[data-test="'+entity+'-entry-'+s+'"]').length===1);
+    };
+    const closed=entries.filter(x=>!editors.includes(x));
+    info.empty_entries=closed.filter(emptyEntry).length;
+    info.saved=closed.filter(x=>!emptyEntry(x)).map(skeleton);
     if([...lists[0].childNodes].some(n=>n.nodeType===3 && clean(n.textContent)))info.saved.push(['#text']);
     if(editors.length!==1)continue;
     const forms_=editors[0].querySelectorAll(spec.form);

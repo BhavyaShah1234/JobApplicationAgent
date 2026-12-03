@@ -742,7 +742,9 @@ class PlannedFiller:
                 todo=[f for f in view.fields if f.kind!='password' and not unchanged(f) and self.failures.get(key(f),0)<2]
                 # An inline editor not opened for a known source record is never filled.
                 todo=[f for f in todo if not inline.excluded(f) and not sdk.excluded(f)]
-                self.trace(ev='round',n=round_no,fields=len(view.fields),todo=len(todo),labels=[f.label[:24] for f in todo][:14])
+                self.trace(ev='round',n=round_no,fields=len(view.fields),todo=len(todo),labels=[f.label[:24] for f in todo][:14],
+                           sdk=[{'entity':i['entity'],'editors':i['editors'],'saved':len(i['saved']),
+                                 'empty_entries':i.get('empty_entries',0),'problems':i['problems']} for i in view.sdk])
                 # Save a fully verified inline editor with its own Update, or
                 # open the next source record's editor (after any resume upload).
                 if inline.step(self,page,live,view,todo,unchanged,pending_resume):continue
