@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 from .component_uploads import ComponentUploadReceipt
+from jobagent.tools.attachment_menu import OWNER_JS as ATTACHMENT_OWNER_JS
 
 # Digest of the file this proof saw dispatched (or the input still holds), cached per File object.
 _EVIDENCE_JS=r'''async (e,token)=>{
@@ -303,6 +304,8 @@ class UploadProof:
             if(match && attachment?.id===match[1]+':_attach' &&
                attachment.querySelectorAll('[id$=":_attachIcon"]').length<=1 &&
                !attachment.querySelector('input:not([type=hidden]):not([type=file]),select,textarea,[role=combobox]'))return attachment;
+            const jobvite=(__JOBAGENT_ATTACHMENT_OWNER__)(e);
+            if(jobvite)return jobvite;
             const field=e.parentElement?.closest('fieldset,.ant-form-item,[data-field-path],[data-field-entry-id],[data-automation-id^=formField-],.file-upload,.document-upload,.form-field,.form-group');
             if(field && field.querySelectorAll('input[type=file]').length<=1 &&
                ![...field.querySelectorAll('input:not([type=file]):not([type=hidden]),select,textarea,[role=combobox]')].some(c=>c!==e))return field;
@@ -314,7 +317,7 @@ class UploadProof:
                 if(a.matches('fieldset,[data-field-path],[data-field-entry-id],[class*=upload i],.form-group,.form-field'))break;
             }
             return candidate;
-        }''')
+        }'''.replace('__JOBAGENT_ATTACHMENT_OWNER__', ATTACHMENT_OWNER_JS))
         return handle.as_element()
 
     def prepare(self):

@@ -20,6 +20,7 @@ from playwright.sync_api import Frame, Page, Error as PlaywrightError
 from rapidfuzz import fuzz, process
 from jobagent.tools.shadow import locator as shadow_locator, field_element
 from jobagent.tools.form_scope import UTILITY_CONTROL_JS, FORM_OWNER_JS, CONCEALED_CONTROL_JS
+from jobagent.tools.attachment_menu import OWNER_JS as ATTACHMENT_OWNER_JS
 
 CAPTCHA_FRAME = re.compile(r"(?i)hcaptcha|recaptcha|google\.com/recaptcha|challenges\.cloudflare|arkoselabs|funcaptcha")
 
@@ -995,6 +996,17 @@ FIELDS_JS = r"""(start) => {
     const caption=clean(labels[0].textContent);
     add(box,{kind:'file',label:caption,required:required(box,caption),value:clean(names[0].textContent),accept:''});
   }
+  // Jobvite's Select -> File source menu is portaled to the document body.
+  // Its hidden inputs have no document role until this specific slot opens it.
+  for (const button of all('button[jv-add-attachment]')) {
+    const box=(__JOBAGENT_ATTACHMENT_OWNER__)(button);
+    if(!box || !vis(box) || !shown(box) || button.hasAttribute('data-jf'))continue;
+    const files=[...box.querySelectorAll('.jv-file-list > li')].filter(x=>vis(x)&&shown(x));
+    const caption=question(button);
+    if(!vis(button) && !files.length)continue;
+    const value=files.map(x=>clean(x.querySelector('a')?.textContent || x.textContent).replace(/\s+(?:remove|delete)$/i,'')).join(', ');
+    add(button,{kind:'file',label:caption,required:required(button,caption),value,accept:''});
+  }
   for (const button of all('button,[role=button],a')) {      // legacy portals use links: "Click here to attach your Resume"
     const names=[button.innerText,button.getAttribute('aria-label'),
       ...(button.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>byIds(id,button))];
@@ -1075,7 +1087,7 @@ FIELDS_JS = r"""(start) => {
     }).length;
   })();
   return {nativeInvalid, shadowRoots: roots.length - 1, shadowFields, opaque: [...new Set(opaque)].slice(0, 10), fields: out, next: n, adds, collections, sdk, buttons: [...new Set(buttons)].slice(0, 60), errors: [...new Set(errors)].slice(0, 20), headings};
-}""".replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_RADIO_DESCENDANTS__', RADIO_DESCENDANTS_JS).replace('__JOBAGENT_ARIA_RADIO_LABEL__', ARIA_RADIO_LABEL_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS).replace('__JOBAGENT_SDK__', json.dumps(SDK_RECORD_SPECS)).replace('__JOBAGENT_SDK_EMPTY__', SDK_EMPTY_ENTRY_JS).replace('__JOBAGENT_ADVANCE__', json.dumps(NEXT.pattern.replace('(?i)', ''))).replace('__JOBAGENT_SEND__', json.dumps(SUBMIT.pattern.replace('(?i)', '')))
+}""".replace('__JOBAGENT_ATTACHMENT_OWNER__', ATTACHMENT_OWNER_JS).replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_RADIO_DESCENDANTS__', RADIO_DESCENDANTS_JS).replace('__JOBAGENT_ARIA_RADIO_LABEL__', ARIA_RADIO_LABEL_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS).replace('__JOBAGENT_SDK__', json.dumps(SDK_RECORD_SPECS)).replace('__JOBAGENT_SDK_EMPTY__', SDK_EMPTY_ENTRY_JS).replace('__JOBAGENT_ADVANCE__', json.dumps(NEXT.pattern.replace('(?i)', ''))).replace('__JOBAGENT_SEND__', json.dumps(SUBMIT.pattern.replace('(?i)', '')))
 
 
 @dataclass
@@ -2511,7 +2523,12 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
             return path  # exact current server bytes; no fresh dispatch claimed
         if reused_existing:
             raise FillError('The existing attachment changed after its bytes were verified')
-        if loc.evaluate("e => e.tagName !== 'INPUT'"):
+        from jobagent.tools import attachment_menu
+        menu_input = attachment_menu.resolve(page, loc) if loc.evaluate(ATTACHMENT_OWNER_JS) else None
+        if menu_input is not None:
+            menu_input.evaluate("(e,label)=>e.setAttribute('data-jf-upload-label',label)", f.label)
+            loc = menu_input
+        elif loc.evaluate("e => e.tagName !== 'INPUT'"):
             # Associate the clicked control with its chooser/new input, without assuming a caption or input ID.
             choosers = []
             listener = lambda chooser: choosers.append(chooser)
