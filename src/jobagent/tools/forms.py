@@ -3304,6 +3304,13 @@ def _follow_new_tab(page: Page, before: set) -> str | None:
             except Exception:
                 pass
             if url.startswith("https://"):
+                from jobagent.tools.portal_routes import shared_credential_refusal
+                if shared_credential_refusal(url):
+                    # Optional social widgets can create a separate login tab
+                    # while the actual application advances in this one. Its
+                    # mere appearance is not permission to replace the draft
+                    # with a social account flow or use employer credentials.
+                    continue
                 page.goto(url, wait_until="domcontentloaded")
                 return url
     except Exception:
