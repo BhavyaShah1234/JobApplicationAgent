@@ -942,14 +942,20 @@ def binding_valid(field,bound,value,route_info):
 def field_packet(field):
     out=asdict(field)
     if hiring_message(field):
+        # A parser's old message is not evidence. Keep the DOM value for actual
+        # readback, but do not feed it to the writer as a suggested answer.
+        out.pop('value', None)
+        out['has_prefilled_message'] = bool(field.value)
         out['writing_policy'] = (
             'Write a personalized message to this hiring team for the current role. '
             'Adapt the supplied current-job cover-letter body when present; otherwise compose from the current JD, '
             'company research and supported applicant/resume experience. Connect specific relevant work to the role '
-            'and a concrete reason for this company. Preserve supplied facts; invent no achievements, figures or relationships. '
+            'and a concrete reason for this company. Include a concrete supported work example and explain how it relates '
+            'to a named duty of this role, rather than only listing technologies. Preserve supplied facts; invent no achievements, figures or relationships. '
             'Use direct first-person prose, without postal headers or template placeholders. '
-            'Prefer two or three short paragraphs when space permits; obey the field length and word limits. '
-            'A generic enthusiasm/mission paragraph or a message reused for another role is insufficient.')
+            'Use two short paragraphs when space permits; obey the field length and word limits. '
+            'Compose afresh rather than copying the prefilled message. A generic enthusiasm/mission paragraph or a message '
+            'reused for another role is insufficient; avoid stock openings and slogans.')
     # Exact factual matches are resolved locally. When a model is needed, it
     # receives the full available catalogue and its completeness state. A marker
     # asking for a catalogue search without an actual search tool is unusable.

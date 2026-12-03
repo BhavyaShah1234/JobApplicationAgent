@@ -70,3 +70,11 @@ def test_borrowed_cover_letters_are_not_narrative_evidence_for_this_job(tmp_path
         assert read == ([] if borrowed else [job])
     finally:
         get_settings.cache_clear()
+
+
+def test_unverified_prefilled_prose_is_not_supplied_as_a_suggested_answer():
+    field=forms.Field(1,'textarea','Message to the Hiring Team',value='Old unverified mission boilerplate')
+    packet=field_packet(field)
+    assert 'value' not in packet and packet['has_prefilled_message'] is True
+    assert 'Old unverified' not in json.dumps(packet)
+    assert field.value=='Old unverified mission boilerplate'  # actual readback is retained
