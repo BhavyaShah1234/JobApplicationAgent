@@ -113,6 +113,9 @@ def handoff_tab_allowed(requested, page, related_urls=(), *, lease=None, target_
     if entry_url is not None:
         if not H.valid_entry(entry_url) or H.conflicting_job(requested,entry_url):return False
         if H.same_entry(entry_url,page.url):return True
+        if (lease and target_id and lease.get('url')==requested and lease.get('target_id')==target_id
+                and D.origin(page.url) in lease.get('origins',[]) and H.flow_route(entry_url,page.url)):
+            return True      # a later page of the SAME declared publication, for the task/tab/origin already approved
     if H.same_posting(requested, page.url):
         return True
     current = D.origin(page.url)
@@ -235,7 +238,9 @@ def application_context(mode, url, settings=None, *, related_urls=()):
                 try:lease=json.loads(lease_path.read_text())
                 except (OSError, ValueError):lease={}
                 if not handoff_tab_allowed(url,page,related_urls,lease=lease,target_id=target_id,entry_url=entry_url):
-                    raise RuntimeError('The handoff tab belongs to a different posting; return to the requested application')
+                    from jobagent.tools.desktop_handoff import SESSION_EXPIRED_MESSAGE, session_expired
+                    raise RuntimeError(SESSION_EXPIRED_MESSAGE if session_expired(page.url) else
+                                       'The handoff tab belongs to a different posting; return to the requested application')
             if handoff:ctx.jobagent_background=True
             if view_url:ctx.jobagent_desktop_view_url=view_url
             from jobagent.tools.shadow import install

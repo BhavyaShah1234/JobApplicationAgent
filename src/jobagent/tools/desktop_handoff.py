@@ -154,3 +154,42 @@ def same_posting(requested, current):
     # Other URL schemes require an identical path and query for the first attachment.
     a,b=urlsplit(requested),urlsplit(current)
     return unquote(a.path).rstrip('/')==unquote(b.path).rstrip('/') and a.query==b.query
+
+
+# SmartRecruiters' hosted application keeps one publication page and moves the same tab on to child routes. Only routes seen in an
+# accepted native run are listed, and each is matched literally (never by prefix) below a declared, canonical publication entry.
+SMARTRECRUITERS_HOST='jobs.smartrecruiters.com'
+SR_PUBLICATION=re.compile(r'/oneclick-ui/company/[A-Za-z0-9._-]{1,80}/publication/[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}')
+SR_FLOW_STEPS=('screening',)
+SESSION_EXPIRED_MESSAGE=('The application session has expired. In the dedicated Chrome click Open application form '
+                         '(the agent does not navigate), then retry apply.')
+
+
+def _smartrecruiters(url):
+    """Split a plain public HTTPS SmartRecruiters address, or None (other host, scheme, userinfo, port or an unreadable URL)."""
+    try:
+        parts=urlsplit(url)
+        if (parts.scheme!='https' or parts.hostname!=SMARTRECRUITERS_HOST or parts.username or parts.password or
+                parts.port not in (None,443)):return None
+        return parts
+    except (ValueError,TypeError,AttributeError):return None      # urlsplit raises these for an unusable port or a non-string
+
+
+def flow_route(entry, current):
+    """Whether `current` is a known later page of the SAME declared SmartRecruiters publication.
+
+    The entry must be the canonical publication page (tenant + publication UUID). `current` must be that exact path plus one
+    literal child step from SR_FLOW_STEPS, with the query and fragment unchanged. It authorizes no other route and no other
+    publication; the caller still requires the original task, tab and origin lease."""
+    a,b=_smartrecruiters(entry),_smartrecruiters(current)
+    if not a or not b or unquote(a.path)!=a.path or unquote(b.path)!=b.path:return False
+    if (a.query,a.fragment)!=(b.query,b.fragment):return False
+    base=a.path[:-1] if a.path.endswith('/') else a.path
+    if not SR_PUBLICATION.fullmatch(base):return False
+    return any(b.path in (f'{base}/{step}',f'{base}/{step}/') for step in SR_FLOW_STEPS)
+
+
+def session_expired(url):
+    """True only for SmartRecruiters' own expired-session page. The redirect query is never read, returned or followed."""
+    parts=_smartrecruiters(url)
+    return bool(parts and parts.path in ('/oneclick-ui/session/expired','/oneclick-ui/session/expired/'))
