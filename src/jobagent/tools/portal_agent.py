@@ -79,10 +79,16 @@ SNAPSHOT_JS = r"""(epoch) => {
               options: e.tagName === 'SELECT' ? [...e.options].map(o => o.text.trim()).filter(Boolean).slice(0, 40) : null,
               chosen: e.tagName === 'SELECT' && e.selectedIndex >= 0 ? e.options[e.selectedIndex].text.trim() : null});
   });
-  const text = scope !== document ? ('ACTIVE_DIALOG: ' + scope.innerText.trim()).slice(0, 900) :
+  const priorityText =
     [...document.querySelectorAll('h1, h2, h3, [role=alert], [aria-live], .error, [class*=error i], ' +
       '[id*=error i], [data-testid*=error i], [class*=hint i], [class*=helper i], [id*=hint i], p')]
       .filter(vis).map(e => e.innerText.trim()).filter(Boolean).join(' | ').slice(0, 900);
+  // Account headers often use ordinary div/span text. Omitting that text hid
+  // the candidate's visible identity and made the model reopen My details.
+  // Keep errors/headings too; an active dialog still exclusively owns the view.
+  const text = scope !== document ? ('ACTIVE_DIALOG: ' + scope.innerText.trim()).slice(0, 900) :
+    'PAGE START: ' + (document.body?.innerText || '').trim().slice(0, 600) +
+    '\nHEADINGS AND NOTICES: ' + priorityText;
   const pw = [...scope.querySelectorAll('input[type=password]')].filter(vis).length;
   return {items: out.slice(0, 80), text, pw};
 }""".replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_AUTH_LABEL__', AUTH_LABEL_JS.rstrip(';\n')).replace('__AUTH_SCOPE__', AUTH_SCOPE_JS)
