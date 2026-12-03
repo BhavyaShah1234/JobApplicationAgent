@@ -1785,6 +1785,8 @@ def fill_custom_value(page: Page, view: PageView, f: Field, loc, answer: str) ->
         page.wait_for_timeout(600)
         same = [o for o in _owned_options(loc) if literal(o) == literal(answer)]
         option = _owned_option(loc, same[0]) if len(same) == 1 else None
+        if option is None:
+            option = _spl_literal_option(loc, answer)
         if option is not None:
             try:
                 option.click(timeout=3000)
@@ -1923,6 +1925,47 @@ def _owned_option(loc, text):
         return option
     finally:
         menu.dispose()
+
+
+def _spl_literal_option(loc, answer):
+    """An exact SPL custom-value option with a separate primary label and metadata.
+
+    The captured institution menu renders ``School name IN`` but submits the
+    literal school name. Only this named component structure is recognized;
+    metadata is never stripped from arbitrary menu text.
+
+    Args:
+        loc: Input owned by a currently custom-value-capable SPL autocomplete.
+        answer: The exact source literal to enter.
+
+    Returns:
+        One matching live option handle, or None on ambiguity/unknown layout.
+    """
+    if not loc.evaluate(CUSTOM_VALUE_OWNER_JS):return None
+    menu=_owned_menu(loc)
+    if menu is None:return None
+    try:
+        handle=menu.evaluate_handle(r'''(menu,want)=>{
+          const literal=t=>(t||'').replace(/\s+/g,' ').trim().toLowerCase();
+          const options=('''+_COMPOSED_OPTIONS_JS+r''')(menu,'spl-select-option');
+          const found=options.filter(o=>{
+            if(o.getAttribute('aria-disabled')==='true'||o.hasAttribute('disabled'))return false;
+            const value=o.getAttribute('value');
+            if(literal(value)!==literal(want)||('value' in o&&String(o.value)!==value))return false;
+            const primary=o.querySelectorAll(':scope > spl-typography-body[variant="b2"]');
+            const secondary=o.querySelectorAll(':scope > spl-typography-body[variant="b3"]');
+            if(primary.length!==1||secondary.length!==1||literal(primary[0].textContent)!==literal(want))return false;
+            if([...o.children].some(n=>n!==primary[0]&&n!==secondary[0]))return false;
+            if(o.querySelector('input,button,select,textarea,a,[contenteditable]'))return false;
+            const full=literal(primary[0].textContent+' '+secondary[0].textContent);
+            return literal(o.textContent)===full;
+          });
+          return found.length===1?found[0]:null;
+        }''',answer)
+        option=handle.as_element()
+        if option is None:handle.dispose()
+        return option
+    finally:menu.dispose()
 
 
 def discover_options(page: Page, view: PageView, log=print, *, fields=None) -> None:
