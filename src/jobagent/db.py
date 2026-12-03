@@ -1,6 +1,7 @@
 """SQLite store at state/jobs.sqlite. Tables are added as workflow steps need them."""
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -360,6 +361,22 @@ def job_for_urls(conn: sqlite3.Connection, *urls: str):
     return conn.execute(f"SELECT * FROM jobs WHERE url IN ({marks}) ORDER BY (role_id IS NULL), id LIMIT 1", tuple(seen)).fetchone()
 
 
+def create_schema(conn: sqlite3.Connection) -> None:
+    """Create whatever SCHEMA objects are missing, in one transaction: all of them or none, with one durable commit instead of
+    one per statement. A database that already has them is only read, so opening it never waits for another writer.
+
+    The write lock is taken up front (IMMEDIATE). A deferred transaction would have to upgrade its read lock at the first
+    CREATE, and SQLite refuses that at once, without the busy wait, when another worker is creating the schema."""
+    wanted = set(re.findall(r"^CREATE (?:UNIQUE )?(?:TABLE|INDEX|VIEW|TRIGGER) IF NOT EXISTS (\w+)", SCHEMA, re.M))
+    if wanted <= {r[0] for r in conn.execute("SELECT name FROM sqlite_master").fetchall()}:
+        return
+    try:
+        conn.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nCOMMIT;")
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def connect(path: Path | None = None) -> sqlite3.Connection:
     if path is None:
         from jobagent.config import get_settings
@@ -370,7 +387,7 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.create_function("jobagent_job_key", 1, job_key, deterministic=True)
     try:
-        conn.executescript(SCHEMA)
+        create_schema(conn)
         missing=[(table,column,decl) for table,column,decl in MIGRATIONS
                  if column not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}]
         if missing:
