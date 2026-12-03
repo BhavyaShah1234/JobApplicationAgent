@@ -1,3 +1,15 @@
+# Latest portal acceptance — 3 December 2026
+
+This entry supersedes the older pending descriptions below; each dated section retains its original revision and limits. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the full matrix. No application was submitted or new job document generated.
+
+**SmartRecruiters meets the bounded supervised three-level criterion.** SAP San Ramon Developer (744000155054281) reaches review 28/29 with 76 combined checks on `65d166e`. The fresh SAP Palo Alto Developer (744000156301474) run on `7102709` reaches review **84/87, all required**, with **85/85** independently read saved-history/date checks. Four jobs and both degrees are present. Its English answer now cites the complete source language/proficiency row, confirming `46daf8a` in a native run. Three optional blanks are the image/autofill target and program code. Source-tenure choices are private synthetic test inputs, not actual qualification proof.
+
+ServiceNow Senior Software Engineer (744000162575369), a different employer on SmartRecruiters, now passes corrected native screening **21/21** and **50/50** final raw-control/source/privacy checks on `4efdff9`. This joins the earlier **85/85** saved-history/date profile evidence. Government-family, other-employer history and self-funded relocation use distinct scoped native HITL replies; all four offered nondisclosure choices are selected, including the punctuated disability refusal. Its earlier mechanically complete but semantically incorrect run remains rejected. This is resumed/composite evidence across stated revisions, not one uninterrupted autonomous run or an old/new benchmark. Borrowed PDFs keep every draft never submittable.
+
+Private evidence: `outputs/verification/portal-queue-completion-20261202/sap-proficiency-current-acceptance.json`, `servicenow-final-review-chain.json`, and the linked native runs under `outputs/verification/project-status-20261129/claude-reruns/runs/`. Runtime `ccee64c` has passed the quiet fast unit tier; final release validation/deployment is still pending after a separately discovered concealed native-invalid readiness defect. Older accepted service matrices are historical acceptance, not current-image reruns.
+
+---
+
 ## SAP / SmartRecruiters continuation — 3 December 2026 UTC
 
 The first SAP role (744000155054281, San Ramon) reached native review on `1e4bb57`, with 28/29 screening fields verified; the sole blank was the optional SAP program code. The independent combined profile/screening audit passes 38/38 widget, raw-control and saved-history checks (`outputs/verification/portal-queue-completion-20261202/sap-first-role-review-chain.json`). This joins a fresh profile run to a resumed screening run; it is not an uninterrupted timing benchmark. Borrowed PDFs keep the draft non-submittable. No application was submitted.
