@@ -146,9 +146,14 @@ ONE action. Rules:
 - When the page asks for a verification code sent by email, answer code_sent (the code will be read from the inbox and
   given to you as {CODE}; for a code split over one-character boxes, fill {CODE} into the FIRST box only);
   when it says a confirmation link was emailed, answer link_sent.
-- Answer signed_in when the page clearly shows a signed-in candidate (account menu, the email, "sign out", candidate
-  home/dashboard/profile) or the application form itself with no sign-in asked. Answer no_account_needed when the
-  posting's application form needs no account at all (e.g. Lever, Greenhouse).
+- An account menu, "My career", "My profile", "My applications" or "Sign out" can be shown to SIGNED-OUT visitors.
+  Opening that menu is NOT proof of sign-in. Open its actual Profile/Account/Applications link and complete any login
+  it requests. Do not repeatedly toggle the menu when its profile link is already visible.
+- Answer signed_in only when the current page establishes the candidate's own email/name on their account/profile,
+  or shows their authenticated application identity with no login requested. If identity verification rejects your
+  claim, use the offered profile link rather than claiming success from the same public menu again.
+  Answer no_account_needed only when the actual posting's application form is open and needs no account (e.g. Lever,
+  Greenhouse); a careers home page or a list of jobs is not an application form.
 - need_human only for something a person must do that is VISIBLE on the page (a phone/SMS check, a puzzle shown
   to you); CAPTCHAs are checked separately, so never answer need_human just because a CAPTCHA script exists.
   failed when stuck.
