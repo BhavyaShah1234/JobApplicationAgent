@@ -16,6 +16,7 @@ export default function HITLNotifications({ onOpen }) {
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
+    let halted = false;     // the browser refused to show an alert: stop polling until the owner disables and enables alerts again
     let timer;
     const alerts = createHitlAlerts({
       storage: { getItem: (key) => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value) },
@@ -28,13 +29,16 @@ export default function HITLNotifications({ onOpen }) {
         // The ordinary view poll pauses in hidden tabs. Alerts intentionally keep polling while this tab is backgrounded.
         const [questions, presence] = await Promise.all([get("/api/hitl"), get("/api/presence")]);
         if (alive && Notification.permission === "granted") {
-          await alerts.update(questions, presence);
-          if (alive) setMessage("");
+          const result = await alerts.update(questions, presence);
+          if (alive && result?.failed) {
+            halted = true;
+            setMessage("This browser could not show a desktop alert. Check browser or system notification settings, then disable and enable alerts.");
+          } else if (alive) setMessage("");
         } else if (alive) setMessage("Notifications are blocked in browser settings.");
       } catch (error) {
         if (alive && error instanceof SignedOut) window.dispatchEvent(new Event("signed-out"));
         if (alive) setMessage("Alerts are paused until the dashboard reconnects.");
-      } finally { if (alive) timer = setTimeout(poll, 5000); }
+      } finally { if (alive && !halted) timer = setTimeout(poll, 5000); }
     }
     poll();
     return () => { alive = false; clearTimeout(timer); alerts.dispose(); };

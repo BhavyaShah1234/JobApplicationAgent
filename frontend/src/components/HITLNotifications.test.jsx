@@ -52,3 +52,18 @@ test("disabling alerts in another tab disables this watcher", async () => {
   fireEvent(window, new StorageEvent("storage", { key: ALERTS_ENABLED, newValue: "false" }));
   expect(await screen.findByRole("button", { name: "Enable HITL alerts" })).toBeInTheDocument();
 });
+test("a notification-constructor failure shows an accurate message, stops polling, and recovers after disable and enable", async () => {
+  vi.useFakeTimers(); Notice.permission = "granted"; localStorage.setItem(ALERTS_ENABLED, "true");
+  Notice.mockImplementation(() => { throw new Error("blocked"); });
+  const fetch = mockFetch({ "/api/hitl": [question], "/api/presence": { available: true } });
+  render(<HITLNotifications onOpen={vi.fn()} />); await act(async () => {});
+  expect(screen.getByRole("status")).toHaveTextContent("could not show a desktop alert");
+  expect(screen.getByRole("status")).not.toHaveTextContent("reconnects");
+  const calls = fetch.mock.calls.length; expect(Notice).toHaveBeenCalledTimes(1);
+  await act(async () => { vi.advanceTimersByTime(30000); });
+  expect(fetch.mock.calls.length).toBe(calls); expect(Notice).toHaveBeenCalledTimes(1);          // no 5 s error loop
+  Notice.mockImplementation(function () { this.close = vi.fn(); });
+  fireEvent.click(screen.getByRole("button", { name: "Disable HITL alerts" }));
+  await act(async () => {}); fireEvent.click(screen.getByRole("button", { name: "Enable HITL alerts" })); await act(async () => {});
+  expect(Notice).toHaveBeenCalledTimes(2); expect(screen.queryByText(/could not show/)).toBeNull();
+});

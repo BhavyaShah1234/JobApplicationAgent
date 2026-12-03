@@ -179,8 +179,9 @@ questions and start `jobagent run` up to the review screen. **It has no route th
 Desktop alerts are opt-in: click **Enable HITL alerts** in the dashboard header and allow notifications for this local site.
 Keep the dashboard open; it checks for new live requests even while another window is active. Alerts require **Available**,
 show generic text, and open `/questions` only when you click them. Polling, reloads and multiple Chrome pages are deduplicated.
-Answered requests are retired. Browser/OS notification settings, Do Not Disturb, sleeping or heavily throttled tabs can delay or
-silence alerts; this is not closed-browser/mobile push. A Chrome connection approval appears as an action-only notice: click
+Multiple new requests share one alert; it retires once none of those requests remains pending. If the browser cannot show an
+alert, polling pauses: check browser/system notification settings, then disable and enable HITL alerts to retry.
+Browser/OS notification settings, Do Not Disturb, sleeping or heavily throttled tabs can delay or silence alerts; this is not closed-browser/mobile push. A Chrome connection approval appears as an action-only notice: click
 **Allow in Chrome**, rather than answering “done” in the dashboard or terminal. A typed reply cannot grant browser access.
 
 ## ATS scoring
