@@ -113,6 +113,18 @@ class CardAudits:
         held = self.readings.get((ident, card['id']))
         return dict(held['values']) if held and held['summary'] == card['summary'] and card['known'] else None
 
+    def observe(self, ident, info):
+        """Permanently drop readings whose card is now absent, changed or unrecognised among the closed cards.
+
+        A card seen in edit state (or gone) may come back as the same node with the same year-only summary but another
+        month, so its earlier full-date reading is never revived.
+        """
+        current = {c['id']: c for c in info.get('cards', [])}
+        for held in [k for k in self.readings if k[0] == ident]:
+            card = current.get(held[1])
+            if card is None or not card['known'] or card['summary'] != self.readings[held]['summary']:
+                del self.readings[held]
+
     def cards(self, ident, info):
         """Read every saved entry; one missing or changed card invalidates the set."""
         cards = info.get('cards', [])

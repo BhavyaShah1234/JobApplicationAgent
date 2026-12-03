@@ -11,8 +11,10 @@ node in the same section is never touched.
 
 Captured collapsed cards show years only. Owned Edit/Cancel inspections read full dates from the saved editor before a
 record is adopted; a year is never treated as proof of a month. Unknown cards still block. Nothing here clicks Submit,
-Next or a data-containing row's Delete. Recognized empty rows that keep the completed section invalid can be removed once,
-after source records are verified; those source records are inspected again afterwards. No editor control reaches a model.
+Next or a data-containing row's Delete. Once per section, an unbound editor that stays completely empty can be cancelled
+when every source summary is already saved. The original set of recognized empty rows (left by that Cancel, or keeping the
+completed section invalid) can be removed after source records are verified; those records are inspected again afterwards.
+A Cancel is prevented if the editor's controls change before the click is delivered. No editor control reaches a model.
 """
 import json
 import re
@@ -46,6 +48,7 @@ RECORD_ID = re.compile(r'/answer/\d+$')
 ACTION_TIMEOUT_S = 8.0
 SETTLE_S = 1.0          # how long a newly opened editor, or the entries after a Save, must read the same
 UNMAPPED = ('the saved entry has a card shape that has not been captured and mapped yet, so what it holds cannot be verified')
+AUDITS_PER_RECORD = 3   # full inspections of one record per section, plus one more for every empty row removed there
 
 # Whether a node still sits in the very editor that was pinned (reader node identity, not a section or a position).
 SAME_EDITOR_JS = r'''(e, [entity, editor]) => {
@@ -91,6 +94,45 @@ GUARD_OFF_JS = r'''() => {
   guard.targets.forEach(t => t.removeEventListener('submit', guard.fn, true));
   window.__jobagentSdkGuard = null;
   return guard.hit;
+}'''
+
+# Every native control of the pinned editor, through shadow roots, as one comparable string; null when the editor is no
+# longer that node, or (blank) when a control the reader mapped holds anything. Unmapped internals (a closed date popup)
+# are not assumed empty, only required to stay exactly as they were.
+EDITOR_STATE_JS = r'''(e,[entity,editor,blank])=>{
+  if(!e.isConnected||e.type!=='button'||e.form||e.disabled||e.getAttribute('aria-disabled')==='true')return null;
+  const form=e.getRootNode().host?.closest('oc-'+entity+'-edit-form'),reg=window.__jobagentFieldNodes;
+  if(!form||!reg||reg.epoch+':'+reg.ids.get(form)!==editor)return null;
+  const found=[];let filled=false;
+  const visit=n=>{
+    if(n.matches('input,textarea,select,[contenteditable]')&&!['button','submit','reset','image'].includes(n.type)){
+      const toggle=n.type==='checkbox'||n.type==='radio';
+      const value=toggle?String(n.checked):n.matches('input,textarea,select')?String(n.value):String(n.textContent);
+      if(n.hasAttribute('data-jf')&&(toggle?n.checked:value.trim()))filled=true;
+      found.push([n.localName,n.type||'',value]);
+    }
+    const root=(window.__jobagentRoot&&window.__jobagentRoot(n))||n.shadowRoot;
+    if(root)for(const child of root.children)visit(child);
+    for(const child of n.children)visit(child);
+  };
+  visit(form);
+  return blank&&filled?null:JSON.stringify(found);
+}'''
+CANCEL_GUARD_ON_JS = r'''(e,[entity,editor,blank,expected])=>{
+  const read=(''' + EDITOR_STATE_JS + r''');
+  const guard={element:e,blocked:false};
+  guard.fn=event=>{
+    if(guard.blocked||read(e,[entity,editor,blank])!==expected){
+      guard.blocked=true;event.preventDefault();event.stopImmediatePropagation();
+    }
+  };
+  for(const name of ['pointerdown','mousedown','pointerup','mouseup','click'])e.addEventListener(name,guard.fn,true);
+  window.__jobagentCancelGuard=guard;
+}'''
+CANCEL_GUARD_OFF_JS = r'''()=>{
+  const guard=window.__jobagentCancelGuard;if(!guard)return null;
+  for(const name of ['pointerdown','mousedown','pointerup','mouseup','click'])guard.element.removeEventListener(name,guard.fn,true);
+  window.__jobagentCancelGuard=null;return guard.blocked;
 }'''
 
 EMPTY_CLICK_ON_JS = r'''(e,entity)=>{
@@ -276,6 +318,42 @@ def unexpected_values(drafts, values):
     return found
 
 
+def editor_contents(view, info):
+    """A comparable reading of a section's single open editor, or None when there is not exactly one."""
+    if info['editors'] != 1 or not info['editor_id']:
+        return None
+    return (info['editor_id'], tuple((f.sdk_role, f.value, bool(f.invalid)) for f in view.fields
+                                     if f.sdk == info['key'] and f.frame == info['frame']),
+            tuple(info['missing_roles']), info['unread_editor_controls'])
+
+
+def blank_editor(view, info, editor):
+    """Whether the section's only editor is that node, fully mapped, cancellable and empty in every role control."""
+    if info['editors'] != 1 or not editor or info['editor_id'] != editor:
+        return False
+    if info['problems'] or info['unread_editor_controls'] or info['missing_roles']:
+        return False
+    drafts = [f for f in view.fields if f.sdk == info['key'] and f.frame == info['frame']]
+    if not drafts or len({f.sdk_role for f in drafts}) != len(drafts) or any(f.value for f in drafts):
+        return False
+    return bool(info.get('cancel_safe') and info.get('cancel_enabled'))
+
+
+def sources_summarised(info, targets):
+    """Whether the closed cards are, one to one by year-only summary, all the source records (not a full-date proof)."""
+    cards = info.get('cards', [])
+    if not targets or len(cards) != len(info['saved']):
+        return False
+    candidates = []
+    for card in cards:
+        hits = [rid for rid, values in targets.items()
+                if card['known'] and summary_matches(info['entity'], card['summary'], values)]
+        if len(hits) != 1:
+            return False
+        candidates.extend(hits)
+    return len(candidates) == len(set(candidates)) and set(candidates) == set(targets)
+
+
 def attribute(cards, targets):
     """The record ids the saved cards hold, or None when a card matches no record, several, or one already accounted for."""
     held = set()
@@ -302,9 +380,11 @@ class SdkRecords:
         self.receipts = {}      # (step, key) -> record ids whose saved card was verified
         self.actions = 0        # fills and clicks; extends the filler's round budget
         self.audits = CardAudits()
-        self.blank_cancelled=set()
-        self.empty_delete_counts=Counter()
-        self.empty_delete_limits={}
+        self.blank_cancelled = set()    # (step, key): one empty-editor Cancel per section, whatever node appears later
+        self.empty_original = {}        # (step, key) -> node ids of the first set of empty rows eligible for removal
+        self.empty_deleted = {}         # (step, key) -> node ids a Delete was dispatched for
+        self.saved_once = {}            # (step, key) -> record ids whose one Save produced one more entry
+        self.audit_counts = Counter()   # (step, key, record id) -> inspections opened
 
     @staticmethod
     def excluded(f):
@@ -360,6 +440,7 @@ class SdkRecords:
         """
         self._bindings(page, filler.step)
         self._step = filler.step
+        self._observe(view)
         if pending_resume:
             return False
         counts = Counter(info['key'] for info in view.sdk)
@@ -430,9 +511,14 @@ class SdkRecords:
             if held is None:
                 self._fail(filler, ident, 'the saved cards cannot each be attributed to one distinct source record')
                 continue
+            if self.saved_once.get(ident, set()) - held:
+                self._fail(filler, ident, 'a record saved once here is not among the verified cards; it is not added again')
+                continue
             self.receipts[ident] = held
             remaining = [r for r in targets if r not in held]
-            if (not remaining and info.get('empty_entries') and (info['validation_messages'] or ident in self.empty_delete_limits)
+            original = self.empty_original.get(ident, set()) - self.empty_deleted.get(ident, set())
+            pending = any(c['id'] in original for c in info.get('empty_cards', []))
+            if (not remaining and info.get('empty_entries') and (info['validation_messages'] or pending)
                     and not any(i['editors'] for i in view.sdk)):
                 if self._remove_empty(filler,page,live,view,info,ident):return True
                 continue
@@ -444,38 +530,59 @@ class SdkRecords:
         return False
 
     def _cancel_blank_editor(self,filler,page,live,view,info,ident,targets):
-        """Cancel an empty validation-expanded editor only when all source summaries already exist."""
-        drafts=[f for f in view.fields if f.sdk==info['key'] and f.frame==info['frame']]
-        if not targets or not drafts or info['problems'] or info['unread_editor_controls'] or info['missing_roles']:
+        """Cancel an empty validation-expanded editor only when all source summaries already exist.
+
+        The same editor must read empty for the settle period, again immediately before the click, and when the click is
+        delivered. Returns False without a failure when the editor was never eligible.
+        """
+        editor = info['editor_id']
+
+        def empty(view, now):
+            """The unchanged-and-empty reading of this editor and its section's cards, or None."""
+            if not blank_editor(view, now, editor) or not sources_summarised(now, targets):
+                return None
+            return repr((editor_contents(view, now), now['cards']))
+        first = empty(view, info)
+        if first is None:
             return False
-        if any(f.value for f in drafts) or not(info.get('cancel_safe') and info.get('cancel_enabled')):return False
-        candidates=[]
-        for card in info.get('cards',[]):
-            hits=[rid for rid,values in targets.items() if card['known'] and summary_matches(info['entity'],card['summary'],values)]
-            if len(hits)!=1:return False
-            candidates.extend(hits)
-        if len(candidates)!=len(set(candidates)) or set(candidates)!=set(targets):return False
-        token=(ident,info['editor_id'])
-        if token in self.blank_cancelled:return self._fail(filler,ident,'the empty editor was already cancelled once')
-        self.blank_cancelled.add(token)
-        before=[c['summary'] for c in info.get('cards',[])]
-        if not self._dispatch(filler,ident,view,info,'cancel',info['editor_id']):return False
-        _,closed=self._wait(page,live,info,self._settled(lambda _,i:repr(i.get('cards')) if not i['editors'] else None))
-        if closed is None or [c['summary'] for c in closed.get('cards',[])]!=before:
-            return self._fail(filler,ident,'the saved summaries changed while cancelling the empty editor; not retried')
-        filler.events.append({'event':'sdk_empty_validation_editor_cancelled','section':info['key']})
+        if ident in self.blank_cancelled:
+            return self._fail(filler, ident, 'an empty editor in this section was already cancelled once; another is not '
+                                             'cancelled')
+        view, ready = self._wait(page, live, info, self._settled(empty))
+        if ready is None:
+            return self._fail(filler, ident, 'the unbound editor did not stay empty and unchanged; it was not cancelled')
+        settled = empty(view, ready)
+        baseline = self._editor_state(view, ready, editor, True)
+        view = live.capture()
+        now = self._current(view, ready)
+        if baseline is None or now is None or empty(view, now) != settled:
+            return self._fail(filler, ident, 'the unbound editor did not stay empty and unchanged; it was not cancelled')
+        self.blank_cancelled.add(ident)
+        before = [c['summary'] for c in now['cards']]
+        if not self._dispatch(filler, ident, view, now, 'cancel', editor, unchanged=baseline, blank=True):
+            return False
+        _, closed = self._wait(page, live, info, self._settled(
+            lambda _, i: repr((i['cards'], i['empty_cards'], i['saved'])) if not i['editors'] else None))
+        if closed is None or [c['summary'] for c in closed['cards']] != before or len(closed['saved']) != len(before):
+            return self._fail(filler, ident, 'the saved summaries changed while cancelling the empty editor; not retried')
+        if closed['empty_cards']:
+            # Eligible for removal even if the validation summary cleared; rows appearing later are not added to this set.
+            self.empty_original.setdefault(ident, {c['id'] for c in closed['empty_cards']})
+        filler.events.append({'event': 'sdk_empty_validation_editor_cancelled', 'section': info['key']})
         return True
 
     def _remove_empty(self,filler,page,live,view,info,ident):
-        """Remove one verified-empty invalid row, then invalidate full-date audits for a fresh check."""
+        """Remove one row of the original verified-empty set, then invalidate full-date audits for a fresh check."""
         cards=info.get('empty_cards',[])
-        limit=self.empty_delete_limits.setdefault(ident,len(cards))
-        if not cards or len(cards)!=info['empty_entries'] or self.empty_delete_counts[ident]>=limit:
+        original=self.empty_original.setdefault(ident,{c['id'] for c in cards})
+        deleted=self.empty_deleted.setdefault(ident,set())
+        pending=[c for c in cards if c['id'] in original-deleted]
+        if not pending or len(cards)!=info['empty_entries']:
             return self._fail(filler,ident,'the invalid empty-row cleanup did not converge; nothing more was deleted')
-        empty=cards[0]
+        empty=pending[0]
         if not(empty['delete_safe'] and empty['delete_enabled']):
             return self._fail(filler,ident,'the invalid empty row has no owned local Delete; nothing was deleted')
-        self.empty_delete_counts[ident]+=1
+        deleted.add(empty['id'])
         before=[c['summary'] for c in info.get('cards',[])];handle=None
         try:
             handle=empty_delete_target(view,info,empty);handle.evaluate(GUARD_ON_JS)
@@ -518,6 +625,9 @@ class SdkRecords:
             matches=[rid for rid,values in targets.items() if card['known'] and summary_matches(info['entity'],card['summary'],values)]
             if len(matches)!=1 or not(card['edit_safe'] and card['edit_enabled']):return False
             record=matches[0]
+            if self.audit_counts[(*ident,record)]>=AUDITS_PER_RECORD+len(self.empty_deleted.get(ident,())):
+                return self._fail(filler,ident,'a saved card kept losing its full reading; it is not inspected again')
+            self.audit_counts[(*ident,record)]+=1
             held={'record':record,'position':list(targets).index(record)+1,'editor':'','summary':card['summary'],
                   'before':[(c['id'],c['summary']) for c in cards],'id':card['id']}
             self.audits.open[ident]=held  # one attempt, recorded before dispatch
@@ -531,9 +641,22 @@ class SdkRecords:
             except (PlaywrightError,forms.FillError) as exc:
                 self._fail(filler,ident,f'the saved-card inspection could not open ({type(exc).__name__}); not retried')
                 return False
-            after,opened=self._wait(page,live,info,self._settled(lambda _,i:i['editor_id'] if i['editors']==1 else None))
+            def loaded(view, now, values=targets[record]):
+                """Wait for every nonempty sourced component, then require stable editor contents.
+
+                An optional saved location may legitimately be empty; its strict
+                source comparison and explicit limitation are handled by the audit.
+                """
+                shown = {f.sdk_role: f.value for f in view.fields if f.sdk == now['key'] and f.frame == now['frame']}
+                needed = {role for role, value in values.items() if value and role != 'location'}
+                if (now['problems'] or now['unread_editor_controls'] or not shown
+                        or any(role not in shown or not shown[role].strip() for role in needed)):
+                    return None
+                return editor_contents(view, now)
+            after,opened=self._wait(page,live,info,self._settled(loaded))
             if opened is None:
-                self._fail(filler,ident,'no single saved editor appeared after Edit; not clicked again');return False
+                self._fail(filler,ident,'no single saved editor with settled values appeared after Edit; nothing was typed, '
+                                        'saved or clicked again');return False
             held['editor']=opened['editor_id'];self._bindings(page,filler.step)
             filler.events.append({'event':'sdk_card_inspection_opened','section':info['key'],'record':held['position']})
             return True
@@ -566,7 +689,12 @@ class SdkRecords:
             return self._fail(filler,ident,'the inspected editor has no owned local Cancel; nothing was saved')
         readback={role:f.value for role,f in by_role.items()}
         if readback.get('current')=='checked':readback['end']='Present'
-        if not self._dispatch(filler,ident,view,info,'cancel',held['editor']):return False
+        # Cancel discards what the editor holds: pin its state, prove it still reads as above, and guard the click.
+        baseline=self._editor_state(view,info,held['editor'],False)
+        fresh=live.capture();now=self._current(fresh,info)
+        if baseline is None or now is None or editor_contents(fresh,now)!=editor_contents(view,info):
+            return self._fail(filler,ident,'the inspected editor changed while it was read; it was not cancelled')
+        if not self._dispatch(filler,ident,fresh,now,'cancel',held['editor'],unchanged=baseline):return False
         after,closed=self._wait(page,live,info,self._settled(lambda _,i:repr(i.get('cards')) if not i['editors'] else None))
         if closed is None:return self._fail(filler,ident,'the saved editor did not close after one Cancel; not retried')
         cards=closed.get('cards',[])
@@ -601,6 +729,7 @@ class SdkRecords:
         started = time.monotonic()
         while True:
             view = live.capture()
+            self._observe(view)
             now = self._current(view, info)
             if now is not None and ready(view, now):
                 return view, now
@@ -608,8 +737,27 @@ class SdkRecords:
                 return view, None
             page.wait_for_timeout(150)
 
-    def _dispatch(self, filler, ident, view, info, kind, editor=''):
-        """Click one owned local action exactly once, re-verified on the live element and inside a submit guard."""
+    def _observe(self, view):
+        """Invalidate cached full readings contradicted by what the sections show now."""
+        for info in view.sdk:
+            self.audits.observe((getattr(self, '_step', 0), info['key']), info)
+
+    def _editor_state(self, view, info, editor, blank):
+        """The live control state of the pinned editor through its owned Cancel, or None when it cannot be vouched for."""
+        try:
+            selector = f'[data-jf-sdk-action={json.dumps(info["key"] + ":cancel")}]'
+            target = field_element(view.frames[info['frame']], selector)
+            if target.count() != 1:
+                return None
+            return target.element_handle(timeout=2000).evaluate(EDITOR_STATE_JS, [info['entity'], editor, blank])
+        except PlaywrightError:
+            return None
+
+    def _dispatch(self, filler, ident, view, info, kind, editor='', unchanged=None, blank=False):
+        """Click one owned local action exactly once, re-verified on the live element and inside a submit guard.
+
+        With `unchanged` (a Cancel), the editor's control state must still equal it before the click and at its delivery.
+        """
         action = info['key'] + ':' + kind
         handle = None
         try:
@@ -621,7 +769,11 @@ class SdkRecords:
             problem = handle.evaluate(ACTION_CHECK_JS, [info['entity'], kind, action, editor])
             if problem:
                 return self._fail(filler, ident, f'{kind} was not clicked: {problem}')
+            if unchanged is not None and handle.evaluate(EDITOR_STATE_JS, [info['entity'], editor, blank]) != unchanged:
+                return self._fail(filler, ident, f'the editor changed before {kind}; nothing was clicked')
             handle.evaluate(GUARD_ON_JS)
+            if unchanged is not None:
+                handle.evaluate(CANCEL_GUARD_ON_JS, [info['entity'], editor, blank, unchanged])
         except PlaywrightError as exc:
             if handle is not None:
                 try:
@@ -629,12 +781,17 @@ class SdkRecords:
                 except PlaywrightError:
                     pass
             return self._fail(filler, ident, f'the {kind} action could not be prepared ({type(exc).__name__}); not clicked')
-        error = None
+        error, prevented = None, False
         try:
             handle.click(timeout=3000)
         except PlaywrightError as exc:
             error = type(exc).__name__
         finally:
+            if unchanged is not None:
+                try:
+                    prevented = frame.evaluate(CANCEL_GUARD_OFF_JS)
+                except PlaywrightError:
+                    prevented = None
             try:
                 submitted = frame.evaluate(GUARD_OFF_JS)
             except PlaywrightError:
@@ -642,7 +799,10 @@ class SdkRecords:
         self.actions += 1               # even a failed click may have dispatched
         if submitted:
             return self._fail(filler, ident, f'the {kind} click tried to submit a form; the submission was cancelled')
-        if error or submitted is None:
+        if prevented:
+            return self._fail(filler, ident, f'the editor changed before the click; {kind} was prevented and nothing in it '
+                                             'was discarded')
+        if error or submitted is None or prevented is None:
             return self._fail(filler, ident, f'the effect of the {kind} click is unknown'
                                              f'{" (" + error + ")" if error else ""}; it was not retried')
         return True
@@ -796,9 +956,15 @@ class SdkRecords:
                                              f'one more saved entry (from {before}, now {len(now["saved"])}); nothing is '
                                              'clicked again or added')
         self.intent.pop(ident)
+        self.saved_once.setdefault(ident, set()).add(record[0])
         self._bindings(page, filler.step)
         cards, error = self._cards(page, after, closed)
         if cards is None:
+            if not error and any(other['editors'] for other in after.sdk if other['key'] != closed['key']):
+                # Not verified yet: step() inspects it once no other editor is open, and verify() blocks until then.
+                filler.events.append({'event': 'sdk_post_save_inspection_deferred', 'section': info['key'],
+                                      'record': record[1]})
+                return True
             if not error and self._begin_audit(filler,page,live,after,closed,ident,targets):return True
             if ident in self.failed:return False
             filler.events.append({'event': 'sdk_saved_entry_unmapped', 'section': info['key'], 'record': record[1],
@@ -820,6 +986,7 @@ class SdkRecords:
         """
         blockers = []
         self._step=step
+        self._observe(view)
         for info in view.sdk:
             ident, entity = (step, info['key']), info['entity']
             name = self.label(ident)
@@ -849,7 +1016,9 @@ class SdkRecords:
         """Report saved components using full reopened readbacks and the current card.
 
         A collapsed year is never reported as a verified month. A changed or
-        unknown card remains a blocker even when it used to be verified.
+        unknown card remains a blocker even when it used to be verified. Each
+        individually verified, uniquely attributed card is reported even while
+        another card of its section is not; the blockers stay all-or-nothing.
 
         Args:
             step: The filler's current step identifier.
@@ -869,11 +1038,21 @@ class SdkRecords:
             checked={rid:record_values(entity,row) for rid,row in records.items()}
             targets=self._targets(ident,checked)
             cards,error=self._cards(None,view,info)
-            if error or cards is None or attribute(cards,targets) is None:continue
-            for card in cards:
-                matches=[rid for rid,values in targets.items() if card_matches(card,values)]
-                if len(matches)!=1:continue
-                rid=matches[0];position=list(records).index(rid)+1
+            if error:continue
+            unread=[]
+            if cards is None:
+                if self.card_reader is not unmapped_cards:continue
+                readings=[(c,self.audits.cached(ident,c)) for c in info.get('cards',[])]
+                cards=[values for _,values in readings if values is not None]
+                unread=[c['summary'] for c,values in readings if values is None]
+            hits=[[rid for rid,values in targets.items() if card_matches(card,values)] for card in cards]
+            claimed=Counter(rid for matches in hits for rid in matches)
+            for card,matches in zip(cards,hits):
+                if len(matches)!=1 or claimed[matches[0]]!=1:continue
+                rid=matches[0]
+                # An uninspected card that could be the same record leaves the attribution ambiguous.
+                if any(summary_matches(entity,summary,targets[rid]) for summary in unread):continue
+                position=list(records).index(rid)+1
                 for role,shown in card.items():
                     found=records[rid].get(role) or (records[rid].get('end') if role=='current' else []) or []
                     answer='Present' if role=='end' and targets[rid].get('current')=='checked' else targets[rid].get(role,'')
