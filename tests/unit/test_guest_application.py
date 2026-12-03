@@ -82,6 +82,8 @@ class F:
     ("text", "Your name:", "name"), ("text", "Given name", "name"), ("text", "Family name", "name"), ("text", "Legal Name", "name"),
     ("text", "Company name", ""), ("text", "School name", ""), ("text", "Preferred pronouns", ""),
     ("email", "Contact", "email"), ("text", "E-mail address", "email"), ("text", "Email", "email"),
+    ("checkbox", "Email notifications", ""), ("radio", "Email", ""), ("select", "Email", ""),
+    ("combobox", "Email", ""), ("textarea", "Email", ""),
     ("file", "Resume/CV", "doc"), ("file", "Cover letter", "doc"), ("file", "Attach", "doc"), ("file", "", "doc"),
     ("file", "Profile photo", ""), ("file", "Company logo", ""), ("file", "Headshot image", ""),
     ("tel", "Phone", ""), ("select", "Country", ""),
@@ -357,3 +359,10 @@ def test_the_code_guard_reads_only_the_candidate_bearing_frames(site, monkeypatc
     body = LEVER.replace("</form>", f'<iframe src="{RECAPTCHA}" width="304" height="78" title="reCAPTCHA"></iframe></form>')
     assert ask(site, body)[0]
     assert not any(u.startswith("https://www.google.com/recaptcha/") for u in seen)
+
+
+def test_email_notification_checkbox_cannot_replace_candidate_email(site):
+    body = LEVER.replace(lab("Email", "email"), lab("Email notifications", "checkbox"))
+    ok, reason = ask(site, body)
+    assert not ok and "name and email" in reason
+    assert ask(site, LEVER)[0]

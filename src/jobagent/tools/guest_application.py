@@ -87,7 +87,7 @@ def _role(field) -> str:
     label = (field.label or "").strip()
     if field.kind == "file":
         return "doc" if (_DOC.search(label) or not label) and not _NOT_DOC.search(label) else ""
-    if field.kind == "email" or _EMAIL.search(label):
+    if field.kind == "email" or (field.kind in ("text", "") and _EMAIL.search(label)):
         return "email"
     if field.kind in ("text", "") and _NAME.search(label):
         return "name"
