@@ -183,6 +183,7 @@ questions and start `jobagent run` up to the review screen. **It has no route th
 `DASHBOARD_READ_ONLY=1` for a view-only dashboard, or an empty `DASHBOARD_PORT` to turn it off. Phone use: [`docs/steps/19-phone.md`](docs/steps/19-phone.md).
 
 Desktop alerts are opt-in: click **Enable HITL alerts** in the dashboard header and allow notifications for this local site.
+The status line explains blocked permission, insecure addresses, Away and refused alerts. After granting permission, use **Send test alert** and confirm that you see it on your desktop; Chrome reporting it shown does not prove OS delivery.
 Keep the dashboard open; it checks for new live requests even while another window is active. Alerts require **Available**,
 show generic text, and open `/questions` only when you click them. Polling, reloads and multiple Chrome pages are deduplicated.
 Multiple new requests share one alert; it retires once none of those requests remains pending. If the browser cannot show an

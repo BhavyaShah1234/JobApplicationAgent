@@ -67,3 +67,142 @@ test("a notification-constructor failure shows an accurate message, stops pollin
   await act(async () => {}); fireEvent.click(screen.getByRole("button", { name: "Enable HITL alerts" })); await act(async () => {});
   expect(Notice).toHaveBeenCalledTimes(2); expect(screen.queryByText(/could not show/)).toBeNull();
 });
+
+// --- delivery diagnostics: honest status, a labelled test alert, and permission changes without a reload ------------------------------
+const granted = () => { Notice.permission = "granted"; localStorage.setItem(ALERTS_ENABLED, "true"); };
+const statusText = () => screen.getByRole("status").textContent;
+
+test("the test alert is a labelled diagnostic: generic text, no request, nothing stored, and success never claims delivery", async () => {
+  vi.useFakeTimers(); Notice.permission = "granted";
+  const fetch = mockFetch({ "/api/hitl": [question], "/api/presence": { available: true } });
+  render(<HITLNotifications onOpen={vi.fn()} />); await act(async () => {});
+  fireEvent.click(screen.getByRole("button", { name: "Send test alert" }));
+  expect(Notice).toHaveBeenCalledTimes(1);
+  const [title, options] = Notice.mock.calls[0];
+  expect(title).toBe("Job agent test alert"); expect(options.body).toMatch(/test from the dashboard.*No application is waiting/);
+  expect(JSON.stringify(Notice.mock.calls)).not.toContain("private");
+  expect(fetch).not.toHaveBeenCalled();                                   // alerts are off: a test must not start polling or read requests
+  expect(localStorage.getItem("jobagent.hitl.alerts.seen.v1")).toBeNull();  // and must not enter the once-per-request memory
+  expect(statusText()).toMatch(/Waiting for Chrome/);
+  await act(async () => { Notice.mock.instances[0].onshow(); });
+  expect(statusText()).toMatch(/Please confirm you saw it on your desktop/);
+  expect(statusText()).not.toMatch(/delivered|confirmed/i);                // the browser's onshow is not proof of display
+  await act(async () => { Notice.mock.instances[0].onclick(); });
+  expect(statusText()).toMatch(/Delivery confirmed on your side/); expect(Notice.mock.instances[0].close).toHaveBeenCalled();
+});
+
+test("a test alert that Chrome never reports shown says so, and a refused one gives the system-settings hint", async () => {
+  vi.useFakeTimers(); Notice.permission = "granted";
+  mockFetch({ "/api/hitl": [], "/api/presence": { available: true } });
+  render(<HITLNotifications onOpen={vi.fn()} />); await act(async () => {});
+  fireEvent.click(screen.getByRole("button", { name: "Send test alert" }));
+  await act(async () => { vi.advanceTimersByTime(4100); });
+  expect(statusText()).toMatch(/has not reported showing.*Do Not Disturb/);
+  fireEvent.click(screen.getByRole("button", { name: "Send test alert" }));
+  await act(async () => { Notice.mock.instances[1].onerror(); });
+  expect(statusText()).toMatch(/could not show the test alert.*system notification settings/);
+  Notice.mockImplementation(() => { throw new Error("blocked"); });
+  fireEvent.click(screen.getByRole("button", { name: "Send test alert" }));
+  expect(statusText()).toMatch(/could not show the test alert/);
+});
+
+test("the test button exists only once the owner has granted permission", async () => {
+  mockFetch({ "/api/hitl": [], "/api/presence": { available: true } });
+  render(<HITLNotifications onOpen={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: "Send test alert" })).toBeNull();     // default permission: never prompt from here
+  expect(Notice.requestPermission).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Enable HITL alerts" }));
+  expect(await screen.findByRole("button", { name: "Send test alert" })).toBeInTheDocument();
+});
+
+test("the status line explains Away, an insecure address, a denied site and a missing browser API", async () => {
+  granted(); mockFetch({ "/api/hitl": [question], "/api/presence": { available: false } });
+  const view = render(<HITLNotifications onOpen={vi.fn()} />);
+  await waitFor(() => expect(statusText()).toMatch(/paused while you are Away.*Available/));
+  expect(Notice).not.toHaveBeenCalled();                                              // Away: described, and still silent
+  view.unmount(); await act(async () => {});
+  Object.defineProperty(window, "isSecureContext", { value: false, configurable: true });
+  render(<HITLNotifications onOpen={vi.fn()} />); await act(async () => {});
+  expect(statusText()).toMatch(/https or localhost/);
+  Object.defineProperty(window, "isSecureContext", { value: true, configurable: true });
+});
+
+test("a permission change made in Chrome's site settings is noticed without reloading", async () => {
+  let handle;
+  vi.stubGlobal("navigator", { ...navigator, locks: undefined,
+    permissions: { query: vi.fn(async () => (handle = { onchange: null })) } });
+  Notice.permission = "granted"; mockFetch({ "/api/hitl": [], "/api/presence": { available: true } });
+  render(<HITLNotifications onOpen={vi.fn()} />); await act(async () => {});
+  expect(screen.getByRole("button", { name: "Send test alert" })).toBeInTheDocument();
+  Notice.permission = "denied"; await act(async () => { handle.onchange(); });
+  expect(screen.queryByRole("button", { name: "Send test alert" })).toBeNull();
+  expect(statusText()).toMatch(/blocked for this site.*site settings/);
+});
+
+test("without the Notification API the owner is told plainly", () => {
+  vi.stubGlobal("Notification", undefined);
+  render(<HITLNotifications onOpen={vi.fn()} />);
+  expect(screen.getByText(/unavailable in this browser/)).toBeInTheDocument();
+});
+
+// --- transitions AFTER a diagnostic: a lingering test result must never hide a current blocker -----------------------------------------
+function permissionHandle() {
+  let handle; vi.stubGlobal("navigator", { ...navigator, locks: undefined, permissions: { query: vi.fn(async () => (handle = { onchange: null })) } });
+  return () => handle;
+}
+
+test("a successful test result does not hide a permission that is revoked afterwards", async () => {
+  const handle = permissionHandle(); Notice.permission = "granted";
+  mockFetch({ "/api/hitl": [], "/api/presence": { available: true } });
+  render(<HITLNotifications onOpen={vi.fn()} />); await act(async () => {});
+  fireEvent.click(screen.getByRole("button", { name: "Send test alert" }));
+  await act(async () => { Notice.mock.instances[0].onshow(); });
+  expect(statusText()).toMatch(/Chrome reports the test alert was shown/);
+  Notice.permission = "denied"; await act(async () => { handle().onchange(); });
+  expect(screen.getByRole("status")).toHaveAttribute("data-alert-status", "denied");
+  expect(statusText()).toMatch(/blocked for this site.*site settings/);
+  expect(statusText()).not.toMatch(/reports the test alert was shown/);          // the old result no longer describes the situation
+  expect(screen.queryByRole("button", { name: "Send test alert" })).toBeNull();
+});
+
+test("Away is shown beside the last test result, and clears when Available again", async () => {
+  vi.useFakeTimers(); granted();
+  let available = true; mockFetch({ "/api/hitl": [], "/api/presence": () => ({ available }) });
+  render(<HITLNotifications onOpen={vi.fn()} />); await act(async () => {});
+  fireEvent.click(screen.getByRole("button", { name: "Send test alert" }));
+  await act(async () => { Notice.mock.instances[0].onshow(); });
+  available = false; await act(async () => { vi.advanceTimersByTime(5000); });
+  expect(screen.getByRole("status")).toHaveAttribute("data-alert-status", "away");
+  expect(statusText()).toMatch(/paused while you are Away.*Available/);
+  expect(statusText()).toMatch(/reports the test alert was shown/);               // the test result is still true and stays visible
+  available = true; await act(async () => { vi.advanceTimersByTime(5000); });
+  expect(screen.getByRole("status")).toHaveAttribute("data-alert-status", "on");
+  expect(statusText()).not.toMatch(/Away/);
+});
+
+test("a refused real alert keeps its explanation next to the test result", async () => {
+  vi.useFakeTimers(); granted();
+  mockFetch({ "/api/hitl": [question], "/api/presence": { available: true } });
+  Notice.mockImplementationOnce(() => { throw new Error("blocked"); });          // the first constructor call is the real request alert
+  render(<HITLNotifications onOpen={vi.fn()} />); await act(async () => {});
+  expect(statusText()).toMatch(/could not show a desktop alert/);
+  fireEvent.click(screen.getByRole("button", { name: "Send test alert" }));
+  await act(async () => { Notice.mock.instances[Notice.mock.instances.length - 1].onshow(); });
+  expect(statusText()).toMatch(/could not show a desktop alert/);                 // not replaced by the test result
+  expect(statusText()).toMatch(/reports the test alert was shown/);
+});
+
+test("a replaced or abandoned test alert can no longer change the status or stays open", async () => {
+  vi.useFakeTimers(); Notice.permission = "granted";
+  mockFetch({ "/api/hitl": [], "/api/presence": { available: true } });
+  const view = render(<HITLNotifications onOpen={vi.fn()} />); await act(async () => {});
+  fireEvent.click(screen.getByRole("button", { name: "Send test alert" }));
+  const first = Notice.mock.instances[0];
+  fireEvent.click(screen.getByRole("button", { name: "Send test alert" }));
+  expect(first.close).toHaveBeenCalled(); expect(first.onshow).toBeNull(); expect(first.onerror).toBeNull(); expect(first.onclick).toBeNull();
+  await act(async () => { Notice.mock.instances[1].onshow(); });
+  expect(statusText()).toMatch(/reports the test alert was shown/);
+  const second = Notice.mock.instances[1];
+  view.unmount();
+  expect(second.close).toHaveBeenCalled(); expect(second.onshow).toBeNull();      // nothing can call back into an unmounted component
+});
