@@ -29,6 +29,7 @@ from jobagent.tools.shadow import field_element
 
 from .facts import entity_scope, key, norm
 from .sdk_cards import CardAudits, edit_target, empty_delete_target, summary_matches
+from . import sdk_confirmation
 
 ENTITIES = ('experience', 'education')          # the order in which sections are entered
 SOURCE_GROUP = {'experience': 'employment', 'education': 'education'}
@@ -385,6 +386,8 @@ class SdkRecords:
         self.empty_deleted = {}         # (step, key) -> node ids a Delete was dispatched for
         self.saved_once = {}            # (step, key) -> record ids whose one Save produced one more entry
         self.audit_counts = Counter()   # (step, key, record id) -> inspections opened
+        self.unconfirmed_steps = set()  # a local mutation's effect is unknown: do not act on another SDK section
+        self.dismissed_confirmations = set()
 
     @staticmethod
     def excluded(f):
@@ -441,6 +444,24 @@ class SdkRecords:
         self._bindings(page, filler.step)
         self._step = filler.step
         self._observe(view)
+        if filler.step in self.unconfirmed_steps:
+            return False
+        # An interrupted run may leave the provider's deletion dialog open. No
+        # is a bounded recovery; a fresh owned Delete is required before any Yes.
+        for frame in {i['frame'] for i in view.sdk}:
+            try:
+                dialog = sdk_confirmation.read(view, frame)
+            except (PlaywrightError, forms.FillError):
+                info = next(i for i in view.sdk if i['frame'] == frame)
+                self.unconfirmed_steps.add(filler.step)
+                return self._fail(filler, (filler.step, info['key']), 'an unrecognized SDK dialog is open; nothing was clicked')
+            if dialog:
+                matches = [i for i in view.sdk if i['frame'] == frame and i['entity'] == dialog['entity']]
+                if len(matches) != 1:
+                    info = next(i for i in view.sdk if i['frame'] == frame)
+                    self.unconfirmed_steps.add(filler.step)
+                    return self._fail(filler, (filler.step, info['key']), 'an unrelated or ambiguous dialog is open; nothing was clicked')
+                return self._dismiss_confirmation(filler, page, live, view, matches[0], dialog)
         if pending_resume:
             return False
         counts = Counter(info['key'] for info in view.sdk)
@@ -521,7 +542,7 @@ class SdkRecords:
             if (not remaining and info.get('empty_entries') and (info['validation_messages'] or pending)
                     and not any(i['editors'] for i in view.sdk)):
                 if self._remove_empty(filler,page,live,view,info,ident):return True
-                continue
+                return False
             if not remaining or any(other['editors'] for other in view.sdk):
                 continue                # complete, or another editor is open: one editor at a time
             if self._add(filler, page, live, info, ident, (remaining[0], list(targets).index(remaining[0]) + 1),
@@ -584,7 +605,10 @@ class SdkRecords:
             return self._fail(filler,ident,'the invalid empty row has no owned local Delete; nothing was deleted')
         deleted.add(empty['id'])
         before=[c['summary'] for c in info.get('cards',[])];handle=None
+        self.unconfirmed_steps.add(filler.step)
         try:
+            if sdk_confirmation.read(view, info['frame']) is not None:
+                return self._fail(filler, ident, 'a confirmation was already open before Delete; nothing was clicked')
             handle=empty_delete_target(view,info,empty);handle.evaluate(GUARD_ON_JS)
             handle.evaluate(EMPTY_CLICK_ON_JS,info['entity'])
             try:handle.click(timeout=3000)
@@ -606,13 +630,100 @@ class SdkRecords:
             if now['editors'] or now['empty_entries']!=info['empty_entries']-1:return None
             shown=[c['summary'] for c in now.get('cards',[])]
             return repr(shown) if shown==before else None
-        _,after=self._wait(page,live,info,self._settled(removed))
+        pending = [None]
+        settled = self._settled(removed)
+
+        def outcome(snapshot, now):
+            """Accept direct removal or a new, source-preserving provider confirmation."""
+            dialog = sdk_confirmation.read(snapshot, info['frame'])
+            if dialog:
+                if (dialog['entity'] != info['entity'] or now['editors'] or
+                        now['empty_entries'] != info['empty_entries'] or
+                        [c['summary'] for c in now.get('cards', [])] != before):
+                    raise forms.FillError('The deletion confirmation does not preserve the expected empty row and source cards')
+                if dialog['confirm_enabled']:
+                    pending[0] = dialog
+                    return True
+                return False
+            return settled(snapshot, now)
+
+        try:
+            after_view,after=self._wait(page,live,info,outcome)
+            if after is not None and pending[0] is not None:
+                if not self._confirmation_click(filler, ident, after_view, after, pending[0], 'Yes', empty['id'], handle):
+                    return False
+                def closed_removed(snapshot, now):
+                    """The original empty row must disappear and its modal must close."""
+                    if sdk_confirmation.read(snapshot, info['frame']) is not None:return None
+                    return removed(snapshot, now)
+                _,after=self._wait(page,live,info,self._settled(closed_removed))
+        except (PlaywrightError,forms.FillError) as exc:
+            return self._fail(filler,ident,f'empty-row confirmation stopped ({type(exc).__name__}); not retried')
         if after is None:return self._fail(filler,ident,'the empty-row deletion did not preserve the saved summaries; not retried')
         for key in list(self.audits.readings):
             if key[0]==ident:self.audits.readings.pop(key)
         self.receipts.pop(ident,None)
+        self.unconfirmed_steps.discard(filler.step)
         filler.events.append({'event':'sdk_empty_entry_removed','section':info['key'],
                               'source_records_preserved':len(before),'full_editor_recheck_required':True})
+        return True
+
+    def _confirmation_click(self, filler, ident, view, info, meta, choice, empty_id='', deleted_from=None):
+        """Dispatch one exact dialog action with live and event-time ownership checks."""
+        frame = view.frames[info['frame']]
+        attempted = False
+        try:
+            handle, args = sdk_confirmation.target(view, info, meta, choice, empty_id, deleted_from)
+            handle.evaluate(GUARD_ON_JS)
+            handle.evaluate(sdk_confirmation.GUARD_ON_JS, args)
+            attempted = True
+            try:
+                handle.click(timeout=3000)
+            finally:
+                changed = frame.evaluate(sdk_confirmation.GUARD_OFF_JS)
+                submitted = frame.evaluate(GUARD_OFF_JS)
+            if changed or submitted or changed is None or submitted is None:
+                return self._fail(filler, ident, 'the confirmation changed or attempted a submit; action stopped, not retried')
+        except (PlaywrightError, forms.FillError) as exc:
+            try:
+                frame.evaluate(sdk_confirmation.GUARD_OFF_JS)
+                frame.evaluate(GUARD_OFF_JS)
+            except PlaywrightError:
+                pass
+            return self._fail(filler, ident, f'deletion confirmation {choice} stopped ({type(exc).__name__}); not retried')
+        finally:
+            if attempted:self.actions += 1
+        filler.events.append({'event':'sdk_empty_confirmation_action','section':info['key'],'choice':choice})
+        return True
+
+    def _dismiss_confirmation(self, filler, page, live, view, info, meta):
+        """Cancel one leftover confirmation before resuming, preserving every saved summary."""
+        ident = (filler.step, info['key'])
+        records = history_records(filler.facts, info['entity'])
+        checked = {r:record_values(info['entity'],row) for r,row in records.items()}
+        targets = self._targets(ident, checked)
+        self.unconfirmed_steps.add(filler.step)
+        if (ident in self.failed or ident in self.dismissed_confirmations or info['editors'] or not info['empty_entries'] or
+                any(problems for _,problems in checked.values()) or not sources_summarised(info, targets)):
+            return self._fail(filler, ident, 'a leftover deletion dialog cannot be safely cancelled for this section')
+        before = [c['summary'] for c in info.get('cards', [])]
+        self.dismissed_confirmations.add(ident)
+        if not self._confirmation_click(filler, ident, view, info, meta, 'No'):return False
+
+        def preserved(snapshot, now):
+            """No must close the dialog without changing the saved records or empty-row count."""
+            if sdk_confirmation.read(snapshot, info['frame']) is not None:return None
+            if (now['editors'] or now['empty_entries'] != info['empty_entries'] or
+                    [c['summary'] for c in now.get('cards', [])] != before):return None
+            return repr((now['cards'], now['empty_cards']))
+        try:
+            _,closed = self._wait(page, live, info, self._settled(preserved))
+        except (PlaywrightError, forms.FillError):
+            closed = None
+        if closed is None:return self._fail(filler, ident, 'the leftover confirmation did not close with source records preserved')
+        self.empty_original.setdefault(ident, {c['id'] for c in closed['empty_cards']})
+        self.unconfirmed_steps.discard(filler.step)
+        filler.events.append({'event':'sdk_stale_empty_confirmation_cancelled','section':info['key']})
         return True
 
     def _begin_audit(self, filler, page, live, view, info, ident, targets):

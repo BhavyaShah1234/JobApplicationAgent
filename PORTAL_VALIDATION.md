@@ -33,6 +33,12 @@ Old code reproduces the cleared-validation cleanup defect (one expected failure 
 
 The live SAP draft remains unchanged after expired Chrome approvals. Live cleanup and final review await a fresh approved connection. Runtime repair: `c8f898d`; private image and installed-file verification metadata: `outputs/verification/portal-queue-completion-20261202/latest-verified-candidate.json`. Production deployment is pending. No application was submitted and no job documents were generated.
 
+### Native deletion confirmation follow-up — 2 December 2026
+
+Native `ee706ab` safely cancels both legacy blank editors and reopens all four employment records for full-date verification. It then stops at the actual provider's deletion confirmation; it does not click Yes or submit. Education is still saved, but this attempt does not re-audit it. The reported 39/41 rows are not complete source-history coverage and do not establish review. A separate approved read-only connection captures the real global `spl-dialog` structure without clicking any controls.
+
+The new handler can cancel a recognized leftover dialog with No, then requires a fresh owned Delete before Yes. It rechecks the exact title, prompt, native button capabilities, dialog identity and original still-empty row at dispatch and event time. Unknown outcomes stop further SDK actions. The captured-modal positive case fails on old code (11.32s); 12 new cases pass in 50.27s and the overlapping surrounding gate passes 36 in 158.64s. Live acceptance is still pending. Evidence: `outputs/verification/portal-queue-completion-20261202/sap-confirmation-correction-proof.json` and `sap-empty-dialog/structure.json`. The private applicant/contact copies match the current canonical files. No new documents or application submissions.
+
 ## Current Workday sign-off and project-status reconciliation — 28 November (Phoenix)
 
 **Workday passes the owner’s three-level supervised, unsubmitted review-stage criterion on `9d20e1c`.** Intel JR0287695 and JR0288223 each reached review 76/76 and passed 82/82 independent checks. NVIDIA JR2028979 reached review 62/62 and passed 67/67 checks. Both Intel requisitions share the GPU Software Engineer title but are different postings/JDs; NVIDIA is a different employer on Workday. No final Submit was clicked and no new documents or ATS scans were generated.
