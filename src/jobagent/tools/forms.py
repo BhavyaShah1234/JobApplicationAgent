@@ -21,6 +21,7 @@ from rapidfuzz import fuzz, process
 from jobagent.tools.shadow import locator as shadow_locator, field_element
 from jobagent.tools.form_scope import UTILITY_CONTROL_JS, FORM_OWNER_JS, CONCEALED_CONTROL_JS
 from jobagent.tools.attachment_menu import OWNER_JS as ATTACHMENT_OWNER_JS
+from jobagent.tools.fabric_widgets import SELECT_JS as FABRIC_SELECT_JS, UPLOAD_LABEL_JS as FABRIC_UPLOAD_LABEL_JS
 
 CAPTCHA_FRAME = re.compile(r"(?i)hcaptcha|recaptcha|google\.com/recaptcha|challenges\.cloudflare|arkoselabs|funcaptcha")
 
@@ -42,6 +43,7 @@ GENERIC_UPLOAD_CAPTION = re.compile(
     r'(?: or (?:drag and )?drop (?:it |them )?here)?)\s*[*:]?\s*$', re.I)
 
 WIDGET_VALUE_JS = r"""e => {
+  const fabric=(__FABRIC_SELECT__)(e);if(fabric)return fabric.value;
   const clean = t => (t || '').replace(/\s+/g, ' ').trim();
   const multi = e.matches('.select2-search__field') && e.closest('.select2-selection--multiple');
   if (multi) {
@@ -97,7 +99,7 @@ WIDGET_VALUE_JS = r"""e => {
     if (shown) return shown;
   }
   return null;
-}"""
+}""".replace('__FABRIC_SELECT__', FABRIC_SELECT_JS)
 
 CAPTION_JS = r"""e => {
     const clean = t => (t || '').replace(/\s+/g, ' ').trim();
@@ -286,6 +288,8 @@ FIELDS_JS = r"""(start) => {
     return {label,section,help:date?'':label};
   };
   const question = e => {
+    const fabric=(__FABRIC_SELECT__)(e);if(fabric)return fabric.label;
+    const upload=(__FABRIC_UPLOAD__)(e);if(upload)return upload;
     // the question a control belongs to: aria, label[for], wrapping label, legend, or the nearest container text
     // Workday: the form field's own label (a list button's aria-label holds its value: "Select One Required")
     const ff = e.closest('[data-automation-id^=formField-]');
@@ -421,6 +425,7 @@ FIELDS_JS = r"""(start) => {
   // a required marker is "*" or a lookalike (Lever uses U+2731), at the end of the caption or followed by a space
   const star = q => /[*✱∗＊⁎]\s*$|[*✱∗＊⁎]\s|\(required\)/i.test(q||'');
   const required = (e, q) => {
+    const fabric=(__FABRIC_SELECT__)(e);if(fabric?.required)return true;
     if(e.required || e.getAttribute('aria-required')==='true' || star(q))return true;
     // Inspect the original own caption and its CSS marker, independently of
     // the field kind's derived label or any shortened display representation.
@@ -1097,7 +1102,7 @@ FIELDS_JS = r"""(start) => {
     }).length;
   })();
   return {nativeInvalid, shadowRoots: roots.length - 1, shadowFields, opaque: [...new Set(opaque)].slice(0, 10), fields: out, next: n, adds, collections, sdk, buttons: [...new Set(buttons)].slice(0, 60), errors: [...new Set(errors)].slice(0, 20), headings};
-}""".replace('__JOBAGENT_ATTACHMENT_OWNER__', ATTACHMENT_OWNER_JS).replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_RADIO_DESCENDANTS__', RADIO_DESCENDANTS_JS).replace('__JOBAGENT_ARIA_RADIO_LABEL__', ARIA_RADIO_LABEL_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS).replace('__JOBAGENT_SDK__', json.dumps(SDK_RECORD_SPECS)).replace('__JOBAGENT_SDK_EMPTY__', SDK_EMPTY_ENTRY_JS).replace('__JOBAGENT_ADVANCE__', json.dumps(NEXT.pattern.replace('(?i)', ''))).replace('__JOBAGENT_SEND__', json.dumps(SUBMIT.pattern.replace('(?i)', '')))
+}""".replace('__FABRIC_SELECT__', FABRIC_SELECT_JS).replace('__FABRIC_UPLOAD__', FABRIC_UPLOAD_LABEL_JS).replace('__JOBAGENT_ATTACHMENT_OWNER__', ATTACHMENT_OWNER_JS).replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_RADIO_DESCENDANTS__', RADIO_DESCENDANTS_JS).replace('__JOBAGENT_ARIA_RADIO_LABEL__', ARIA_RADIO_LABEL_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS).replace('__JOBAGENT_SDK__', json.dumps(SDK_RECORD_SPECS)).replace('__JOBAGENT_SDK_EMPTY__', SDK_EMPTY_ENTRY_JS).replace('__JOBAGENT_ADVANCE__', json.dumps(NEXT.pattern.replace('(?i)', ''))).replace('__JOBAGENT_SEND__', json.dumps(SUBMIT.pattern.replace('(?i)', '')))
 
 
 @dataclass
@@ -2033,7 +2038,9 @@ def _open_options(frame: Frame, loc, page: Page) -> list[str]:
 
 
 _OWNED_MENU_JS = r"""e => {
-    const ids = (e.getAttribute('aria-controls') || e.getAttribute('aria-owns') || '').split(/\s+/).filter(Boolean);
+    const fabric=(__FABRIC_SELECT__)(e);
+    const ids = (e.getAttribute('aria-controls') || e.getAttribute('aria-owns') ||
+        (fabric && e.getAttribute('data-menu-id')) || '').split(/\s+/).filter(Boolean);
     const root = e.getRootNode();
     for (const id of ids) {
         const local = (root.getElementById ? root.getElementById(id) : null) || document.getElementById(id);
@@ -2044,7 +2051,7 @@ _OWNED_MENU_JS = r"""e => {
         }
     }
     return null;
-}"""
+}""".replace('__FABRIC_SELECT__', FABRIC_SELECT_JS)
 
 # Options of ONE owned menu in the composed tree. A web component (SAP's spl-select) may render its listbox as `<slot></slot>` and keep the
 # real options as light children of the host; querySelectorAll on the menu then finds nothing. Starting at the owned menu only, descend
@@ -2069,12 +2076,14 @@ _COMPOSED_OPTIONS_JS = r"""(menu, selector) => {
 }"""
 
 _OWNED_OPTIONS_JS = r"""e => {
-    if (!(e.getAttribute('aria-controls') || e.getAttribute('aria-owns') || '').trim()) return null;
+    const fabric=(__FABRIC_SELECT__)(e);
+    if (!(e.getAttribute('aria-controls') || e.getAttribute('aria-owns') ||
+        (fabric && e.getAttribute('data-menu-id')) || '').trim()) return null;
     const menu = (__OWNED_MENU__)(e);
     if (!menu) return [];
     return [...new Set((__COMPOSED__)(menu, __OPTION_SELECTOR__)
       .map(o => (o.innerText || o.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean))];
-}""".replace('__OWNED_MENU__', _OWNED_MENU_JS).replace('__COMPOSED__', _COMPOSED_OPTIONS_JS).replace('__OPTION_SELECTOR__', json.dumps(OPTION_SELECTOR))
+}""".replace('__FABRIC_SELECT__', FABRIC_SELECT_JS).replace('__OWNED_MENU__', _OWNED_MENU_JS).replace('__COMPOSED__', _COMPOSED_OPTIONS_JS).replace('__OPTION_SELECTOR__', json.dumps(OPTION_SELECTOR))
 
 
 def _owned_menu(loc):
