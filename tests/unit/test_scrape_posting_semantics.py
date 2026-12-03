@@ -221,3 +221,20 @@ def test_an_unstated_model_amount_is_not_preserved_for_an_unlabelled_pay_range()
     assert jd.pay_range is None
     assert [(p.min,p.max) for p in jd.other_pay_ranges]==[(100000,150000)]
     assert any(c.startswith('flag: pay:') for c in changes)
+
+
+DEGREE_PATHS = ("Bachelor's degree and five (5) years of progressive post-baccalaureate experience. "
+                "Alternatively, a Master's degree and three (3) years of experience.")
+
+
+@pytest.mark.parametrize('summary', ['3 to 5 years', None])
+def test_degree_dependent_experience_is_preserved_from_the_actual_source(summary):
+    jd=job(basic_qualifications=[DEGREE_PATHS],years_experience=summary)
+    ground_lists(jd,[],{},DEGREE_PATHS)
+    assert jd.years_experience==DEGREE_PATHS
+
+
+def test_a_model_only_degree_alternative_is_not_promoted_into_the_experience_summary():
+    jd=job(basic_qualifications=[DEGREE_PATHS],years_experience='5 years')
+    ground_lists(jd,[],{},"A Bachelor's degree and five years of experience are required.")
+    assert jd.years_experience=='5 years'

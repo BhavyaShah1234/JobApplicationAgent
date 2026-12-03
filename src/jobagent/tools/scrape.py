@@ -618,6 +618,17 @@ def ground_lists(jd: JobDescription, secs: list, labels: dict[int, str], jd_text
             and not re.search(r"(?i)\bstaff[- ](?:level|engineer|software|scientist)\b", jd_text)):
         removed.append("seniority: 'staff' was only the generic title Member of Technical Staff")
         jd.seniority = None
+    # Keep degree-dependent experience paths intact. A shorthand such as
+    # "3 to 5 years" loses which degree requires which minimum. Only reuse
+    # qualifications present in the captured source, never a model-only claim.
+    alternatives = [item for item in jd.basic_qualifications
+                    if re.search(r"(?i)\bbachelor\w*\b", item) and re.search(r"(?i)\bmaster\w*\b", item)
+                    and re.search(r"(?i)\byears?\b", item)
+                    and re.search(r"(?i)\b(?:alternatively|either|instead|or)\b", item)
+                    and _full_norm(item) in _full_norm(jd_text)]
+    if alternatives and jd.years_experience != "\n".join(alternatives):
+        jd.years_experience = "\n".join(alternatives)
+        removed.append("experience summary: retained the source degree-dependent alternatives")
     return removed + ground_pay(jd, jd_text)
 
 
