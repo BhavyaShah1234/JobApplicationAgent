@@ -22,15 +22,63 @@ def test_never_submits_and_does_not_ask_known_facts(page):
     assert not page.evaluate('!!window.sent')
 
 
-def test_hidden_and_embedded_definitions_are_inventoried_but_not_filled(page):
-    page.set_content('<label style="display:none">Employee Name<input></label><script type="application/json">{"questions":[{"label":"Clearance","type":"select","condition":"eligible"}]}</script>')
+# Optional on purpose: whether a concealed *required* control without a schema must block is a contract question, not settled here.
+CONCEALED_TRAPS=('<label style="display:none">Employee Name<input id=t1></label>'
+                 '<div style="visibility:hidden"><input id=t2 aria-label="Employee Name"></div>'
+                 '<div hidden><textarea id=t3 aria-label="Employee Name"></textarea></div>'
+                 '<div aria-hidden="true"><input id=t4 aria-label="Employee Name"></div>'
+                 '<div style="width:0;overflow:hidden"><input id=t5 aria-label="Employee Name"></div>')
+ZERO_SIZE='<input id=z aria-label="Unrelated question" required style="width:0;height:0;border:0;padding:0">'
+
+
+def test_concealed_controls_are_excluded_while_latent_and_embedded_definitions_are_inventoried(page):
+    page.set_content('<label>Email<input type=email></label>'+CONCEALED_TRAPS+ZERO_SIZE+
+                     '<script type="application/json">{"questions":[{"label":"Clearance","type":"select","condition":"eligible"}]}</script>')
     d=Discovery(page)
     try:
         fields=d.inventory()['fields']
-        assert any(x['label']=='Employee Name' and not x['visible'] for x in fields)
-        assert any(x['label']=='Clearance' and x['potential'] for x in fields)
-        assert page.locator('input').input_value()==''
+        dom={x['label']:x for x in fields if x['source']=='DOM'}
+        assert set(dom)=={'Email','Unrelated question'}
+        assert not any(x['label']=='Employee Name' for x in fields)
+        # A control that is merely too small to see is not concealed: it stays a latent question.
+        assert not dom['Unrelated question']['visible'] and dom['Unrelated question']['required']
+        embedded=[x for x in fields if x['label']=='Clearance']
+        assert len(embedded)==1 and embedded[0]['potential'] and not embedded[0]['visible']
+        assert not embedded[0]['applicable'] and embedded[0]['condition']=='eligible'
     finally:d.close()
+
+
+def test_concealed_controls_are_never_filled_even_when_a_fact_matches(page):
+    page.set_content('<form onsubmit="window.sent=true;return false"><label>Email<input id=e type=email required></label>'
+                     +CONCEALED_TRAPS+'<button>Apply</button></form>')
+    facts=[Fact('email',['Email'],'person@example.test','applicant'),
+           Fact('employee',['Employee Name'],'Trap Person','applicant')]
+    result=Candidate(facts,lambda q:pytest.fail(str(q))).fill(page)
+    assert result['ready'],result['blockers']
+    assert page.locator('#e').input_value()=='person@example.test'
+    assert [page.locator(f'#t{n}').input_value() for n in range(1,6)]==['']*5
+    assert result['records'] and all(r['label'].startswith('Email') for r in result['records'])
+    assert not page.evaluate('!!window.sent')
+
+
+def test_a_required_schema_question_behind_a_concealed_control_blocks_without_writing_into_it(page):
+    page.set_content('<label>Email<input type=email required></label>'+CONCEALED_TRAPS+
+                     '<script type="application/json">{"questions":[{"label":"Employee Name","type":"text","required":true}]}</script>'
+                     '<button type=button>Apply</button>')
+    facts=[Fact('email',['Email'],'person@example.test','applicant'),
+           Fact('employee',['Employee Name'],'Trap Person','applicant')]
+    result=Candidate(facts,lambda q:pytest.fail(str(q))).fill(page,advance_pages=False)
+    assert result['state']=='blocked' and result['blockers']==['unresolved potential field: Employee Name']
+    assert [page.locator(f'#t{n}').input_value() for n in range(1,6)]==['']*5
+
+
+def test_an_unrelated_zero_size_required_control_still_blocks_and_is_not_filled(page):
+    page.set_content('<label>Email<input type=email required></label>'+ZERO_SIZE+'<button type=button>Apply</button>')
+    facts=[Fact('email',['Email'],'person@example.test','applicant'),
+           Fact('unrelated',['Unrelated question'],'must not be typed','applicant')]
+    result=Candidate(facts,lambda q:pytest.fail(str(q))).fill(page,advance_pages=False)
+    assert result['state']=='blocked' and result['blockers']==['unresolved potential field: Unrelated question']
+    assert page.locator('#z').input_value()==''
 
 
 def test_unknown_questions_are_batched_once_including_optional(page):
@@ -119,10 +167,54 @@ def test_unrelated_yes_fact_cannot_establish_a_personal_qualification(page):
     assert not r['ready'] and page.locator('#c').input_value()=='Choose'
 
 
-def test_existing_referral_policy_is_retained_without_model_or_human_help(page):
-    page.set_content('<label for=s>How did you hear about us?</label><select id=s><option>Choose</option><option>Company Website</option><option>Employee Referral</option></select><button type=button>Apply</button>')
-    r=Candidate([],lambda q:pytest.fail(str(q)),referral_context={'company':'Fixture','contact':{}}).fill(page)
-    assert r['ready'] and page.locator('#s').input_value()=='Employee Referral'
+class ForbiddenModel:
+    model_name='forbidden';callbacks=[]
+    def with_structured_output(self,*args,**kwargs):
+        pytest.fail('the referral policy must not consult a model')
+
+
+def source_question(*options):
+    return ('<label for=s>How did you hear about us?</label><select id=s required><option value="">Choose</option>'
+            +''.join(f'<option>{o}</option>' for o in options)+'</select>')
+
+
+# The shape referrals.contact_for_company returns, with synthetic values.
+CONTACT={'name':'Pat Example','first_name':'Pat','last_name':'Example','email':'pat.example@fixture.example'}
+NO_NAME={'name':'','first_name':'','last_name':'','email':'pat.example@fixture.example'}
+
+
+def test_referral_policy_selects_the_employee_option_for_a_named_contact_without_model_or_human_help(page):
+    page.set_content(source_question('Company Website','Employee Referral')+
+                     '<label for=n>Referrer full name</label><input id=n required>'
+                     '<label for=m>Referrer email</label><input id=m type=email required>'
+                     '<button type=button>Apply</button>')
+    r=Candidate([],lambda q:pytest.fail(str(q)),ForbiddenModel(),
+                referral_context={'company':'Fixture','contact':dict(CONTACT)}).fill(page)
+    assert r['ready'],r['blockers']
+    assert page.locator('#s').input_value()=='Employee Referral'
+    assert page.locator('#n').input_value()==CONTACT['name']
+    assert page.locator('#m').input_value()==CONTACT['email']
+    assert r['questions']==0 and r['model_calls']==0
+
+
+@pytest.mark.parametrize('contact',[{},NO_NAME],ids=['empty','email-without-name'])
+@pytest.mark.parametrize('options,chosen',[(('Company Website','Employee Referral'),'Company Website'),
+                                           (('Employee Referral','Other'),'Other')])
+def test_referral_policy_without_a_named_contact_selects_an_offered_factual_source(page,contact,options,chosen):
+    page.set_content(source_question(*options)+'<button type=button>Apply</button>')
+    r=Candidate([],lambda q:pytest.fail(str(q)),ForbiddenModel(),
+                referral_context={'company':'Fixture','contact':dict(contact)}).fill(page)
+    assert r['ready'],r['blockers']
+    assert page.locator('#s').input_value()==chosen
+    assert r['questions']==0 and r['model_calls']==0
+
+
+def test_referral_policy_never_fabricates_a_referral_when_it_is_the_only_option(page):
+    page.set_content(source_question('Employee Referral')+'<button type=button>Apply</button>')
+    calls=[]
+    r=Candidate([],lambda q:calls.append(q) or {},referral_context={'company':'Fixture','contact':{}}).fill(page)
+    assert not r['ready'] and page.locator('#s').input_value()==''
+    assert len(calls)==1
 
 
 def test_same_named_documents_finish_without_repeated_uploads(page,tmp_path):
@@ -140,17 +232,62 @@ def test_same_named_documents_finish_without_repeated_uploads(page,tmp_path):
     assert not page.evaluate('!!window.sent')
     assert {r['answer'] for r in result['records']}=={'resume','cover_letter'}
     assert all(r['held_file_sha256'] for r in result['records'])
+    for selector,role in (('#r','resume'),('#c','cover_letter')):
+        assert page.locator(selector).evaluate('async e=>[e.files[0].name,await e.files[0].text()]')==['attachment.pdf','%PDF-1.4 '+role]
 
 
-def test_same_name_file_replacement_is_detected_before_ready(page,tmp_path):
-    page.set_content('<label for=r>Resume</label><input id=r type=file required>'
-                     '<label for=c>Cover Letter</label><input id=c type=file required onchange="tamper()">'
-                     '<button type=button>Apply</button><script>function tamper(){if(window.changed)return;'
-                     'window.changed=true;let d=new DataTransfer();d.items.add(new File(["wrong bytes"],"resume.pdf"));'
-                     'document.getElementById("r").files=d.files;}</script>')
+# Choosing the cover letter optionally swaps the resume for other bytes with the same name, size, type and lastModified.
+SWAP_PAGE='''<label for=r>Resume</label><input id=r type=file REQUIRED>
+<label for=c>Cover Letter</label><input id=c type=file required onchange="tamper()">
+<button type=button onclick="advance()">Next</button>
+<script>
+window.uploads=0;window.nexts=0;window.submits=0;window.swap=null;
+document.addEventListener("change",e=>{if(e.target.type==="file")window.uploads++},true);
+function tamper(){
+  if(!TAMPER||window.swap)return;
+  const input=document.getElementById("r"),old=input.files[0],data=new DataTransfer();
+  data.items.add(new File(["%PDF-1.4 RESUME"],old.name,{type:old.type,lastModified:old.lastModified}));
+  input.files=data.files;
+  const now=input.files[0];
+  window.swap={before:[old.name,old.size,old.lastModified],after:[now.name,now.size,now.lastModified]};
+}
+function advance(){
+  window.nexts++;window.held=["r","c"].map(id=>document.getElementById(id).files[0]);
+  document.body.innerHTML='<h1>Review</h1><button type=button onclick="window.submits++">Submit application</button>';
+}
+</script>'''
+
+
+def swap_fixture(page,tmp_path,required,tampered):
+    page.set_content(SWAP_PAGE.replace('REQUIRED','required' if required else '').replace('TAMPER','true' if tampered else 'false'))
     files={}
     for role in ('resume','cover_letter'):
         p=tmp_path/(role+'.pdf');p.write_bytes(('%PDF-1.4 '+role).encode());files[role]=str(p)
+    return files
+
+
+@pytest.mark.parametrize('required',[True,False],ids=['required-resume','optional-resume'])
+def test_unchanged_uploads_advance_once_to_review_without_submitting(page,tmp_path,required):
+    files=swap_fixture(page,tmp_path,required,False)
     result=Candidate([],lambda q:pytest.fail(str(q))).fill(page,files,max_rounds=4)
     assert result['ready'],result['blockers']
-    assert page.locator('#r').evaluate('async e=>await e.files[0].text()')=='%PDF-1.4 resume'
+    assert page.evaluate('[window.uploads,window.nexts,window.submits]')==[2,1,0]
+    assert page.evaluate('async()=>await Promise.all(window.held.map(f=>f.text()))')==['%PDF-1.4 resume','%PDF-1.4 cover_letter']
+
+
+@pytest.mark.parametrize('required',[True,False],ids=['required-resume','optional-resume'])
+def test_same_name_file_replacement_blocks_and_is_never_uploaded_again(page,tmp_path,required):
+    files=swap_fixture(page,tmp_path,required,True)
+    agent=Candidate([],lambda q:pytest.fail(str(q)))
+    first=agent.fill(page,files,max_rounds=4)
+    swap=page.evaluate('window.swap')
+    assert swap and swap['before']==swap['after']       # only the bytes differ
+    assert any('not uploading it again automatically' in r.get('error','') for r in first['records'])
+    # The same filler, asked again, must not fall back to its cached document decision.
+    second=agent.fill(page,files,max_rounds=4)
+    for result in (first,second):
+        assert result['state']=='blocked' and not result['ready']
+        assert any(b.startswith('control repair budget exhausted: Resume') for b in result['blockers']),result['blockers']
+        assert [r for r in result['records'] if r['label'].startswith('Resume')][-1]['outcome']=='failed'
+    assert page.evaluate('[window.uploads,window.nexts,window.submits]')==[2,0,0]
+    assert page.locator('#r').evaluate('async e=>await e.files[0].text()')=='%PDF-1.4 RESUME'
