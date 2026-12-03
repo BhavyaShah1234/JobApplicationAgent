@@ -102,13 +102,23 @@ CAPTION_JS = r"""e => {
     const clean = t => (t || '').replace(/\s+/g, ' ').trim();
     // Read the original nodes: detached clones lose CSS visibility and expose
     // hidden loading/error text. Exclude option subtrees before walking text.
+    const seen=new Set();
     const text=(n,root=false)=>{
+      if(seen.has(n))return '';seen.add(n);
       if(n.nodeType===Node.TEXT_NODE)return n.textContent;
       if(n.nodeType!==Node.ELEMENT_NODE)return '';
       if(!root && n.matches('select,[role=listbox],[role=option]'))return '';
       const style=getComputedStyle(n);
       if(!root && (n.hidden || n.getAttribute('aria-hidden')==='true' || style.display==='none' || style.visibility==='hidden'))return '';
-      return [...n.childNodes].map(c=>text(c)).join(' ');
+      // Read the rendered slot assignments, including forwarding slots. Light
+      // children alone lose SPL question captions; adding both trees would
+      // duplicate text and expose unassigned options or hidden fallbacks.
+      if(n.localName==='slot'){
+        const assigned=n.assignedNodes({flatten:true});
+        return [...(assigned.length?assigned:n.childNodes)].map(c=>text(c)).join(' ');
+      }
+      const shadow=window.__jobagentRoot?.(n)||n.shadowRoot;
+      return [...(shadow||n).childNodes].map(c=>text(c)).join(' ');
     };
     return clean(text(e,true));
   }"""
@@ -494,19 +504,48 @@ FIELDS_JS = r"""(start) => {
             value: btns.filter(b => b.getAttribute('aria-pressed') === 'true').map(b => clean(b.innerText)).join('; ')});
     btns.forEach(b => b.setAttribute('data-jf', String(n - 1)));
   }
+  // A shadow fieldset can own light-DOM radio hosts through its slot. DOM
+  // querySelectorAll cannot see that relationship. Walk only its rendered
+  // descendants, stopping at nested groups so neighbours cannot lend options.
+  const radioDescendants = group => {
+    const found=[],seen=new Set();
+    const visit=node=>{
+      if(seen.has(node))return;seen.add(node);
+      if(node!==group && node.matches?.('[role=radiogroup]'))return;
+      if(node!==group)found.push(node);
+      // An ARIA radio is one option even when its implementation contains a
+      // native radio. Do not rediscover implementation controls as siblings.
+      if(node!==group && node.matches?.('[role=radio]'))return;
+      const shadow=window.__jobagentRoot?.(node)||node.shadowRoot;
+      const assigned=node.localName==='slot'?node.assignedElements({flatten:true}):[];
+      for(const child of assigned.length?assigned:[...(shadow||node).children])visit(child);
+    };
+    visit(group);return found;
+  };
   // Accessible custom radio controls do not always contain native inputs.
   for (const g of all('[role=radiogroup]')) {
-    const radios = [...g.querySelectorAll('[role=radio]')].filter(e => e.tagName !== 'INPUT' && vis(e) && shown(e));
-    if (!radios.length || g.querySelector('input[type=radio]') || !shown(g)) continue;
+    const descendants=radioDescendants(g);
+    const radios = descendants.filter(e => e.matches('[role=radio]') && e.tagName !== 'INPUT' && vis(e) && shown(e));
+    if (!radios.length || descendants.some(e=>e.matches('input[type=radio]')) || !shown(g)) continue;
     const q = byIds(g.getAttribute('aria-labelledby'), g) || clean(g.getAttribute('aria-label')) || question(g);
     const opts = radios.map(e => byIds(e.getAttribute('aria-labelledby'), e) ||
-      clean(e.getAttribute('aria-label') || e.innerText));
+      clean(e.getAttribute('aria-label')) ||
+      (!(window.__jobagentRoot?.(e)||e.shadowRoot) && clean(e.innerText)) || caption(e) || clean(e.getAttribute('label')));
     add(g, {kind:'radio',label:q,required:required(g,q),options:opts,
       value:opts.filter((o,k) => radios[k].getAttribute('aria-checked') === 'true').join('; ')});
     radios.forEach((e,k) => {e.setAttribute('data-jf',String(n-1));e.setAttribute('data-jf-opt',String(k));});
   }
   const ctl = 'input, select, textarea, [contenteditable=true], [role=textbox], [role=combobox], button[aria-haspopup=listbox], [role=checkbox], [role=radio], [role=spinbutton]';
   for (const e of all(ctl)) {
+    // The custom radio host is the tagged, clickable option. Native controls
+    // inside its implementation must not create another applicant question.
+    let ownedRadioImplementation=false;
+    if(e.matches('input,select,textarea')){
+      for(let parent=e.parentElement||e.getRootNode()?.host;parent;parent=parent.parentElement||parent.getRootNode()?.host){
+        if(parent.matches('[role=radio][data-jf][data-jf-opt]')){ownedRadioImplementation=true;break;}
+      }
+    }
+    if(ownedRadioImplementation)continue;
     const t = (e.getAttribute('type') || '').toLowerCase();
     // Site locale menus can navigate away from an embedded application. They
     // are not the applicant's spoken-language answer. Keep actual form fields.
