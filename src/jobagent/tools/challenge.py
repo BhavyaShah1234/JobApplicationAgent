@@ -57,6 +57,13 @@ def safe_url(url):
     p = urlsplit(url)
     return urlunsplit((p.scheme, p.netloc, p.path, "", ""))
 
+
+def _url_or_blank(page) -> str:
+    try:
+        return safe_url(page.url)
+    except Exception:
+        return ""
+
 # (name, text pattern on the page / title)
 _TEXT_SIGNS = [
     ("cloudflare", re.compile(r"(?i)just a moment\.\.\.|checking (if the site connection is secure|your browser)|"
@@ -87,6 +94,71 @@ _SHOWN_JS = """e => { for (let n = e; n && n.nodeType === 1; n = n.parentElement
   if (s.visibility === 'hidden' || s.display === 'none' || parseFloat(s.opacity) < 0.1) return false; }
   const r = e.getBoundingClientRect(); return r.right > 0 && r.left < innerWidth && r.top < innerHeight; }"""
 
+# A page that has CRASHED or been CLOSED is a technical failure of the browser, not a verification for a person to solve: asking
+# someone to "solve" a blank, dead page wastes the run. Only a confirmed state counts (closed, a crash/close event, or the browser's own
+# error text); a slow or unresponsive page that is still alive stays an ordinary 'unknown' inspection failure.
+_PAGE_GONE = re.compile(r"(?i)page crashed|target crashed|\bpage closed\b|\btarget closed\b|browser has been closed|"
+                        r"(?:page|target|context|browser)[^.\n]{0,40}\b(?:has been|was|is) (?:closed|crashed)\b")
+_gone_pages = weakref.WeakSet()           # pages whose real 'crash' or 'close' event fired in a session
+
+
+def _page_gone(page, exc=None) -> bool:
+    try:
+        if page.is_closed():
+            return True
+    except Exception:
+        pass
+    try:
+        if page in _gone_pages:
+            return True
+    except TypeError:
+        pass
+    return bool(exc is not None and _PAGE_GONE.search(f"{type(exc).__name__}: {exc}"))
+
+
+def _frame_active(frame, known: dict | None = None) -> bool:
+    """Is this frame really rendered? Every iframe element from this frame up to the top-level page must have a box, be visible and not
+    be hidden or transparent. Hidden or inactive third-party frames are never inspected. If that cannot be determined (a page double
+    without these APIs, a transitional frame) the answer is True: look, exactly as before, and an inspection failure there stays an
+    'unknown' challenge rather than silently clearing."""
+    if known is None:
+        known = {}
+    chain = []
+    try:
+        main = frame.page.main_frame
+        current = frame
+        while current is not None and current is not main and len(chain) < 20:
+            chain.append(current)
+            current = current.parent_frame
+    except Exception:
+        return True
+    for item in chain:
+        if item in known:
+            if not known[item]:
+                return False
+            continue
+        element, shown = None, True
+        try:
+            if item.is_detached():
+                shown = False
+            else:
+                element = item.frame_element()
+                box = element.bounding_box()
+                shown = bool(box and box["width"] >= 8 and box["height"] >= 8 and element.is_visible() and element.evaluate(_SHOWN_JS))   # an iframe keeps a 2px border: a 0x0 one still measures 4x4
+        except Exception:
+            shown = True                      # cannot tell: inspect, as before
+        finally:
+            if element is not None:
+                try:
+                    element.dispose()
+                except Exception:
+                    pass
+        known[item] = shown
+        if not shown:
+            return False
+    return True
+
+
 # This notice can appear below a long job description only after Submit. It
 # requires human action in the same attempt, rather than another automatic click.
 _APPLICATION_EMAIL_CODE = re.compile(
@@ -113,7 +185,8 @@ _FRAME_KINDS = [
 
 def _verification_frame(page: Page) -> str | None:
     try:
-        urls = [f.url for f in page.frames if f.url and f is not page.main_frame]
+        known: dict = {}
+        urls = [f.url for f in page.frames if f.url and f is not page.main_frame and _frame_active(f, known)]
     except Exception:
         return None
     for kind, pattern in _FRAME_KINDS:
@@ -127,7 +200,9 @@ def detect(page: Page, *, include_application_email: bool = True) -> Challenge |
     try:
         title = page.title()
         text = page.locator("body").inner_text(timeout=5_000)
-    except Exception:
+    except Exception as exc:
+        if _page_gone(page, exc):
+            return Challenge("page-crashed", _url_or_blank(page), "The browser page crashed or was closed")
         return Challenge("unknown", safe_url(page.url), "Page inspection failed")
     if not text.strip():
         # SmartRecruiters can put the entire restriction inside DataDome's
@@ -165,7 +240,10 @@ def detect(page: Page, *, include_application_email: bool = True) -> Challenge |
         if pattern.search(blob):
             return Challenge(kind, safe_url(page.url), "Verification detected")
     # Widgets can sit inside a portal's own iframe (iCIMS puts hCaptcha there): look in every frame.
+    active: dict = {}
     for frame in page.frames:
+        if not _frame_active(frame, active):
+            continue                # a hidden or inactive frame is not inspected: its document is never queried
         for kind, selector in _WIDGET_SIGNS:
             try:
                 response = frame.locator('input[name="cf-turnstile-response"], textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"]')
@@ -194,7 +272,9 @@ def detect(page: Page, *, include_application_email: bool = True) -> Challenge |
                                    for name, pattern in _TEXT_SIGNS):
                                 return Challenge('access-restricted', safe_url(page.url), 'Restriction in verification frame')
                         return Challenge(kind, safe_url(page.url), "Visible verification widget")
-            except Exception:
+            except Exception as exc:
+                if _page_gone(page, exc):
+                    return Challenge("page-crashed", _url_or_blank(page), "The browser page crashed or was closed")
                 return Challenge("unknown", safe_url(page.url), "Frame inspection failed")
     return None
 
@@ -212,6 +292,11 @@ class Controller:
 
     def wait(self, page, block, timeout_s=900):
         from jobagent.tools.hitl import HitlTimeout
+        if block.kind == 'page-crashed':
+            # A technical failure, not a verification: no question, no screenshot, no desktop fallback. The caller's Blocked handling keeps
+            # its checkpoint, so the application resumes from the last saved state.
+            raise Blocked("technical: the browser page crashed or was closed; nothing is waiting for a person. "
+                          "Rerun the application to resume from its checkpoint.")
         if block.kind == 'access-restricted':
             raise Blocked(f"{block.url}: the portal has temporarily restricted this network ('Access is temporarily restricted'). "
                           "Do not retry now: wait (usually an hour or more), then run the application once.")
@@ -258,6 +343,8 @@ class Controller:
                 if current is not None and current.kind == 'access-restricted':
                     raise Blocked('The portal has temporarily restricted access while waiting for verification. '
                                   'Do not retry now; wait before another attempt.')
+                if current is not None and current.kind == 'page-crashed':
+                    raise Blocked('technical: the browser page crashed or was closed while waiting; the wait is over.')
                 ok = current is None and self.ready(page)
             except Blocked:
                 raise
@@ -302,10 +389,29 @@ _controllers = weakref.WeakKeyDictionary()
 def session(page, hitl, ready=page_ready, out_dir=None, log=print, policy=None, desktop_fallback=False):
     controller = Controller(hitl, ready, out_dir, log, policy, desktop_fallback)
     _controllers[page] = controller
+
+    def gone(*_):
+        try:
+            _gone_pages.add(page)
+        except TypeError:
+            pass
+    events = []
+    if callable(getattr(page, 'on', None)):                  # the real Page lifecycle; lightweight page doubles need not have it
+        for name in ('crash', 'close'):
+            try:
+                page.on(name, gone)
+                events.append(name)
+            except Exception:
+                pass
     try:
         yield controller
     finally:
         _controllers.pop(page, None)
+        for name in events:
+            try:
+                page.remove_listener(name, gone)
+            except Exception:
+                pass
 
 
 def guard(page, *, ready=None):
