@@ -6,6 +6,12 @@ The audit also found unsupported per-technology month counts citing generic over
 
 The second SAP role (744000156301474, Palo Alto) is prepared in ordinary Chrome for same-employer validation. Its input uses the official public API with the native extraction/grounding functions; the separate managed-browser scrape was blocked and skipped, so this is not a browser-scrape pass. The second role and a different SmartRecruiters employer still need live review-stage acceptance. **SAP/SmartRecruiters remains in progress.**
 
+### Second SAP role: profile audit passes; live screening regression retained
+
+The fresh 4796fd4 run on role 744000156301474 saved all four employment records and both degrees, including the bachelor's. The independent saved-editor audit passes 84/85 checks; only native review fails. The native run stops at 83/87 verified report rows: three optional blanks and one required visa autocomplete. It searches the source literal F-1 OPT, receives No matches and stops without submitting. All eleven technology-specific month counts are now correctly requested instead of inferred; the supervisor's 36/12 answers are explicitly synthetic, private and confined to this unsubmitted run.
+
+A read-only follow-up finds six real visa options, including Student Visa. The generic blank-query inventory correction passes 12 new real-browser cases (49.57 seconds), including the actual planner's source-bound option rendering, plus 45 surrounding browser cases (111.50 seconds). The matched previous planner blocks on the same fixture. These are source gates; live recovery is pending. The earlier source audit's incorrect preferred qualifications, deleted skill-index entries and base/total-compensation confusion are fixed on c472a39 with 199 targeted tests passing in 59.26 seconds. Corrected JD re-extraction and live review remain required before counting this second role. Evidence is under outputs/verification/portal-queue-completion-20261202 and the native run is R/runs/sap-second-role-prepared (R is outputs/verification/project-status-20261129/claude-reruns).
+
 ## Current completion pass — 2 December 2026
 
 See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the phase/step tables. Dayforce retains its current-policy supervised three-level matrix on `1790885`: two Amphenol openings and FinThrive. Earlier contradictory drafts remain rejected.

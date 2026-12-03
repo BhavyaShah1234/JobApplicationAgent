@@ -2059,6 +2059,12 @@ def discover_options(page: Page, view: PageView, log=print, *, fields=None) -> N
                 f.options = [x.strip() for x in f.value.split(';') if x.strip()] if f.multiple else [f.value]
                 f.options_state = 'partial'
                 continue
+            # Some autocompletes populate their default choices on an input
+            # event, rather than focus alone. Refresh only an already empty,
+            # unselected query; a selected value or typed query stays intact.
+            if not f.value and loc.evaluate("e => e.matches('input[role=combobox][aria-autocomplete=list]') && "
+                                           "!e.readOnly && !e.disabled && e.value === ''") is True:
+                loc.dispatch_event('input')
             try:
                 f.options = _open_options(view.frames[f.frame], loc, page)
             except Exception:
