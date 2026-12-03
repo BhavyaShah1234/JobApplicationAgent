@@ -618,7 +618,8 @@ class UploadProof:
                 const success=e=>e.getAttribute('role')==='alert' && e.getAttribute('aria-invalid')!=='true' &&
                     e.getAttribute('aria-busy')!=='true' && box.matches('.attachmentBtn,.successBtn') && e.id===box.id.replace(/_attach$/,'_attachSuccess') &&
                     (e.innerText||'').trim()==='File is uploaded successfully';
-                return !box.isConnected || (args.inside&&args.native.isConnected&&!box.contains(args.native)) ||
+                return !box.isConnected || box.matches('[aria-invalid=true],[aria-busy=true],[role=progressbar],progress') ||
+                    (args.inside&&args.native.isConnected&&!box.contains(args.native)) ||
                     [...box.querySelectorAll('input[type=file]')].some(e=>e!==args.native&&e.files?.length) ||
                     [...box.querySelectorAll('[aria-invalid=true],[role=alert],[aria-busy=true],[role=progressbar],progress,[class*=progress]')].some(e=>visible(e)&&!success(e));
             }''',{'native':self.native,'inside':getattr(self,'initially_inside',False)}):return False

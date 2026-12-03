@@ -18,6 +18,8 @@ HTML='''<form onsubmit="window.sent=true;return false">
   window.uploads++;const name=e.target.files[0].name;e.target.value='';
   if(window.mode!=='silent')document.querySelector(window.mode==='neighbor'?'#cover .filename':'#resume .filename').textContent=name;
   if(window.mode==='error'){const p=document.createElement('p');p.role='alert';p.textContent='File upload failed';document.getElementById('resume').append(p)}
+  if(window.mode==='root_invalid')document.getElementById('resume').setAttribute('aria-invalid','true');
+  if(window.mode==='root_busy')document.getElementById('resume').setAttribute('aria-busy','true');
   if(window.mode==='removed')document.getElementById('resume').remove();
  };</script>'''
 
@@ -48,7 +50,7 @@ def test_cleared_filelist_is_verified_by_exact_bytes_and_its_own_fresh_ack(env):
         assert page.evaluate('window.uploads')==1 and not page.evaluate('!!window.sent')
     finally:proof.close()
 
-@pytest.mark.parametrize('mode', ['silent','neighbor','error','removed','wrong_bytes'])
+@pytest.mark.parametrize('mode', ['silent','neighbor','error','removed','wrong_bytes','root_invalid','root_busy'])
 def test_a_filename_elsewhere_error_removal_or_different_bytes_cannot_prove_resume(env,mode):
     page,path,tmp=env;page.evaluate('mode=>window.mode=mode',mode)
     view=forms.read_page(page);field=next(f for f in view.fields if f.kind=='file' and 'Resume' in f.label)
