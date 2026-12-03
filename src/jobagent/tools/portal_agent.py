@@ -856,6 +856,18 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                 hitl.ask(f"{host}: {a.thought} Please handle it in {challenge.verification_location(page)}, then answer 'done'.")
                 history.append(f"user handled: {a.thought[:80]}")
                 continue
+            if a.action == 'no_account_needed':
+                from jobagent.tools.guest_application import application_evidence
+                guest, why = application_evidence(page)
+                if goal not in ('sign_in', 'register') or not guest:
+                    unconfirmed_claims[view] = unconfirmed_claims.get(view, 0) + 1
+                    history.append('No-account claim refused: ' + why +
+                                   '; open the actual application or continue account setup')
+                    if unconfirmed_claims[view] >= 3:
+                        state['reason'] = 'No guest application was proven after three no-account claims: ' + why
+                        log(f"portal {host}: {state['reason']}")
+                        break
+                    continue
             if a.action == 'failed' and goal in ('sign_in','register') and _verified_profile_identity(page, values.get('EMAIL','')):
                 # Registration can land on a signed-in profile while the model
                 # calls the now-unnecessary registration task a failure.
