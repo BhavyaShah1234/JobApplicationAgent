@@ -135,6 +135,32 @@ def _sdk_spec(entity, title, own):
         'current': f'oc-checkbox[data-test={entity}-current] spl-checkbox'}}
 
 
+# The full inventory and incremental verifier must use the same rendered
+# radio ownership and captions: slotted options can live outside the group root.
+RADIO_DESCENDANTS_JS = r"""group => {
+    const found=[],seen=new Set();
+    const visit=node=>{
+      if(seen.has(node))return;seen.add(node);
+      if(node!==group && node.matches?.('[role=radiogroup]'))return;
+      if(node!==group)found.push(node);
+      // An ARIA radio is one option even when its implementation contains a
+      // native radio. Do not rediscover implementation controls as siblings.
+      if(node!==group && node.matches?.('[role=radio]'))return;
+      const shadow=window.__jobagentRoot?.(node)||node.shadowRoot;
+      const assigned=node.localName==='slot'?node.assignedElements({flatten:true}):[];
+      for(const child of assigned.length?assigned:[...(shadow||node).children])visit(child);
+    };
+    visit(group);return found;
+  }"""
+
+ARIA_RADIO_LABEL_JS = r"""(e,caption) => {
+  const clean=t=>(t||'').replace(/\s+/g,' ').trim();
+  const ids=clean(e.getAttribute('aria-labelledby')).split(/\s+/).filter(Boolean);
+  const named=ids.map(id=>e.getRootNode().getElementById(id)).filter(Boolean).map(caption).join(' ');
+  return clean(named)||clean(e.getAttribute('aria-label'))||
+    (!(window.__jobagentRoot?.(e)||e.shadowRoot)&&clean(e.innerText))||caption(e)||clean(e.getAttribute('label'));
+}"""
+
 SDK_RECORD_SPECS = {
     'experience': _sdk_spec('experience', 'Experience', {
         'title': 'spl-autocomplete[data-test=job-title-autocomplete]',
@@ -507,30 +533,14 @@ FIELDS_JS = r"""(start) => {
   // A shadow fieldset can own light-DOM radio hosts through its slot. DOM
   // querySelectorAll cannot see that relationship. Walk only its rendered
   // descendants, stopping at nested groups so neighbours cannot lend options.
-  const radioDescendants = group => {
-    const found=[],seen=new Set();
-    const visit=node=>{
-      if(seen.has(node))return;seen.add(node);
-      if(node!==group && node.matches?.('[role=radiogroup]'))return;
-      if(node!==group)found.push(node);
-      // An ARIA radio is one option even when its implementation contains a
-      // native radio. Do not rediscover implementation controls as siblings.
-      if(node!==group && node.matches?.('[role=radio]'))return;
-      const shadow=window.__jobagentRoot?.(node)||node.shadowRoot;
-      const assigned=node.localName==='slot'?node.assignedElements({flatten:true}):[];
-      for(const child of assigned.length?assigned:[...(shadow||node).children])visit(child);
-    };
-    visit(group);return found;
-  };
+  const radioDescendants = (__JOBAGENT_RADIO_DESCENDANTS__);
   // Accessible custom radio controls do not always contain native inputs.
   for (const g of all('[role=radiogroup]')) {
     const descendants=radioDescendants(g);
     const radios = descendants.filter(e => e.matches('[role=radio]') && e.tagName !== 'INPUT' && vis(e) && shown(e));
     if (!radios.length || descendants.some(e=>e.matches('input[type=radio]')) || !shown(g)) continue;
     const q = byIds(g.getAttribute('aria-labelledby'), g) || clean(g.getAttribute('aria-label')) || question(g);
-    const opts = radios.map(e => byIds(e.getAttribute('aria-labelledby'), e) ||
-      clean(e.getAttribute('aria-label')) ||
-      (!(window.__jobagentRoot?.(e)||e.shadowRoot) && clean(e.innerText)) || caption(e) || clean(e.getAttribute('label')));
+    const opts = radios.map(e => (__JOBAGENT_ARIA_RADIO_LABEL__)(e,caption));
     add(g, {kind:'radio',label:q,required:required(g,q),options:opts,
       value:opts.filter((o,k) => radios[k].getAttribute('aria-checked') === 'true').join('; ')});
     radios.forEach((e,k) => {e.setAttribute('data-jf',String(n-1));e.setAttribute('data-jf-opt',String(k));});
@@ -1005,7 +1015,7 @@ FIELDS_JS = r"""(start) => {
     if (r.width >= 120 && r.height >= 24) opaque.push(h.tagName.toLowerCase());
   }
   return {shadowRoots: roots.length - 1, shadowFields, opaque: [...new Set(opaque)].slice(0, 10), fields: out, next: n, adds, collections, sdk, buttons: [...new Set(buttons)].slice(0, 60), errors: [...new Set(errors)].slice(0, 20), headings};
-}""".replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS).replace('__JOBAGENT_SDK__', json.dumps(SDK_RECORD_SPECS)).replace('__JOBAGENT_SDK_EMPTY__', SDK_EMPTY_ENTRY_JS)
+}""".replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_RADIO_DESCENDANTS__', RADIO_DESCENDANTS_JS).replace('__JOBAGENT_ARIA_RADIO_LABEL__', ARIA_RADIO_LABEL_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS).replace('__JOBAGENT_SDK__', json.dumps(SDK_RECORD_SPECS)).replace('__JOBAGENT_SDK_EMPTY__', SDK_EMPTY_ENTRY_JS)
 
 
 @dataclass

@@ -24,7 +24,14 @@ READ = r'''(e,kind)=>{
  if(!e.isConnected)return null;
  const clean=t=>(t||'').replace(/\s+/g,' ').trim();
  const root=e.getRootNode(),tag=e.getAttribute('data-jf');
- const members=[...root.querySelectorAll('[data-jf]')].filter(x=>x.getAttribute('data-jf')===tag&&x.hasAttribute('data-jf-opt'));
+ let members=[...root.querySelectorAll('[data-jf]')].filter(x=>x.getAttribute('data-jf')===tag&&x.hasAttribute('data-jf-opt'));
+ if(kind==='radio'&&e.matches('[role=radiogroup]')){
+  // The rendered options of a shadow fieldset can be light children assigned
+  // through its slot. Bind to this group and its current reader markers only.
+  members=(__JOBAGENT_RADIO_DESCENDANTS__)(e).filter(x=>x.matches('[role=radio]')&&
+    x.getAttribute('data-jf')===tag&&x.hasAttribute('data-jf-opt'));
+  if(!members.length)return null; // a replaced group needs a fresh inventory
+ }
  const caption=(__JOBAGENT_CAPTION__);
  const byIds=(x,attr)=>clean((x.getAttribute(attr)||'').split(/\s+/)
   .map(id=>x.getRootNode().getElementById(id)).filter(Boolean).map(caption).join(' '));
@@ -37,6 +44,7 @@ READ = r'''(e,kind)=>{
    const associated=x.id&&x.getRootNode().querySelector(`label[for="${CSS.escape(x.id)}"]`);
    return (own&&caption(own))||(associated&&caption(associated))||clean(x.getAttribute('aria-label'))||x.value;
   }
+  if(x.matches('[role=radio]'))return (__JOBAGENT_ARIA_RADIO_LABEL__)(x,caption);
   return byIds(x,'aria-labelledby')||clean(x.getAttribute('aria-label'))||caption(x);
  };
  let value=e.isContentEditable?clean(e.innerText):(e.value||'');
@@ -58,7 +66,7 @@ READ = r'''(e,kind)=>{
    if(picked)value=clean(picked.innerText);}
  }
  return {value,invalid:e.getAttribute('aria-invalid')==='true'||!!(e.validity&&!e.validity.valid)};
-}'''.replace('__JOBAGENT_WIDGET_VALUE__', forms.WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', forms.CAPTION_JS)
+}'''.replace('__JOBAGENT_WIDGET_VALUE__', forms.WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', forms.CAPTION_JS).replace('__JOBAGENT_RADIO_DESCENDANTS__', forms.RADIO_DESCENDANTS_JS).replace('__JOBAGENT_ARIA_RADIO_LABEL__', forms.ARIA_RADIO_LABEL_JS)
 
 
 class LiveView:
