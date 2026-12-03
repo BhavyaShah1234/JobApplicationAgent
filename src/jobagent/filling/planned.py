@@ -522,7 +522,7 @@ class PlannedFiller:
                 quoted=bool(m.quote.strip() and m.quote in self.narrative_sources.get(m.source,''))
                 if not f or len(bound)!=len(ids) or not all(evidence_allows(f,x,routes[f.id]) for x in bound):continue
                 if bound and not binding_valid(f,bound,m.value or (from_fact(f,bound[0]).value if len(bound)==1 else '') or '',routes[f.id]):continue
-                if not bound and (not quoted or owner_only(f) or entity_scope(f.section) or routes[f.id].family in PURPOSE_BOUND or
+                if not bound and (not quoted or owner_only(f) or entity_scope(f.section) or routes[f.id].family in PURPOSE_BOUND | {'experience_years'} or
                                   (f.kind!='textarea' and m.source not in ('resume','cover_letter'))):continue
                 if not bound and routes[f.id].family=='test_score':
                     from .routing import family

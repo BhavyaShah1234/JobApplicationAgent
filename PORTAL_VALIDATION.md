@@ -1,3 +1,11 @@
+## SAP / SmartRecruiters continuation — 3 December 2026 UTC
+
+The first SAP role (744000155054281, San Ramon) reached native review on `1e4bb57`, with 28/29 screening fields verified; the sole blank was the optional SAP program code. The independent combined profile/screening audit passes 38/38 widget, raw-control and saved-history checks (`outputs/verification/portal-queue-completion-20261202/sap-first-role-review-chain.json`). This joins a fresh profile run to a resumed screening run; it is not an uninterrupted timing benchmark. Borrowed PDFs keep the draft non-submittable. No application was submitted.
+
+The audit also found unsupported per-technology month counts citing generic overall experience and unrelated volunteering. Those original results are retained as a source-provenance failure, despite correct widget values. The correction classifies quantified month questions, requires matching subject and units, rejects unsupported model quantities (including an unbound quoted minimum), and narrows the observed verbose current-visa prompt to the visa-status source. Missing technology-specific tenure must be asked or skipped; JD minima do not establish actual tenure. Exact scoped private test answers remain usable and must not become canonical applicant facts.
+
+The second SAP role (744000156301474, Palo Alto) is prepared in ordinary Chrome for same-employer validation. Its input uses the official public API with the native extraction/grounding functions; the separate managed-browser scrape was blocked and skipped, so this is not a browser-scrape pass. The second role and a different SmartRecruiters employer still need live review-stage acceptance. **SAP/SmartRecruiters remains in progress.**
+
 ## Current completion pass — 2 December 2026
 
 See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the phase/step tables. Dayforce retains its current-policy supervised three-level matrix on `1790885`: two Amphenol openings and FinThrive. Earlier contradictory drafts remain rejected.

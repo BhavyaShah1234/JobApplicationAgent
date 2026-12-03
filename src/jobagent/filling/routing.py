@@ -126,7 +126,9 @@ def family(text):
       ('nonimmigrant_employment',r'\bnon immigrant status\b|\bnonimmigrant status\b'),
       ('opt_participation',r'^(?:are|have|do|is|currently)\b(?=.*\b(?:currently|receiving|process)\b)(?=.*(?:(?<!stem )\bopt\b|\bcpt\b))'),
       ('stem_opt_extension',r'\bstem opt\b.*\bextension\b|\b(?:currently|already)\b.*\bstem opt\b'),
-      ('visa_status',r'^(?:current )?visa status$'),
+      ('visa_status',r'^(?:current )?visa status$|^what (?:is|s) your current visa status$|'
+                     r'^(?:please )?(?:select|choose|indicate|specify|provide|enter)\b(?!.*\b(?:sponsor\w*|requir\w*|need\w*|ever|held|hold|previous\w*|past|history|'
+                     r'document\w*|proof|copy|upload\w*|attach\w*|expir\w*|date|number|renew\w*|extend\w*|extension|applying|applied|applications?|willing|authori[sz]\w*)\b).*\bcurrent visa status$'),
       ('termination_history',r'^have you ever been (?:terminated|dismissed)|^have you ever.*(?:asked to resign|resigned.{0,30}terminat)'),
       ('relocation_origin',r'\brelocat\w* from\b|^relocation origin$'),
       ('salary',r'\b(?:desired|expected|expectations|expect|target|requested|anticipated)\b.{0,45}\b(?:salary|compensation|pay)\b|\b(?:salary|compensation|pay)\b.{0,35}\b(?:expectations|expect|desired)\b'),
@@ -171,7 +173,7 @@ def family(text):
       ('technical_experience',r'describe.*experience|technical experience question'),
       ('project',r'favorite project|favourite project|proudest|accomplishment'),
       ('owner_identifier',r'\b(?:program|employee|applicant|candidate|referral|referrer|membership|registration|identification|passport|tax|social security)\b.{0,32}\b(?:code|id|number|identifier)\b|\bssn\b'),
-      ('experience_years',r'(?:how many )?years.*experience'),
+      ('experience_years',r'\b(?:how many (?:years?|months?)|(?:years|months) of|\d+ (?:years?|months?) of)\b.*experience'),
       ('account_status',r'currently.*client|(?:opened|have) an? account'),
       ('event_history',r'conferences?.*(?:attend|planning)|gatherings.*attend'),
       ('test_score',r'\b(?:sat|act|gre|gmat|toefl|ielts)\b.*(?:score|result)|(?:score|result).*\b(?:sat|act|gre|gmat|toefl|ielts)\b'),
@@ -351,9 +353,18 @@ def qualification_signature(text,kind):
         generic={'how','many','years','year','of','relevant','industry','professional','work','working','experience','do','you',
                  'have','in','a','an','the','total','your','overall','full','time','post','college','graduate','postgraduate',
                  'non','internship','noninternship','required','at','least','over','more','than','or','and','please','number',
-                 'minimum','combined','related','with','to','is','are'}
+                 'minimum','combined','related','with','to','is','are','month','months'}
         return tuple(sorted(set(q.split())-generic-{w for w in q.split() if w.replace('.','',1).isdigit()}))
     return ()
+
+
+def experience_unit(text):
+    """The unit an experience-quantity question or alias counts in: 'months', 'years', or '' when it names neither.
+
+    A question naming both ("years or months") keeps the long-standing 'years' reading. There is no conversion between units."""
+    q=norm(text)
+    if re.search(r'\bmonths?\b',q) and not re.search(r'\byears?\b',q):return 'months'
+    return 'years' if re.search(r'\byears?\b',q) else ''
 
 
 def same_qualification(field,fact):
@@ -389,6 +400,11 @@ def same_qualification(field,fact):
         return any(norm(alias)==norm(field.label) for alias in fact.aliases)
     if kind not in ('experience_years','clearance_held','clearance_eligibility'):return True
     target=qualification_signature(field.label,kind)
+    if kind=='experience_years':
+        unit=experience_unit(field.label) or 'years'
+        stated_units=set(re.findall(r'\b(years?|months?|weeks?|days?)\b',norm(fact.value)))
+        if any(word.rstrip('s')!=unit.rstrip('s') for word in stated_units):return False
+        return any(qualification_signature(alias,kind)==target and (experience_unit(alias) or 'years')==unit for alias in fact.aliases)
     return any(qualification_signature(alias,kind)==target for alias in fact.aliases)
 
 
@@ -915,8 +931,57 @@ def evidence_allows(field,fact,route_info):
         degree_level(field.label) is not None and fact.id in route_info.fact_ids)
 
 
+def _quantity_stated(value,bound,unit=''):
+    """Preserve an explicit literal or render a single duration in the same unit."""
+    literal=lambda v:str(v).strip().casefold()
+    units=lambda v:set(re.findall(r'\b(years?|months?|weeks?|days?)\b',norm(v)))
+    compatible=lambda v:all(word.rstrip('s')==unit.rstrip('s') for word in units(v))
+    if unit and not compatible(value):return False
+    values=[v for x in bound for v in [x.value,*x.variants] if not unit or compatible(v)]
+    if any(literal(value)==literal(v) for v in values):return True
+    pattern=r'\s*([+]?\d+(?:\.\d+)?)\s*(years?|months?)?\s*'
+    proposed=re.fullmatch(pattern,str(value),re.I)
+    if not proposed or (proposed[2] and experience_unit(proposed[2])!=unit):return False
+    n=float(proposed[1])
+    for text in values:
+        stated=re.fullmatch(pattern,str(text),re.I)
+        if not stated or (stated[2] and experience_unit(stated[2])!=unit):continue
+        m=float(stated[1])
+        if n==m or (unit=='years' and n.is_integer() and n==int(m)):return True
+    return False
+
+
+def _experience_option_stated(field,value,bound):
+    """Accept an offered duration only through a local projection or a containing numeric range."""
+    if norm(value) not in {norm(o) for o in field.options}:return False
+    unit=experience_unit(field.label) or 'years'
+    if experience_unit(value) and experience_unit(value)!=unit:return False
+    if any(str(value).strip().casefold()==str(v).strip().casefold() for x in bound for v in [x.value,*x.variants]):return True
+    if re.search(r"\b(?:no|not|never|without|don['’]?t)\b",str(value),re.I):return False
+    if re.fullmatch(r'\s*\d+(?:\.\d+)?\s*(?:years?|months?)?\s*',str(value),re.I):return _quantity_stated(value,bound,unit)
+    for fact in bound:
+        projected=resolve_routed(field,[fact])
+        if projected is not None and projected.value is not None and norm(projected.value)==norm(value) and not re.search(r'\b(?:over|above|more than)\s*\d',str(value),re.I):return True
+        for text in [fact.value,*fact.variants]:
+            if experience_unit(text) and experience_unit(text)!=unit:continue
+            number=re.fullmatch(r'\s*(\d+(?:\.\d+)?)\s*(?:years?|months?)?\s*',str(text),re.I)
+            if not number:continue
+            n=float(number[1])
+            strict=re.search(r'\b(?:over|above|more than)\s*(\d+(?:\.\d+)?)',str(value),re.I)
+            if strict and n<=float(strict[1]):continue
+            if forms.in_range(value,n):return True
+    return False
+
+
 def binding_valid(field,bound,value,route_info):
     if any(x.id not in route_info.fact_ids for x in bound):return False
+    if route_info.family=='experience_years':
+        # A duration needs facts about THIS subject in THIS unit; JD minimums, an overall figure or an unrelated fact do not qualify, and a
+        # typed number that no bound fact states is an estimate. Option labels (ranges, thresholds) are checked by the option projection.
+        if not bound or not all(same_qualification(field,x) for x in bound):return False
+        if field.options:
+            if not _experience_option_stated(field,value,bound):return False
+        elif not _quantity_stated(value,bound,experience_unit(field.label) or 'years'):return False
     if not all(evidence_allows(field,x,route_info) for x in bound):return False
     if route_info.family=='salary':
         from .salary import supported
