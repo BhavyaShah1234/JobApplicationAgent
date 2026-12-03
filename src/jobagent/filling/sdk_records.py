@@ -11,7 +11,8 @@ node in the same section is never touched.
 
 Captured collapsed cards show years only. Owned Edit/Cancel inspections read full dates from the saved editor before a
 record is adopted; a year is never treated as proof of a month. Unknown cards still block. Nothing here clicks Submit,
-Next or Delete, no editor control reaches the planner or a model, and no component is invented.
+Next or a data-containing row's Delete. Recognized empty rows that keep the completed section invalid can be removed once,
+after source records are verified; those source records are inspected again afterwards. No editor control reaches a model.
 """
 import json
 import re
@@ -25,7 +26,7 @@ from jobagent.tools import forms
 from jobagent.tools.shadow import field_element
 
 from .facts import entity_scope, key, norm
-from .sdk_cards import CardAudits, edit_target, summary_matches
+from .sdk_cards import CardAudits, edit_target, empty_delete_target, summary_matches
 
 ENTITIES = ('experience', 'education')          # the order in which sections are entered
 SOURCE_GROUP = {'experience': 'employment', 'education': 'education'}
@@ -90,6 +91,24 @@ GUARD_OFF_JS = r'''() => {
   guard.targets.forEach(t => t.removeEventListener('submit', guard.fn, true));
   window.__jobagentSdkGuard = null;
   return guard.hit;
+}'''
+
+EMPTY_CLICK_ON_JS = r'''(e,entity)=>{
+  const guard={element:e,blocked:false};
+  guard.fn=event=>{
+    const host=e.getRootNode().host,entry=host?.closest('oc-'+entity+'-entry');
+    if(!e.isConnected||e.type!=='button'||e.form||e.disabled||e.getAttribute('aria-disabled')==='true'||
+        !entry||!('''+forms.SDK_EMPTY_ENTRY_JS+r''')(entry,entity,'oc-'+entity+'-entry')){
+      guard.blocked=true;event.preventDefault();event.stopImmediatePropagation();
+    }
+  };
+  for(const name of ['pointerdown','mousedown','click'])e.addEventListener(name,guard.fn,true);
+  window.__jobagentEmptyClickGuard=guard;
+}'''
+EMPTY_CLICK_OFF_JS = r'''()=>{
+  const guard=window.__jobagentEmptyClickGuard;if(!guard)return null;
+  for(const name of ['pointerdown','mousedown','click'])guard.element.removeEventListener(name,guard.fn,true);
+  window.__jobagentEmptyClickGuard=null;return guard.blocked;
 }'''
 
 
@@ -283,6 +302,9 @@ class SdkRecords:
         self.receipts = {}      # (step, key) -> record ids whose saved card was verified
         self.actions = 0        # fills and clicks; extends the filler's round budget
         self.audits = CardAudits()
+        self.blank_cancelled=set()
+        self.empty_delete_counts=Counter()
+        self.empty_delete_limits={}
 
     @staticmethod
     def excluded(f):
@@ -368,6 +390,9 @@ class SdkRecords:
             intent = self.intent.get(ident)
             if info['editors']:
                 if info['editors'] != 1 or intent is None:
+                    if info['editors']==1 and intent is None and self._cancel_blank_editor(filler,page,live,view,info,ident,targets):
+                        return True
+                    if ident in self.failed:continue
                     self._fail(filler, ident, 'an inline editor is open that was not opened here for a known source record; '
                                               'it is not filled or saved')
                 elif not intent[2] or info['editor_id'] != intent[2]:
@@ -386,6 +411,7 @@ class SdkRecords:
                 self._fail(filler, ident, error + '; nothing was added')
                 continue
             if cards is None:
+                if any(other['editors'] for other in view.sdk if other['key']!=info['key']):continue
                 if self._begin_audit(filler,page,live,view,info,ident,targets):return True
                 if ident in self.failed:continue
                 filler.events.append({'event': 'sdk_saved_entry_unmapped', 'section': info['key'],
@@ -406,12 +432,81 @@ class SdkRecords:
                 continue
             self.receipts[ident] = held
             remaining = [r for r in targets if r not in held]
+            if (not remaining and info.get('empty_entries') and (info['validation_messages'] or ident in self.empty_delete_limits)
+                    and not any(i['editors'] for i in view.sdk)):
+                if self._remove_empty(filler,page,live,view,info,ident):return True
+                continue
             if not remaining or any(other['editors'] for other in view.sdk):
                 continue                # complete, or another editor is open: one editor at a time
             if self._add(filler, page, live, info, ident, (remaining[0], list(targets).index(remaining[0]) + 1),
                          targets[remaining[0]]):
                 return True
         return False
+
+    def _cancel_blank_editor(self,filler,page,live,view,info,ident,targets):
+        """Cancel an empty validation-expanded editor only when all source summaries already exist."""
+        drafts=[f for f in view.fields if f.sdk==info['key'] and f.frame==info['frame']]
+        if not targets or not drafts or info['problems'] or info['unread_editor_controls'] or info['missing_roles']:
+            return False
+        if any(f.value for f in drafts) or not(info.get('cancel_safe') and info.get('cancel_enabled')):return False
+        candidates=[]
+        for card in info.get('cards',[]):
+            hits=[rid for rid,values in targets.items() if card['known'] and summary_matches(info['entity'],card['summary'],values)]
+            if len(hits)!=1:return False
+            candidates.extend(hits)
+        if len(candidates)!=len(set(candidates)) or set(candidates)!=set(targets):return False
+        token=(ident,info['editor_id'])
+        if token in self.blank_cancelled:return self._fail(filler,ident,'the empty editor was already cancelled once')
+        self.blank_cancelled.add(token)
+        before=[c['summary'] for c in info.get('cards',[])]
+        if not self._dispatch(filler,ident,view,info,'cancel',info['editor_id']):return False
+        _,closed=self._wait(page,live,info,self._settled(lambda _,i:repr(i.get('cards')) if not i['editors'] else None))
+        if closed is None or [c['summary'] for c in closed.get('cards',[])]!=before:
+            return self._fail(filler,ident,'the saved summaries changed while cancelling the empty editor; not retried')
+        filler.events.append({'event':'sdk_empty_validation_editor_cancelled','section':info['key']})
+        return True
+
+    def _remove_empty(self,filler,page,live,view,info,ident):
+        """Remove one verified-empty invalid row, then invalidate full-date audits for a fresh check."""
+        cards=info.get('empty_cards',[])
+        limit=self.empty_delete_limits.setdefault(ident,len(cards))
+        if not cards or len(cards)!=info['empty_entries'] or self.empty_delete_counts[ident]>=limit:
+            return self._fail(filler,ident,'the invalid empty-row cleanup did not converge; nothing more was deleted')
+        empty=cards[0]
+        if not(empty['delete_safe'] and empty['delete_enabled']):
+            return self._fail(filler,ident,'the invalid empty row has no owned local Delete; nothing was deleted')
+        self.empty_delete_counts[ident]+=1
+        before=[c['summary'] for c in info.get('cards',[])];handle=None
+        try:
+            handle=empty_delete_target(view,info,empty);handle.evaluate(GUARD_ON_JS)
+            handle.evaluate(EMPTY_CLICK_ON_JS,info['entity'])
+            try:handle.click(timeout=3000)
+            finally:
+                changed=view.frames[info['frame']].evaluate(EMPTY_CLICK_OFF_JS)
+                submitted=view.frames[info['frame']].evaluate(GUARD_OFF_JS)
+            self.actions+=1
+            if changed:return self._fail(filler,ident,'the empty row changed before the click; deletion was cancelled')
+            if changed is None or submitted is None:raise forms.FillError('the cleanup guard result is unknown')
+            if submitted:raise forms.FillError('the empty-row action attempted a submit; cancelled')
+        except (PlaywrightError,forms.FillError) as exc:
+            try:
+                view.frames[info['frame']].evaluate(EMPTY_CLICK_OFF_JS)
+                view.frames[info['frame']].evaluate(GUARD_OFF_JS)
+            except PlaywrightError:pass
+            return self._fail(filler,ident,f'empty-row cleanup stopped ({type(exc).__name__}); not retried')
+        def removed(_,now):
+            """Wait for one fewer empty row and exactly the same nonempty summaries."""
+            if now['editors'] or now['empty_entries']!=info['empty_entries']-1:return None
+            shown=[c['summary'] for c in now.get('cards',[])]
+            return repr(shown) if shown==before else None
+        _,after=self._wait(page,live,info,self._settled(removed))
+        if after is None:return self._fail(filler,ident,'the empty-row deletion did not preserve the saved summaries; not retried')
+        for key in list(self.audits.readings):
+            if key[0]==ident:self.audits.readings.pop(key)
+        self.receipts.pop(ident,None)
+        filler.events.append({'event':'sdk_empty_entry_removed','section':info['key'],
+                              'source_records_preserved':len(before),'full_editor_recheck_required':True})
+        return True
 
     def _begin_audit(self, filler, page, live, view, info, ident, targets):
         """Open one uniquely source-matched saved card for full-date inspection."""

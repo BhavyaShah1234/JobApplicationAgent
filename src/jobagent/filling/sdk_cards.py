@@ -62,10 +62,42 @@ def edit_target(view, info, card):
       const host=e.getRootNode().host, entry=host?.closest('oc-'+entity+'-entry'), reg=window.__jobagentFieldNodes;
       return !!host && host.localName==='spl-button' && host.getAttribute('data-test')===entity+'-entry-edit' &&
         (host.getAttribute('splarialabel')||'').startsWith('Edit '+entity+' ') && !host.hasAttribute('disabled') && host.getAttribute('aria-disabled')!=='true' &&
-        !!entry && !!reg && reg.epoch+':'+reg.ids.get(entry)===id && !entry.querySelector('oc-'+entity+'-edit-form');
+        !!entry && entry.closest('oc-'+entity)?.getAttribute('data-jf-sdk-owner')==='sdk:'+entity &&
+        !!reg && reg.epoch+':'+reg.ids.get(entry)===id && !entry.querySelector('oc-'+entity+'-edit-form');
     }''', [info['entity'], card['id']])
     if not ok:
         raise forms.FillError('The saved card Edit action changed; nothing was clicked')
+    return handle
+
+
+def empty_delete_target(view, info, card):
+    """Return the local Delete button only while its captured row is still empty.
+
+    Args:
+        view: Current form extraction and frames.
+        info: The owned SDK history section.
+        card: The recognized empty row's identity and action metadata.
+
+    Returns:
+        The revalidated native button handle.
+
+    Raises:
+        forms.FillError: The row or local control changed or contains data.
+    """
+    loc=field_element(view.frames[info['frame']], '[data-jf-sdk-delete-empty='+json.dumps(card['id'])+']')
+    if loc.count()!=1:raise forms.FillError('The empty row has no single local Delete')
+    handle=loc.element_handle(timeout=2000)
+    ok=handle.evaluate(r'''(e,[entity,id])=>{
+      const host=e.getRootNode().host,entry=host?.closest('oc-'+entity+'-entry'),reg=window.__jobagentFieldNodes;
+      if(!e.isConnected||e.tagName!=='BUTTON'||e.type!=='button'||e.form||e.disabled||e.getAttribute('aria-disabled')==='true'||
+         e.getAttribute('data-jf-sdk-delete-empty')!==id||!host||host.localName!=='spl-button'||
+         host.getAttribute('data-test')!==entity+'-entry-delete'||host.hasAttribute('disabled')||host.getAttribute('aria-disabled')==='true'||
+         host.getAttribute('splarialabel')!=='Delete '+entity+' , ,'||!entry||
+         entry.closest('oc-'+entity)?.getAttribute('data-jf-sdk-owner')!=='sdk:'+entity||
+         !reg||reg.epoch+':'+reg.ids.get(entry)!==id)return false;
+      return ('''+forms.SDK_EMPTY_ENTRY_JS+r''')(entry,entity,'oc-'+entity+'-entry');
+    }''',[info['entity'],card['id']])
+    if not ok:raise forms.FillError('The empty row or its Delete control changed; not clicked')
     return handle
 
 

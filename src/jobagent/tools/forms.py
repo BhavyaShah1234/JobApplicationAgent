@@ -135,6 +135,23 @@ SDK_RECORD_SPECS = {
         'degree': 'oc-input[data-test=education-degree] spl-input'}),
 }
 
+# The exact captured empty summary, shared by extraction and the live local
+# deletion check. A hidden value, unknown control or any text disqualifies it.
+SDK_EMPTY_ENTRY_JS = r'''(x,entity,tag)=>{
+  const clean=t=>(t||'').replace(/\s+/g,' ').trim();
+  if(x.localName!==tag || x.querySelector('input,select,textarea,[contenteditable]') || clean(x.textContent))return false;
+  const knownTags=new Set(['div','p','span','img','spl-button','spl-icon']);
+  if([...x.querySelectorAll('*')].some(n=>!knownTags.has(n.localName)) ||
+      x.querySelector('[value],[data-value],[aria-valuenow]'))return false;
+  if(x.querySelectorAll(':scope > div[data-test="'+entity+'-entry"]').length!==1)return false;
+  const suffixes=entity==='experience'?['title','date','company','description']:['institution','date','major','degree','description'];
+  if(!suffixes.every(s=>{
+    const nodes=x.querySelectorAll('[data-test="'+entity+'-entry-'+s+'"]');
+    return nodes.length===1 && !clean(nodes[0].textContent);
+  }))return false;
+  return ['edit','delete'].every(s=>x.querySelectorAll('spl-button[data-test="'+entity+'-entry-'+s+'"]').length===1);
+}'''
+
 FIELDS_JS = r"""(start) => {
   const utility = (__JOBAGENT_UTILITY__);
   const concealed = (__JOBAGENT_CONCEALED__);
@@ -765,7 +782,7 @@ FIELDS_JS = r"""(start) => {
   for (const [entity,spec] of Object.entries(SDK_RECORDS)) for (const sec of all(spec.section)) {
     const key='sdk:'+entity;
     const info={key,entity,required:false,problems:[],add_safe:false,add_enabled:false,editors:0,editor_id:'',saved:[],empty_entries:0,save_safe:false,
-                save_enabled:false,cancel_safe:false,cancel_enabled:false,cards:[],roles:{},missing_roles:[],unread_editor_controls:0,validation_messages:0};
+                save_enabled:false,cancel_safe:false,cancel_enabled:false,cards:[],empty_cards:[],roles:{},missing_roles:[],unread_editor_controls:0,validation_messages:0};
     sdk.push(info);
     sec.setAttribute('data-jf-sdk-owner',key);
     const roots_=[...sec.querySelectorAll(':scope > div[data-test="'+entity+'"]')];
@@ -796,22 +813,23 @@ FIELDS_JS = r"""(start) => {
     // Captured SDK minimum-entry templates remain after Cancel/Delete. They
     // are not saved history: every declared summary component and all text is
     // empty. Unknown layouts or any stored/user value remain unverified cards.
-    const emptyEntry=x=>{
-      if(x.localName!==spec.entry || x.querySelector('input,select,textarea,[contenteditable]') || clean(x.textContent))return false;
-      const knownTags=new Set(['div','p','span','img','spl-button','spl-icon']);
-      if([...x.querySelectorAll('*')].some(n=>!knownTags.has(n.localName)) ||
-          x.querySelector('[value],[data-value],[aria-valuenow]'))return false;
-      if(x.querySelectorAll(':scope > div[data-test="'+entity+'-entry"]').length!==1)return false;
-      const suffixes=entity==='experience'?['title','date','company','description']:['institution','date','major','degree','description'];
-      if(!suffixes.every(s=>{
-        const nodes=x.querySelectorAll('[data-test="'+entity+'-entry-'+s+'"]');
-        return nodes.length===1 && !clean(nodes[0].textContent);
-      }))return false;
-      return ['edit','delete'].every(s=>x.querySelectorAll('spl-button[data-test="'+entity+'-entry-'+s+'"]').length===1);
-    };
+    const emptyEntry=x=>(__JOBAGENT_SDK_EMPTY__)(x,entity,spec.entry);
     const closed=entries.filter(x=>!editors.includes(x));
     info.empty_entries=closed.filter(emptyEntry).length;
     info.saved=closed.filter(x=>!emptyEntry(x)).map(skeleton);
+    for(const entry of closed.filter(emptyEntry)){
+      if(!registry.ids.has(entry))registry.ids.set(entry,++registry.next);
+      const id=registry.epoch+':'+registry.ids.get(entry),hosts=entry.querySelectorAll('spl-button[data-test="'+entity+'-entry-delete"]');
+      let safe=false,enabled=false;
+      if(hosts.length===1 && hosts[0].getAttribute('splarialabel')==='Delete '+entity+' , ,'){
+        const buttons=[...(shadowOf(hosts[0])?.querySelectorAll('button')||[])];
+        if(buttons.length===1 && buttons[0].type==='button' && !buttons[0].form){
+          const b=buttons[0];b.setAttribute('data-jf-sdk-delete-empty',id);safe=true;
+          enabled=!b.disabled && b.getAttribute('aria-disabled')!=='true' && !hosts[0].hasAttribute('disabled') && hosts[0].getAttribute('aria-disabled')!=='true';
+        }
+      }
+      info.empty_cards.push({id,delete_safe:safe,delete_enabled:enabled});
+    }
     // Actual SDK summaries expose years only. Preserve their named components
     // and one owned Edit action; a controller must reopen to verify full dates.
     for(const entry of closed.filter(x=>!emptyEntry(x))){
@@ -948,7 +966,7 @@ FIELDS_JS = r"""(start) => {
     if (r.width >= 120 && r.height >= 24) opaque.push(h.tagName.toLowerCase());
   }
   return {shadowRoots: roots.length - 1, shadowFields, opaque: [...new Set(opaque)].slice(0, 10), fields: out, next: n, adds, collections, sdk, buttons: [...new Set(buttons)].slice(0, 60), errors: [...new Set(errors)].slice(0, 20), headings};
-}""".replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS).replace('__JOBAGENT_SDK__', json.dumps(SDK_RECORD_SPECS))
+}""".replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS).replace('__JOBAGENT_SDK__', json.dumps(SDK_RECORD_SPECS)).replace('__JOBAGENT_SDK_EMPTY__', SDK_EMPTY_ENTRY_JS)
 
 
 @dataclass
@@ -1131,8 +1149,8 @@ def read_page(page: Page) -> PageView:
                     from jobagent.tools.shadow import prepare
                     prepare(f)
                 f.evaluate("() => { const w = r => { r.querySelectorAll('[data-jf], [data-jf-opt], [data-jf-add], [data-jf-collection-add], "
-                           "[data-jf-collection-update], [data-jf-collection-owner], [data-jf-sdk-action], [data-jf-sdk-owner], [data-jf-sdk-edit]')"
-                           ".forEach(e => {e.removeAttribute('data-jf-sdk-edit'); e.removeAttribute('data-jf-sdk-action'); e.removeAttribute('data-jf-sdk-owner'); e.removeAttribute('data-jf'); "
+                           "[data-jf-collection-update], [data-jf-collection-owner], [data-jf-sdk-action], [data-jf-sdk-owner], [data-jf-sdk-edit], [data-jf-sdk-delete-empty]')"
+                           ".forEach(e => {e.removeAttribute('data-jf-sdk-delete-empty'); e.removeAttribute('data-jf-sdk-edit'); e.removeAttribute('data-jf-sdk-action'); e.removeAttribute('data-jf-sdk-owner'); e.removeAttribute('data-jf'); "
                            "e.removeAttribute('data-jf-opt'); e.removeAttribute('data-jf-add'); e.removeAttribute('data-jf-collection-add'); "
                            "e.removeAttribute('data-jf-collection-update'); e.removeAttribute('data-jf-collection-owner')}); "
                            "r.querySelectorAll('*').forEach(h => { const s=h.shadowRoot||window.__jobagentClosedRoots?.get(h); if(s)w(s); }); }; w(document); }")
