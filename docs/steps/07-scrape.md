@@ -71,16 +71,16 @@ What happens:
    challenge hand-off from step 2.
 2. schema.org `JobPosting` JSON-LD if present.
 3. Richest text block — the remembered selector first, then known per-ATS candidates; vision model if the text is thin.
-4. Fast model (`qwen3-30b-a3b`) fills the schema; missing locations/company/title come from JSON-LD; the planner model
+4. The configured fast model fills the schema; missing locations/company/title come from JSON-LD; the planner model
    is only a fallback.
 5. The page's own bullets, grouped by heading (minimum/required → basic, preferred/nice-to-have → preferred, what
    you'll do → responsibilities, who you are/what we value → values, technologies we use → skills, benefits),
-   replace the model's lists verbatim; model items duplicating a page bullet of another list are dropped.
+   replace the model's lists using the source wording; model items duplicating a page bullet of another list are dropped, except that the technical-skill index intentionally overlaps the requirements.
 6. `--workers N` postings in parallel; postings already in `jobs` are skipped unless `--refresh`.
 
 ## Learned while building
 
-- One giant-model call per posting (~2 min) dominated the time; the fast model was 8x quicker with the same fields.
+- In the original scrape benchmark, one giant-model call per posting (~2 min) dominated the time; the fast model was 8x quicker with the same fields. This is historical evidence, not a universal current speed claim.
 - Models drop or misfile bullet lists (Stripe's "Minimum requirements", Lever's "What We Value"): take lists from the DOM.
 - Workday JSON-LD carries legal entity names ("2100 NVIDIA USA"): ask for the brand name.
 - Lever's location sits outside the description block: fill it from JSON-LD instead of escalating models.
@@ -116,3 +116,20 @@ location and compensation; Lever and Workday headers; hidden panes skipped) is c
 as separate public metadata (capped at 3,000 characters so it can never push the posting text past the input limit).
 `jd.source.json` is saved next to `jd.txt` with that same capture, the page's JSON-LD JobPosting, its visible primary headings,
 the content selector, the review flags and the SHA-256 of `jd.txt`. `jd.txt` itself stays exactly the posting text.
+
+
+## Posting semantics correction (3 December 2026)
+
+Technical skills remain an overlapping index: a required bullet such as Java must not erase Java from `technical_skills`.
+The duty-to-qualification check evaluates the supporting sentence rather than accepting an unrelated proficiency cue elsewhere
+in a long paragraph. Conditional duties do not become preferred experience merely because a model rewrites them that way.
+
+`pay_range.basis` records base or total compensation when the posting explicitly labels a recognised range. Additional ranges
+stay in `other_pay_ranges`, with their original amount text and a review flag. Differing base/location ranges leave the primary
+range unset instead of choosing an arbitrary one. Total-only evidence is not accepted for a base-salary or unspecified salary
+answer. Currency, period and basis that cannot be established remain unknown; the parser does not understand every pay format.
+The original `jd.txt` is preserved and source flags remain available in `jd.source.json`.
+
+The captured regression and surrounding JD/salary tests pass 202 cases; native re-extraction of both SAP postings confirms
+separate base/combined ranges and preserved technology indexes. This does not establish that every description summary is
+perfect: degree-dependent Bachelor/Master experience paths are now copied from source-backed qualifications into the experience summary instead of being collapsed into a numeric range. Other summary wording still needs review. See `PORTAL_VALIDATION.md` for the distinct application-filling acceptance gates.

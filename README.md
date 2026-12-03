@@ -8,7 +8,7 @@ specific application.** Human challenges (CAPTCHA, Cloudflare, phone/Google chec
 > Status is tracked in [`PROJECT_STATUS.md`](PROJECT_STATUS.md) (steps, substeps, limits) and [`PORTAL_VALIDATION.md`](PORTAL_VALIDATION.md)
 > (per-portal evidence). One passing application does not mean every employer on that portal works. Read those before trusting a portal.
 
-**Verification checkpoint — 2 December 2026:** step 7 includes the owner's five-JD review; the skill graph retains its bounded acceptance, and Dayforce/Workable passed their recorded portal matrices. The durable queue has passed live three-JD scraping, append-while-running and restart checks; company lookup now distinguishes a verified active board from an empty guessed board. Account/filling coverage remains partial overall. SAP's SmartRecruiters form is reachable through the owner's explicitly approved ordinary-Chrome handoff, where the native agent has verified the resume upload, saved all four employment records and both degrees, and reopened their editors to verify the full source dates. Final review is still blocked by two empty rows left by interrupted tests; the cleanup and service matrix remain unchecked. This record-validation run reuses a same-job hiring message after model generation timeouts, so it is not a fresh autonomy or speed benchmark. An explicit access restriction still stops the affected site. The ATS panel has four of five numeric scores, so its average is unavailable. The earlier `NO_COLOR` test-fixture failure has a focused fix; the full release suite and production deployment remain pending. The status tables linked above hold the detailed evidence and remaining gates.
+**Verification checkpoint — 3 December 2026:** step 7 includes the owner's five-JD review; the skill graph retains its bounded acceptance, and Dayforce/Workable passed their recorded portal matrices. The durable queue passed live three-JD scraping, append-while-running and restart checks. Account/filling coverage remains partial overall. Both SAP openings have reached review through the owner-approved ordinary-Chrome handoff; the second opening now passes 57 independent composite checks on the current source fixes, including all six saved histories and the native visa selection. The original opening is being rechecked on that revision, and a different SmartRecruiters employer still needs validation. Private test answers and borrowed PDFs do not establish actual experience or document quality; nothing was submitted. The ATS panel still has four of five numeric scores, so its average is unavailable. The recorded private image `aaa203e` matches all 155 runtime assets and passes 138 installed-image checks; **the production container is absent and the final quiet full suite, deployment and cleanup remain pending**. Explicit access restrictions still stop the affected site. See the linked tables for evidence and remaining gates.
 
 ## Contents
 1. [How it works](#how-it-works) · 2. [Install](#install) · 3. [Your files](#your-files-what-is-mounted) · 4. [Models and VPN](#models-and-vpn)
@@ -34,6 +34,8 @@ Each job folder has `workflow.json`; finished stages are reused when their input
 The behavior contract is [`docs/behavior-contract.md`](docs/behavior-contract.md). Applicant facts, job requirements and recorded instructions are separate sources; a requirement is not evidence of experience or work authorization. Application submission requires per-application typed approval. Human-verification puzzles stay with the owner; an explicit access restriction stops the run.
 
 **Application-address policy:** when address/locality fields require it, the configured workflow can search for and validate a postal address in the resolved JD city/state. A mapped city is a fallback for a state-only location, not a replacement for a stated JD city. The selected application address is recorded separately from profile residence; locality uses the owner's configured policy. Remote/ambiguous locations can require a supplied fact or HITL. A selected postal address does not independently establish immigration status or experience. See `src/jobagent/tools/application_address.py`, `src/jobagent/filling/locality.py` and the behavior contract.
+
+**JD source checks:** structured pay distinguishes base salary from total compensation and retains additional ranges separately. A total-only range is not used as a base-salary answer. The scraper preserves required technologies in the skill index and rejects conditional duties recast as preferences. `jd.txt` and `jd.source.json` retain the source and review flags; summaries and new postings still need validation.
 
 Portal/mail credentials are encrypted in the vault; the model API key and vault-decryption key have separate environment setup.
 
@@ -96,11 +98,11 @@ Defaults to know: request timeout 120 s, one structured call at most 180 s total
 
 ## Everyday commands
 
-Host commands use `docker exec -it jobagent jobagent ...`. For the shorter commands below, first open the container shell with `scripts/agentctl shell`. Replace `URL`, `COMPANY` and `outputs/COMPANY/JOB_ID` with real inputs. The company argument is its research-profile slug.
+The verification checkpoint above records the deployment state; while the production container is absent, complete the tested build/start steps before using these commands. Host commands use `docker exec -it jobagent jobagent ...`. For the shorter commands below, first open the container shell with `scripts/agentctl shell`. Replace `URL`, `COMPANY` and `outputs/COMPANY/JOB_ID` with real inputs. The company argument is its research-profile slug.
 
 ```bash
 # Entire pipeline, ending before submission (generates documents and normally uses ATS sites):
-jobagent run 'URL' --through apply --limit 1
+jobagent run 'URL' --through apply
 
 # Separate stages; use the actual job folder printed by scrape:
 jobagent scrape 'URL'
@@ -129,7 +131,7 @@ jobagent submit outputs/COMPANY/JOB_ID COMPANY
 | Queue worker status / retry | `jobagent queue status` / `jobagent queue requeue 123` | Retry is explicit; filled, sent or possibly sent applications are protected. |
 | Process one employer | `jobagent queue run --company COMPANY --through apply --limit 1` | Legacy employer-filtered queue runner; never submits. |
 | Inspect applications | `jobagent applications` | Durable application/submission states. |
-| Recheck uncertain submission | `jobagent confirm outputs/COMPANY/JOB_ID` | Check receipts before considering any retry; do not blindly resubmit. |
+| Recheck uncertain submission | `jobagent confirm outputs/COMPANY/JOB_ID` | Check receipts before retrying. After personally checking the portal, the owner may explicitly use `--attest sent` or `--attest not-sent`; the latter permits a new attempt. |
 | Portal session | `jobagent portal-login 'URL'` | Uses the vault/mailbox and may sign up; not a password-reset command. |
 | Settings / credentials | `jobagent config show` / `jobagent vault list` | Effective settings / entry names; `vault show` exposes secrets and should not be pasted into logs. |
 
@@ -138,11 +140,11 @@ Use `jobagent --help` and `jobagent COMMAND --help` for exact arguments. `run` s
 When a portal rejects credentials, stop repeated password attempts. `apply --register-account` is for a known absent account. `apply --forget-portal` clears that portal's saved browser state; it does not clear a server lockout. `portal-reset` is a password-changing recovery action and needs the applicable owner authorization.
 
 ## Filling strategies and document strategies
-**Form filling** (`--filling-strategy` or `FILLING_STRATEGY`): `experimental` is the **default**: every field is routed to a source
+**Form filling** (`--filling-strategy` on `run`, `apply`, `submit` or `queue process`; alternatively `FILLING_STRATEGY`): `experimental` is the **default**: every field is routed to a source
 (your profile, saved answers, resume facts, posting facts) and answered from that source or sent to you; each answer in the readback
 table names its source. `original` is the earlier model-planned filler, kept as a rollback; `adaptive` is opt-in: it extends source-routed filling with dependency-aware invalidation, bounded repairs and checkpointed answer proposals. Restored proposals still need fresh execution/readback. See [`docs/experiments/adaptive-incremental.md`](docs/experiments/adaptive-incremental.md).
-A `human` source means you answered a question during the run.
-**Documents** (`--document-strategy` or `DOCUMENT_STRATEGY`): `current` is the default multi-agent writer; `incremental` uses staged drafting/targeted revisions and can fall back to the established writer if its bounded document-quality repairs are exhausted; `--ats-refine` allows at most two targeted ATS revision rounds.
+A `human` source records a HITL reply. In isolated supervised tests, the supervisor may supply explicitly marked private test replies; the transport label does not establish them as verified personal facts. `submit` normally resumes the application’s recorded strategy. The legacy `queue run` command does not accept the strategy flags.
+**Documents** (`--document-strategy` on `run`, `tailor` or `queue process`; alternatively `DOCUMENT_STRATEGY`): `current` is the default multi-agent writer; `incremental` uses staged drafting/targeted revisions and can fall back to the established writer if its bounded document-quality repairs are exhausted; `--ats-refine` on those same commands allows at most two targeted ATS revision rounds.
 Neither strategy removes the one-page, locked-section and claims checks. Both use the current `data/templates/resume.tex` and record its SHA-256; a changed template invalidates stale document provenance and requires tailoring again. Merely running `documents` or rewriting the cover letter cannot certify a new resume-template version. Estimated figures in bullets are flagged for your review.
 
 ## Safe no-submit tests (borrowed PDFs)
@@ -162,7 +164,7 @@ When the agent needs something only you can give (a missing fact, a declaration,
 
 - Terminal: `docker exec jobagent jobagent hitl list`, then `docker exec jobagent jobagent hitl answer REQUEST_ID 'your answer'`. For secrets, omit the answer and use `docker exec -it jobagent jobagent hitl answer REQUEST_ID` for the hidden prompt. After completing the requested browser step in [noVNC](http://127.0.0.1:6080/vnc.html), use `docker exec jobagent jobagent hitl done REQUEST_ID`. Always target the request from the correct run.
 - Dashboard: the Questions page lists open questions with company, role, type and options.
-- **Available / Away toggle** (dashboard, or `hitl away|back|status`): while Away the agent stops asking, moves the job that needs you
+- **Available / Away toggle** (dashboard, or the separate commands `jobagent hitl away`, `jobagent hitl back` and `jobagent hitl status`): while Away the agent stops asking, moves the job that needs you
   to the end of the queue and works the next item; when you are back it asks and resumes them.
 - **Saved application questions:** application questions it asked are kept per job (`application/questions.json`, keyed by the
   question's identity). Answer them later in the dashboard ("Saved for later") and a rerun of that same application reuses the answer without you.
@@ -232,8 +234,7 @@ Workflow detail: [`docs/workflow.md`](docs/workflow.md).
 `jobagent sync-inbox` reads the agent's mailbox, links replies from the company or its ATS to submitted applications, classifies them and
 stores outcome events (read-only: no mail is trashed or labelled; no bodies kept). Schedule with `SYNC_INBOX_EVERY_HOURS` or cron.
 `outcomes` lists/approves/rejects/labels/adds events (including ones that arrived by phone or LinkedIn); `stats` gives the funnel and
-Kaplan–Meier response times (silence is "waiting", not failure); `reflect` is advisory and silent until enough resolved applications
-exist. Learning features remain advisory and gated by their evidence thresholds/configuration; read the current protocol before enabling `LEARNING_USE_SITE_MIX`, `LEARNING_USE_TAILORING_HINTS`,
+Kaplan–Meier response times (silence is "waiting", not failure). Use `jobagent reflect --dry-run` to preview advisory lessons; `reflect` without that flag can write lessons once enough resolved applications exist. Learning features remain advisory and gated by their evidence thresholds/configuration; read the current protocol before enabling `LEARNING_USE_SITE_MIX`, `LEARNING_USE_TAILORING_HINTS`,
 `LEARNING_USE_LESSONS` (all off). Details: [`docs/steps/15-outcomes.md`](docs/steps/15-outcomes.md).
 The agent's mailbox is a shared personal account: only mail from domains the agent used is touched; verification mail is trashed only after it was used.
 
