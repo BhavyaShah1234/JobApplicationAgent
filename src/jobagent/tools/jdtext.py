@@ -139,6 +139,147 @@ def non_experience_category(text: str) -> str | None:
     return None
 
 
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+_ABBREVIATION = re.compile(r"(?i)(?:\be\.g\.|\bi\.e\.|\bvs\.|\bapprox\.)$|\bu\.s\.$")
+
+
+def sentences(text: str) -> list[str]:
+    """The sentences of each line, as written. A semicolon does not end a sentence: it often joins a duty to the
+    requirement that explains it.
+
+    Args:
+        text: Posting text or one posting item.
+
+    Returns:
+        The non-empty sentences in order.
+    """
+    out: list[str] = []
+    for line in text.splitlines():
+        parts: list[str] = []
+        for part in _SENTENCE_END.split(line.strip()):
+            previous = parts[-1] if parts else ''
+            abbreviation = _ABBREVIATION.search(previous)
+            # "U.S." can also end a sentence, so it only joins what visibly continues.
+            if abbreviation and (abbreviation[0].lower() != 'u.s.' or re.match(r'[a-z0-9$£€]', part)):
+                parts[-1] = f'{previous} {part}'
+            elif part:
+                parts.append(part)
+        out += parts
+    return out
+
+
+# --- pay ranges ---------------------------------------------------------------------------------------------
+
+_CURRENCY = r'(?:US\$|CA\$|C\$|AU\$|A\$|[$£€]|\b(?:USD|CAD|GBP|EUR|AUD)\b)'
+_PAY_NUMBER = r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?'
+_PAY_RANGE = re.compile(
+    rf'(?P<c1>{_CURRENCY}\s*)?(?P<lo>{_PAY_NUMBER})(?P<k1>[kK]\b)?(?P<s1>\s*{_CURRENCY})?'
+    rf'(?P<sep>\s*(?:[-–—]|\bto\b|\band\b)\s*)'
+    rf'(?P<c2>{_CURRENCY}\s*)?(?P<hi>{_PAY_NUMBER})(?P<k2>[kK]\b)?(?P<s2>\s*{_CURRENCY})?')
+_TOTAL_PAY = re.compile(
+    r'(?i)\b(?:total (?:target |annual |annualized )?(?:cash|compensation|comp|pay|earnings|salary)(?: compensation)?|'
+    r'total rewards range|target total (?:cash|compensation|pay|earnings)|combined|on[- ]target (?:earnings|pay)|ote\b|'
+    r'(?<!not )(?:inclusive of|including)\b[^.;]{0,60}?\b(?:variable|bonus|incentive|commission)\w*|'
+    r'base(?: salary| pay)?\s*(?:\+|plus|and)\s*(?:target(?:ed)? )?(?:variable|bonus|commission|incentive)\w*)')
+_BASE_PAY = re.compile(r'(?i)\b(?:base[- ](?:annual )?(?:salary|pay|compensation|wage|rate|range)|(?:salary|pay) base)\b')
+_OTHER_MONEY = re.compile(r'(?i)\b(?:bonus\w*|commission\w*|incentives?|equity|variable|allowance|stipend|total|budgets?|revenue)\b')
+_PAY_WORD = re.compile(r'(?i)\b(?:salary|salaries|pay|compensation|wages?|earnings|ote|hourly rate)\b')
+_PERIODS = (('year', r'\b(?:annual(?:ly|ized)?|yearly|per year|a year|per annum)\b|/\s*(?:year|yr)\b'),
+            ('month', r'\b(?:monthly|per month|a month)\b|/\s*(?:month|mo)\b'),
+            ('hour', r'\b(?:hourly|per hour|an hour)\b|/\s*(?:hour|hr)\b'))
+# where the words after one range stop and the words leading to the next begin
+_CLAUSE_BREAK = re.compile(r'(?i)[;,.]|\b(?:and|while|but|plus|with|or)\b')
+
+
+@dataclass
+class StatedPay:
+    """One pay range as the posting writes it. Unknown currency, period or basis stays None."""
+
+    low: float
+    high: float
+    raw: str
+    currency: str | None
+    period: str | None
+    basis: Literal["base", "total"] | None
+    dollar: bool  # written with a bare "$", which does not say which dollar
+
+
+def _currency_code(mark: str) -> str | None:
+    mark = mark.strip().upper()
+    return {'US$': 'USD', 'CA$': 'CAD', 'C$': 'CAD', 'AU$': 'AUD', 'A$': 'AUD', '£': 'GBP', '€': 'EUR',
+            'USD': 'USD', 'CAD': 'CAD', 'GBP': 'GBP', 'EUR': 'EUR', 'AUD': 'AUD'}.get(mark)
+
+
+def _basis(context: str) -> str | None:
+    """Which pay the words leading to a range name. Total wording that follows or covers "base" wins."""
+    context = context.rsplit(';', 1)[-1]
+    total = max((m.end() for m in _TOTAL_PAY.finditer(context)), default=None)
+    base = max((m.start() for m in _BASE_PAY.finditer(context)), default=None)
+    if total is not None and (base is None or total > base):
+        return 'total'
+    return 'base' if base is not None else None
+
+
+def pay_ranges(text: str) -> list[StatedPay]:
+    """Money ranges the text states as pay, each labelled only by the words of its own sentence.
+
+    A range needs a currency mark, and either pay wording or a pay period near it. Nothing is carried from another
+    sentence or line, and numbers in forms that cannot be read safely (millions, "50.000") are left out.
+
+    Args:
+        text: The posting text.
+
+    Returns:
+        Every such range in order, repeats included.
+    """
+    found: list[StatedPay] = []
+    for sentence in sentences(text):
+        hits = [m for m in _PAY_RANGE.finditer(sentence)
+                if any(m[g] for g in ('c1', 's1', 'c2', 's2'))
+                and (m['sep'].strip().lower() != 'and' or re.search(r'(?i)\bbetween\s*$', sentence[:m.start()]))]
+        first_here = len(found)
+        for i, m in enumerate(hits):
+            raw = m[0].strip()
+            after_all = sentence[m.end():]
+            if (re.search(r'\d\.\d{3}(?!\d)', raw) or re.search(r'\d[ \xa0.,]$', sentence[:m.start()])
+                    or re.match(r'(?i)(?:[ \xa0]\d{3}\b|[.,]\d|\s*(?:million|billion|mn|bn|m|b)\b)', after_all)):
+                continue
+            low, high = (float(m[g].replace(',', '')) for g in ('lo', 'hi'))
+            if m['k1'] or (m['k2'] and low < 1000):
+                low *= 1000
+            if m['k2']:
+                high *= 1000
+            if not 0 < low <= high:
+                continue
+            between = sentence[hits[i - 1].end() if i else 0:m.start()]
+            before = between
+            if i and (first_break := _CLAUSE_BREAK.search(between)):
+                before = between[first_break.end():]
+            after = sentence[m.end():hits[i + 1].start() if i + 1 < len(hits) else len(sentence)]
+            after = _CLAUSE_BREAK.split(after, maxsplit=1)[0]
+            basis = _basis(before)
+            if basis is None:  # "$1 - $2 base salary", "$1 - $3 total compensation"
+                basis = ('total' if _TOTAL_PAY.search(after) else
+                         'base' if _BASE_PAY.search(after) or re.match(r'(?i)\W*base\b', after) else None)
+            # "base salary is $1 - $2 in one city and $3 - $4 in another": the same sentence lists ranges of one kind
+            if (basis is None and len(found) > first_here and found[-1].basis
+                    and not _OTHER_MONEY.search(f'{between} | {after}')):
+                basis = found[-1].basis
+            period = next((name for name, pattern in _PERIODS if re.search(pattern, f'{before} | {after}', re.I)), None)
+            if basis is None and period is None and not _PAY_WORD.search(sentence):
+                continue
+            marks = [m[g].strip() for g in ('c1', 's1', 'c2', 's2') if m[g]]
+            codes = {code for mark in marks if (code := _currency_code(mark))}
+            if not codes and '$' in marks:  # a code the same sentence states for its "$"
+                codes = set(re.findall(r'\b(?:USD|CAD|AUD)\b', sentence))
+            if len(codes) > 1:
+                currency = None
+            else:
+                currency = next(iter(codes), None)
+            found.append(StatedPay(low, high, raw, currency, period, basis, '$' in marks))
+    return found
+
+
 def blocks(page: Page, *, html: str | None = None, selector: str | None = None) -> list[Block]:
     raw = page.evaluate(_BLOCKS_JS, {"html": html, "sel": selector})
     return promote_colon_headings([Block(b["k"], b["t"]) for b in raw])

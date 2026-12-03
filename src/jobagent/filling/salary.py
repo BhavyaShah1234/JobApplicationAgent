@@ -58,8 +58,14 @@ def supported(value,bound,field=None):
     numbers=amounts(value)
     if len(_currency(value))>1:return False
     expected=_period(field.label+' '+field.help) if field else ''
+    total_requested=bool(field and not re.search(r'\bbase\b',field.label,re.I) and
+        not re.search(r'\b(?:not|exclude|excluding|without|rather than)\b.{0,25}\b(?:total|combined|ote)\b',field.label,re.I) and
+        re.search(r'\b(?:(?:total|combined) (?:compensation|cash|pay|salary)|on[- ]target earnings|ote)\b',field.label,re.I))
     def compatible(fact):
         """Check declared currency and pay period against the requested field."""
+        basis=getattr(fact,'pay_basis','')
+        if basis=='total' and not total_requested:return False
+        if basis=='base' and total_requested:return False
         currency=_currency(fact.value);period=_period(fact.value)
         if currency and _currency(value) and currency!=_currency(value):return False
         if expected and period and expected!=period:return False

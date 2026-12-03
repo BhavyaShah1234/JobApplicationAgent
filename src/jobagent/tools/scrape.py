@@ -22,7 +22,7 @@ from jobagent.log import with_context
 from jobagent.clock import with_today
 from jobagent import db, llm
 from jobagent.config import get_settings
-from jobagent.state import JobDescription
+from jobagent.state import JobDescription, PayRange
 from jobagent.tools import availability, challenge, jdtext
 from jobagent.tools.hitl import Hitl
 from jobagent.tools.memory import PortalMemory, portal_key
@@ -90,6 +90,8 @@ EXTRACT_PROMPT = """You extract job postings into a schema. Rules:
 - One list item per bullet/requirement, lightly trimmed, keeping the posting's wording.
 - technical_skills: concrete technologies, languages, frameworks, tools and platforms named anywhere in the posting.
 - Separate basic/minimum/required qualifications from preferred/nice-to-have ones as the posting does.
+- A conditional duty ("if acting as ..., will ...") is a duty, not a preferred qualification.
+- pay_range is the base pay range when the posting separates it from a total/combined one.
 - responsibilities contain actual work, not recruiting introductions; put role descriptions in role_summary.
 - Put motivational/culture statements in values, not qualifications just because they mention technologies.
 - company: the employer's brand name as people know it ("NVIDIA", "General Mills"), never a legal entity,
@@ -372,7 +374,9 @@ def apply_labeled(jd: JobDescription, secs: list, labels: dict[int, str]) -> Non
         else:setattr(jd, cat, items)
     page_items = {_norm_item(t) for items in grouped.values() for t in items}
     for cat in LIST_CATEGORIES:
-        if cat not in grouped:
+        # technical_skills is an index over the whole posting: a skill that is also a requirement bullet
+        # ("Java;") is not misfiled.
+        if cat not in grouped and cat != 'technical_skills':
             setattr(jd, cat, [t for t in getattr(jd, cat) if _norm_item(t) not in page_items])
     if not jd.role_summary:
         summary = next((" ".join(s.paragraphs) for i, s in enumerate(secs) if labels.get(i) == "role_summary"), "")
@@ -400,6 +404,16 @@ _MIXED = re.compile(r"(?i)\b(?:preferred|nice[- ]to[- ]have|(?:is |are )?a plus|
 _QUAL_CUE = re.compile(
     r"(?i)\b(?:\d+(?:\.\d+)?\+?\s*(?:years?|yrs)|experience[ds]?|proficien\w*|expertise|knowledge of|familiar\w*|degree|"
     r"bachelor\w*|master\w*|ph\.?\s?d|certif\w*|must|required|requirement|ability to|skilled|fluen\w*|understanding of)\b")
+# "If acting as Scrum Master, will be responsible for ..." assigns a duty to some holders of the job; it asks nothing
+# of an applicant.
+_CONDITIONAL_DUTY = re.compile(
+    r"(?i)^\W*(?:if|when)\s+(?:you(?:['’]re| are)?\s+)?(?:also\s+)?(?:acting|serving|working|assigned|selected)\s+"
+    r"(?:as|to)\b[^.!?]{0,120}?,\s*(?:(?:you|they|the \w+)\s+)?(?:will|would|may|shall|must)\b")
+_DUTY_PREFERENCE = re.compile(
+    r"(?i)\b(?:preferred|nice[- ]to[- ]have|(?:is |are |would be )a (?:strong |big )?plus|a plus|bonus points|ideally)\b")
+_AS_NEEDED = re.compile(r"(?i)\b(?:as|when|if|where) (?:required|requested|needed|necessary)\b")
+# "Scrum Master" is a role and "master the codebase" a verb; "Master's", "Master of" and "master degree" stay cues.
+_NOT_A_DEGREE = re.compile(r"(?i)\bscrum[ -]?masters?\b|\bmaster\b(?!['’]s| of\b| degree)")
 _STOP = {"the", "and", "for", "with", "such", "including", "experience", "ability", "strong", "knowledge", "working",
          "work", "using", "use", "tools", "years", "year", "our", "your", "you", "are", "will", "have", "has", "who",
          "that", "this", "into", "from", "their", "them", "its", "other", "related", "relevant", "skills", "skill",
@@ -437,6 +451,101 @@ def _affirms(value: str, line: str) -> bool:
     return not _NEGATION.search(" ".join(text.split()[max(0, first - 5):first]))
 
 
+def _states_qualification(sentence: str, category: str) -> bool:
+    """This duty sentence itself asks something of the applicant ("as required" does not)."""
+    text = _NOT_A_DEGREE.sub("", _AS_NEEDED.sub("", sentence))
+    return bool(_QUAL_CUE.search(text) or category == "preferred_qualifications" and _DUTY_PREFERENCE.search(text))
+
+
+def _same_pay(first: jdtext.StatedPay, second: jdtext.StatedPay) -> bool:
+    return (first.low, first.high) == (second.low, second.high) and all(
+        a is None or b is None or a == b for a, b in
+        ((first.basis, second.basis), (first.currency, second.currency), (first.period, second.period)))
+
+
+def ground_pay(jd: JobDescription, jd_text: str) -> list[str]:
+    """Label the pay range from the posting's own sentences and keep every other stated range.
+
+    A single stated base range becomes pay_range. Differing base ranges (by location or level) leave pay_range empty
+    rather than choosing. A total/combined range is only ever pay_range with basis "total". Ranges without a basis
+    leave the extracted pay_range alone. Currency and period come from the posting, or from an extraction that
+    agrees with it; otherwise they stay unknown.
+
+    Args:
+        jd: The extracted description; pay_range and other_pay_ranges are updated.
+        jd_text: The posting text. Without it nothing changes.
+
+    Returns:
+        Review flags ("flag: ...").
+    """
+    if not jd_text.strip():
+        return []
+    extracted = jd.pay_range
+    if extracted:
+        extracted.basis = None      # only the posting's text establishes it
+    jd.other_pay_ranges = []
+    stated: list[jdtext.StatedPay] = []
+    for found in jdtext.pay_ranges(jd_text):
+        if same := next((s for s in stated if _same_pay(s, found)), None):
+            same.basis, same.currency, same.period = (same.basis or found.basis, same.currency or found.currency,
+                                                      same.period or found.period)
+        else:
+            stated.append(found)
+    if not stated:
+        return []
+
+    def agrees(pay) -> bool:
+        return bool(extracted) and (extracted.min, extracted.max) == (pay.low, pay.high)
+
+    dollar_agreed = bool(extracted and extracted.currency in ("USD", "CAD", "AUD")
+                         and any(s.dollar and agrees(s) for s in stated))
+
+    def as_range(pay, primary: bool = False) -> PayRange:
+        currency = pay.currency
+        if not currency and pay.dollar and (agrees(pay) and dollar_agreed or primary and dollar_agreed):
+            currency = extracted.currency
+        return PayRange(min=pay.low, max=pay.high, currency=currency,
+                        period=pay.period or (extracted.period if agrees(pay) else None), raw=pay.raw, basis=pay.basis)
+
+    def listed(ranges) -> str:
+        return "; ".join(f"{s.raw} ({s.basis or 'basis not stated'})" for s in ranges)
+
+    bases = [s for s in stated if s.basis == "base"]
+    totals = [s for s in stated if s.basis == "total"]
+    unlabelled = [s for s in stated if s.basis is None]
+    chosen = None
+    if bases:
+        if len(bases) == 1 and not any((s.low,s.high)!=(bases[0].low,bases[0].high) for s in unlabelled):
+            chosen = bases[0]
+            reason = "base pay range used; the posting also states"
+        else:
+            jd.pay_range = None
+            reason = "several base or ambiguous pay ranges, none chosen"
+    elif totals:
+        if len(totals) == 1 and not unlabelled:
+            chosen = totals[0]
+            reason = "only a total range is labelled, it is not base pay"
+        else:
+            jd.pay_range = None
+            reason = "total pay ranges without a base range, none chosen"
+    else:
+        if extracted and not any(agrees(s) for s in stated):
+            jd.pay_range = None
+            jd.other_pay_ranges = [as_range(s) for s in stated]
+            return [f"flag: pay: extracted amount does not match a stated range, none chosen: {listed(stated)}"]
+        jd.other_pay_ranges = [as_range(s) for s in stated if not agrees(s)]
+        if len(stated) > 1:
+            return [f"flag: pay: several pay ranges are stated, check the extracted one: {listed(stated)}"]
+        return []
+    if chosen:
+        jd.pay_range = as_range(chosen, primary=True)
+    jd.other_pay_ranges = [as_range(s) for s in stated if s is not chosen]
+    if chosen and chosen.basis == "base":
+        rest = [s for s in stated if s is not chosen]
+        return [f"flag: pay: {reason}: {listed(rest)}"] if rest else []
+    return [f"flag: pay: {reason}: {listed(stated)}"]
+
+
 def ground_lists(jd: JobDescription, secs: list, labels: dict[int, str], jd_text: str) -> list[str]:
     """Keep the extracted lists faithful to the posting; returns what was removed or changed, for the portal notes.
 
@@ -444,6 +553,9 @@ def ground_lists(jd: JobDescription, secs: list, labels: dict[int, str], jd_text
     - Legal/EEO boilerplate never stays in a qualification or duty list.
     - A qualification the MODEL supplied (no page section was labelled for that list) is dropped when its only real source
       is a responsibility bullet that reads as work, not as a requirement: a duty is not a qualification.
+      The test applies to the supporting sentences, not the whole paragraph around them, and a conditional duty
+      ("if acting as ..., will ...") supports no preference.
+    - Pay is labelled base or total from the posting's sentences, and further ranges are kept (ground_pay).
     - A value is kept only when one line of the posting supports it; company personality is not inferred.
     - "Member of Technical Staff" alone is a generic title, not a staff seniority.
     - A basic qualification that also says "preferred" / "a plus" is kept as written and flagged ("flag: …") for review.
@@ -465,12 +577,28 @@ def ground_lists(jd: JobDescription, secs: list, labels: dict[int, str], jd_text
             continue          # verbatim page bullets: already the posting's own qualifications
         kept = []
         for item in getattr(jd, cat):
-            scored = [(_support(item, text), label, text) for label, text in sources]
-            duty = [s for s in scored if s[1] == "responsibilities" and s[0] >= 0.6]
-            other = [s for s in scored if s[1] != "responsibilities" and s[0] >= 0.6]
-            if duty and not other and not any(_QUAL_CUE.search(text) for _, _, text in duty):
+            duty, other, conditional = [], False, []
+            for label, text in sources:
+                if _support(item, text) < 0.6:
+                    continue
+                matched = [s for s in jdtext.sentences(text) if _support(item, s) >= 0.6]
+                units = matched or [text]       # no single sentence carries it: judge the item as a whole
+                hypothetical = [s for s in matched if _CONDITIONAL_DUTY.search(s)]
+                conditional += hypothetical
+                if cat == "preferred_qualifications" and hypothetical:
+                    units = [s for s in units if s not in hypothetical or _DUTY_PREFERENCE.search(s)]
+                    if not units:
+                        continue
+                if label == "responsibilities":
+                    duty += units
+                else:
+                    other = True
+            dropped_condition = cat == "preferred_qualifications" and bool(conditional)
+            if (duty or dropped_condition) and not other and not any(_states_qualification(s, cat) for s in duty):
                 removed.append(f"{cat}: converted from a duty {item[:60]!r}")
                 continue
+            if cat == "basic_qualifications" and conditional and not other:
+                removed.append(f"flag: conditional requirement kept for review {item[:80]!r}")
             kept.append(item)
         setattr(jd, cat, kept)
     lines = [ln for ln in jd_text.splitlines() if ln.strip()]
@@ -490,7 +618,7 @@ def ground_lists(jd: JobDescription, secs: list, labels: dict[int, str], jd_text
             and not re.search(r"(?i)\bstaff[- ](?:level|engineer|software|scientist)\b", jd_text)):
         removed.append("seniority: 'staff' was only the generic title Member of Technical Staff")
         jd.seniority = None
-    return removed
+    return removed + ground_pay(jd, jd_text)
 
 
 def provenance(url: str, posting: dict | None, headings: list[str], header_text: list[str], jd_text: str,
@@ -580,7 +708,11 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or "unknown"
 
 
-def save(jd: JobDescription, url: str, jd_text: str = "", source: dict | None = None) -> tuple[str, Path]:
+def _pay_text(pay: PayRange) -> str:
+    return f"{pay.raw} ({pay.basis} pay)" if pay.basis else str(pay.raw)
+
+
+def save(jd: JobDescription, url: str,jd_text: str = "", source: dict | None = None) -> tuple[str, Path]:
     s = get_settings()
     job_id = job_id_for(url, jd)
     out = s.outputs_dir / _slug(jd.company) / job_id
@@ -592,7 +724,8 @@ def save(jd: JobDescription, url: str, jd_text: str = "", source: dict | None = 
         (out / "jd.source.json").write_text(json.dumps(source, ensure_ascii=False, indent=1, default=str))
     md = [f"# {jd.title} — {jd.company}", "", f"- URL: {url}", f"- Locations: {', '.join(jd.locations) or '—'}",
           f"- Workplace / type / seniority: {jd.workplace_type or '—'} / {jd.employment_type or '—'} / {jd.seniority or '—'}",
-          f"- Pay: {jd.pay_range.raw if jd.pay_range and jd.pay_range.raw else '—'}",
+          f"- Pay: {_pay_text(jd.pay_range) if jd.pay_range and jd.pay_range.raw else '—'}",
+          *([f"- Other stated pay: {'; '.join(_pay_text(p) for p in jd.other_pay_ranges)}"] if jd.other_pay_ranges else []),
           f"- Sponsorship: {jd.visa_sponsorship or '—'}", "", jd.role_summary or "", ""]
     for title, items in (("Responsibilities", jd.responsibilities), ("Basic qualifications", jd.basic_qualifications),
                          ("Preferred qualifications", jd.preferred_qualifications),

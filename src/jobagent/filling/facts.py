@@ -46,6 +46,7 @@ class Fact:
     date_policy: str = ''
     policy_fact_id: str = ''
     policy_context: str = ''
+    pay_basis: str = ''
 
 
 @dataclass

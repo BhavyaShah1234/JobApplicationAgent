@@ -9,6 +9,7 @@ class PayRange(BaseModel):
     currency: str | None = Field(None, description="ISO code, e.g. USD")
     period: str | None = Field(None, description="year | month | hour")
     raw: str | None = Field(None, description="The pay text exactly as written in the posting")
+    basis: str | None = Field(None, description="base | total, only when the posting says which; checked against its text")
 
 
 class JobDescription(BaseModel):
@@ -23,6 +24,8 @@ class JobDescription(BaseModel):
     employment_type: str | None = Field(None, description="full-time | part-time | internship | contract, if stated")
     seniority: str | None = Field(None, description="e.g. intern, new grad, entry, mid, senior, staff — as implied by title/text")
     pay_range: PayRange | None = Field(None, description="Only if the posting states pay")
+    other_pay_ranges: list[PayRange] = Field(default_factory=list,
+                                             description="Further pay ranges the posting states (total pay, other locations)")
     role_summary: str | None = Field(None, description="2-4 sentence summary of the role, from the posting")
     responsibilities: list[str] = Field(default_factory=list, description="What the person will do, one item per bullet")
     basic_qualifications: list[str] = Field(default_factory=list, description="Required / minimum qualifications")

@@ -1048,7 +1048,7 @@ def personal_facts(ctx):
     if isinstance(pay,dict) and pay.get('min') is not None and pay.get('max') is not None:
         value=f"{pay.get('currency') or ''} {pay['min']} - {pay['max']} {pay.get('period') or ''}".strip()
         result.append(Fact('jd.job.pay_range',['Published pay range'],value,'jd/pay_range',authority='document',
-                           variants=[pay['raw']] if pay.get('raw') else []))
+                           variants=[pay['raw']] if pay.get('raw') else [],pay_basis=pay.get('basis') or ''))
     if isinstance(address,dict) and address.get('country'):
         result.append(Fact('owner.residence.country',['Country of residence','Current country of residence'],str(address['country']),'personal/address/country'))
     if isinstance(address,dict) and address.get('state'):
