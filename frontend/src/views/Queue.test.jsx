@@ -31,7 +31,7 @@ test("many pasted lines are only saved by Add to queue, with a result for each",
   expect(await screen.findByText(/Saved 2 to the queue/)).toBeInTheDocument();
   expect(within(screen.getByRole("list", { name: "Result for each input" })).getAllByRole("listitem")).toHaveLength(2);
   expect(sent(fetch, "/api/queue/start")).toEqual([]);
-});
+}, 20000);   // typing 13 lines key by key takes ~2 s alone and over 5 s when the machine is busy
 
 test("Add and process saves first and then starts one runner with the chosen options", async () => {
   const fetch = setup();

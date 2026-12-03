@@ -3,6 +3,7 @@ import Empty from "../components/Empty.jsx";
 import JobCard from "../components/JobCard.jsx";
 import FetchError from "../components/FetchError.jsx";
 import Stat from "../components/Stat.jsx";
+import Attention from "../components/Attention.jsx";
 import ActivitySection from "./overview/Activity.jsx";
 import DiscoverySection from "./overview/Discovery.jsx";
 import FunnelSection from "./overview/Funnel.jsx";
@@ -11,7 +12,7 @@ import ScoresSection from "./overview/Scores.jsx";
 import { hours, pct } from "./overview/numbers.js";
 
 // Everything at a glance, top to bottom: what needs you, what is running, then the numbers behind the whole pipeline.
-export default function Overview({ overview: o, config, onWatch }) {
+export default function Overview({ overview: o, config, onWatch, onGo, stale = false }) {
   const { data: jobs, error: jobsError, reload: reloadJobs } = usePoll("/api/pipeline", o?.jobs_active ? 3000 : 7000);
   const { data: a, error: analyticsError, reload: reloadAnalytics } = usePoll("/api/analytics", 20000);
   if (!o) return <p className="mut">Loading…</p>;
@@ -30,9 +31,8 @@ export default function Overview({ overview: o, config, onWatch }) {
           what happened, not what to expect.
         </div>
       )}
+      <Attention overview={o} jobs={jobs} jobsError={jobsError} stale={stale} onGo={onGo} />
       <div className="cards">
-        <Stat n={o.questions} label="questions waiting for you" hot hint="Things the agent stopped to ask you. Answer them in the Questions tab (or a terminal for secrets)." />
-        <Stat n={o.waiting} label="applications to review" sub={`${o.ready} ready to send`} hint="Forms filled to their review screen, waiting for your typed approval. Nothing is sent without it." />
         <Stat n={o.jobs_active || 0} label="jobs working now" hint="Jobs with a run that is writing to its log right now." />
         {haveNumbers && (
           <>

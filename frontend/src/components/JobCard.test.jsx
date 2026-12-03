@@ -42,3 +42,12 @@ test("the history opens and closes", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Hide history" }));
   expect(screen.queryByText(/documents · ATS round 2\/3/)).toBeNull();
 });
+
+test("a stopped, failed or stalled stage says so in a visible word and to a screen reader, not by colour or glyph alone", () => {
+  const stages = JOB.stages.map((s) => (s.id === "apply" ? { ...s, status: "blocked", step: undefined, detail: "" } : s.id === "scrape" ? { ...s, status: "failed" } : s));
+  render(<JobCard job={{ ...JOB, stages }} />);
+  expect(within(screen.getByTestId("stage-apply")).getByText("stopped", { selector: ".state-word" })).toBeInTheDocument();
+  expect(within(screen.getByTestId("stage-scrape")).getByText("failed", { selector: ".state-word" })).toBeInTheDocument();
+  expect(within(screen.getByTestId("stage-apply")).getByText("stopped:", { exact: false, selector: ".sr-only" })).toBeInTheDocument();   // the spoken form, with the icon hidden
+  expect(screen.getByTestId("stage-documents").querySelector(".state-word")).toBeNull();                                               // running stages keep their step text
+});

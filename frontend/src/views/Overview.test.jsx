@@ -18,7 +18,10 @@ test("the overview carries what needs you, what is running, and the numbers behi
   expect(await screen.findByText("From posting to answer")).toBeInTheDocument();
   for (const h of ["Working now", "Discovery", "Outcomes", "Resume scores"]) expect(screen.getByRole("heading", { name: h })).toBeInTheDocument();
   expect(screen.getByText(/Activity, last 2 days/)).toBeInTheDocument();
-  expect(screen.getByText("questions waiting for you")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Needs you" })).toBeInTheDocument();       // the old question/review cards are the rows of this list now
+  expect(screen.queryByText("questions waiting for you")).toBeNull();
+  expect(screen.queryByText("applications to review")).toBeNull();
+  expect(screen.getByText("jobs working now")).toBeInTheDocument();
   expect(screen.getAllByText("3,105").length).toBeGreaterThan(0);
 });
 

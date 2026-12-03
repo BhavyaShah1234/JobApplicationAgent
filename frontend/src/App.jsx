@@ -49,6 +49,9 @@ export default function App() {
     window.addEventListener("signed-out", out);
     return () => window.removeEventListener("signed-out", out);
   }, []);
+  useEffect(() => {      // on a narrow screen the route strip scrolls: keep the current page in view
+    document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "center" });
+  }, [tab]);
   function go(id) {
     const path = "/" + id;
     if (location.pathname !== path) history.pushState(null, "", path);
@@ -57,13 +60,18 @@ export default function App() {
   if (signedOut) return <main><p>Signed out: open the address that `jobagent dashboard` printed.</p></main>;
   const live = overview?.jobs_active > 0;
   const tabs = TABS;
+  const attention = [
+    overview?.questions > 0 ? `${overview.questions} request${overview.questions === 1 ? "" : "s"} waiting` : "",
+    overview?.waiting > 0 ? `${overview.waiting} review${overview.waiting === 1 ? "" : "s"} waiting` : "",
+  ].filter(Boolean).join(", ");
   return (
-    <>
+    <div className="shell">
+      <a className="skip" href="#main" onClick={(event) => { event.preventDefault(); document.getElementById("main")?.focus(); }}>Skip to content</a>
       <header className="top">
         <h1>Job agent</h1>
-        <nav role="tablist">
+        <nav aria-label="Main">
           {tabs.map(([id, label]) => (
-            <a key={id} href={"/" + id} role="tab" aria-selected={tab === id} onClick={(event) => {
+            <a key={id} href={"/" + id} aria-current={tab === id ? "page" : undefined} onClick={(event) => {
               if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
                 event.preventDefault();
                 go(id);
@@ -76,16 +84,19 @@ export default function App() {
             </a>
           ))}
         </nav>
+      </header>
+      <div className="status" role="region" aria-label="Agent status">
         <PresenceToggle presence={overview?.presence} deferred={overview?.deferred || 0} readOnly={config.read_only} onChange={reload} />
-        <HITLNotifications onOpen={() => go("questions")} />
+        <div className="alerts"><HITLNotifications onOpen={() => go("questions")} /></div>
         <span className="live">
-          <span className={`dot${live ? " on" : ""}`} />
+          <span className={`dot${live ? " on" : ""}`} aria-hidden="true" />
           <span>{live && !overviewError ? "live · " : ""}{updatedAt ? `${overviewError ? 'last update' : 'updated'} ${new Date(updatedAt).toLocaleTimeString()}` : "connecting…"}</span>
         </span>
-      </header>
-      <main>
+        <span className="sr-only" role="status">{attention}</span>
+      </div>
+      <main id="main" tabIndex={-1}>
         <FetchError error={overviewError} reload={reload} />
-        {tab === "overview" && <Overview overview={overview} config={config} onWatch={() => go("browser")} />}
+        {tab === "overview" && <Overview overview={overview} config={config} onWatch={() => go("browser")} onGo={go} stale={Boolean(overviewError)} />}
         {tab === "jobs" && <Jobs overview={overview} onWatch={() => go("browser")} />}
         {tab === "browser" && <Browser config={config} />}
         {tab === "questions" && <Questions config={config} onChange={reload} />}
@@ -94,6 +105,6 @@ export default function App() {
         {tab === "runs" && <Runs />}
         {tab === "outcomes" && <Outcomes />}
       </main>
-    </>
+    </div>
   );
 }
