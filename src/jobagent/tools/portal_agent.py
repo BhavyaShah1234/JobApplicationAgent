@@ -10,6 +10,7 @@ challenge (CAPTCHA, bot check) is handed to the user. What worked is kept in the
 
 import json
 import re
+import time
 from urllib.parse import unquote, urlparse
 from datetime import UTC, datetime
 from typing import Literal
@@ -21,6 +22,8 @@ from pydantic import BaseModel, Field
 
 from jobagent import db, llm
 from jobagent.tools import verification
+from jobagent.tools import portal_receipts
+from jobagent.tools.portal_routes import shared_credential_refusal as account_route_refusal
 from jobagent.tools import challenge
 from jobagent.tools.form_scope import UTILITY_CONTROL_JS
 
@@ -29,7 +32,10 @@ MAX_UNCHANGED_WAITS = 4
 CAPTCHA_FRAME = re.compile(r"(?i)hcaptcha|recaptcha|google\.com/recaptcha|challenges\.cloudflare|arkoselabs|funcaptcha")
 
 AUTH_LABEL_JS = r"""e => {
-    const secret = e.type === 'password' || /password/i.test(e.getAttribute('autocomplete') || '');
+    const password = e.type === 'password' || /password/i.test(e.getAttribute('autocomplete') || '');
+    const otp = e.getAttribute('autocomplete') === 'one-time-code' ||
+      /^(?:otp|code|verification[-_]?code|one[-_]?time[-_]?code)$/i.test(e.name || e.id || '');
+    const secret = password || otp;
     if (!secret && e.matches('button,a,[role=button],[role=link],input[type=button],input[type=submit],input[type=reset],input[type=image]')) {
       const labelled = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
         .map(id => document.getElementById(id)?.innerText || '').join(' ').trim();
@@ -39,7 +45,7 @@ AUTH_LABEL_JS = r"""e => {
     if (e.id) { const l = document.querySelector(`label[for="${CSS.escape(e.id)}"]`); if (l) return l.innerText.trim(); }
     const l = e.closest('label'); if (l) return l.innerText.trim();
     return (e.getAttribute('aria-label') || e.title || e.placeholder || e.name || e.innerText || (!secret && e.value) ||
-            (secret ? 'Password' : '') ||
+            (secret ? (password ? 'Password' : 'Verification code') : '') ||
             e.querySelector('img[alt]')?.alt || e.id || '').trim(); };
 """
 
@@ -479,6 +485,93 @@ def application_action_refusal(loc) -> str | None:
             'Continue through the application filler with submission disabled.') if application is True else None
 
 
+def _body_has_code(body: str, code: str) -> bool:
+    """Compare a transient request's form/JSON values; never keep its body or code."""
+    if not code or len(body) > 100_000:
+        return False
+    from urllib.parse import parse_qsl
+    def contains(value, depth=0):
+        if depth > 8:
+            return False
+        if isinstance(value, str):
+            return value == code
+        if isinstance(value, dict):
+            return any(contains(v, depth + 1) for v in list(value.values())[:100])
+        if isinstance(value, list):
+            return any(contains(v, depth + 1) for v in value[:100])
+        return isinstance(value, int) and not isinstance(value, bool) and str(value) == code
+    try:
+        return contains(json.loads(body))
+    except (ValueError, RecursionError):
+        try:
+            return any(value == code for _, value in parse_qsl(body, max_num_fields=200))
+        except ValueError:
+            return False
+
+
+class _ReceiptWatch:
+    """Ephemeral request/navigation binding for one actually submitted OTP."""
+    def __init__(self):
+        self.receipt = None
+        self.code = ''
+        self.started = 0.0
+        self.origin = ''
+        self.transitions = []
+        self.invalid = ''
+        self.dispatching = False
+        self.receipt_reason = ''
+
+    def clear(self, reason):
+        if self.receipt is not None:
+            self.receipt.invalidate(reason)
+        self.receipt = None
+        self.code = ''
+        self.dispatching = False
+        self.invalid = reason
+
+    def begin(self, code, url):
+        self.clear('another code submission')
+        self.code, self.started, self.origin = code, time.monotonic(), portal_receipts.origin_of(url)
+        self.transitions, self.invalid = [], ''
+
+    def navigation(self, frame):
+        if frame.parent_frame is not None:
+            return
+        if self.code:
+            self.transitions.append(portal_receipts.origin_of(frame.url))
+        if self.receipt is not None:
+            self.receipt.note_navigation(frame.url)
+
+    def finish(self, mail, verdict, recipient, posts):
+        self.code = ''
+        self.dispatching = False
+        self.receipt_reason = ''
+        candidates = [p for p in posts if p.get('selected_code')]
+        if verdict != 'unproven' or self.invalid or len(candidates) != 1:
+            self.receipt_reason = self.invalid or 'no unique actually submitted code POST requiring deferred proof'
+            return
+        post = candidates[0]
+        same_page_posts = [p for p in posts if p.get('method') == 'POST' and p.get('origin') == self.origin and
+                           p.get('kind') in ('xhr', 'fetch', 'document')]
+        if len(same_page_posts) != 1 or same_page_posts[0] is not post:
+            self.receipt_reason = 'another same-origin POST made the verification request ambiguous'
+            return  # telemetry or another auth request makes the causal binding ambiguous
+        if (not post.get('completed') or not 200 <= post.get('status', 0) < 400 or
+                post.get('kind') not in ('xhr', 'fetch', 'document')):
+            self.receipt_reason = 'the code POST did not complete with a successful HTTP response'
+            return
+        if any(p['credentials'] for p in posts) or not portal_receipts.same_origin(post['origin'], self.origin):
+            self.receipt_reason = 'credentials or a different origin interrupted code verification'
+            return
+        submission = portal_receipts.Submission(post['origin'], post['method'], True, self.started)
+        self.receipt = portal_receipts.new_receipt(mail, submission, recipient)
+        if self.receipt is None:
+            self.receipt_reason = 'the exact verification message identity could not be retained'
+        if self.receipt is not None:
+            for origin in self.transitions:
+                self.receipt.note_navigation(origin)
+
+
 def run(page: Page, url: str, values: dict, inbox, hitl, host: str, log=print, model: str | None = None,
         notes: list[str] = (), goal: str = "sign_in") -> dict:
     """Drive the portal until signed in (or no account needed). Returns {"state", "registered", "verified_mail",
@@ -486,6 +579,8 @@ def run(page: Page, url: str, values: dict, inbox, hitl, host: str, log=print, m
     against a real credential submission."""
     posts: list[dict] = []
     secrets = [s for s in (values.get("PASSWORD"), values.get("ALT_PASSWORD")) if s]
+    watch = _ReceiptWatch()
+    requests = {}
 
     def listener(r) -> None:
         """Remember data-sending requests and ONLY whether each carried the password (never the password or the body)."""
@@ -497,25 +592,70 @@ def run(page: Page, url: str, values: dict, inbox, hitl, host: str, log=print, m
             body = ""
         from urllib.parse import quote, quote_plus
         carries = any(s in body or quote(s, safe="") in body or quote_plus(s) in body for s in secrets)
-        posts.append({"credentials": carries})
+        if carries and watch.receipt is not None:
+            watch.clear('another credential-bearing request')
+        kind = r.resource_type
+        selected = (watch.dispatching and r.method == 'POST' and kind in ('xhr', 'fetch', 'document') and
+                    _body_has_code(body, watch.code))
+        record = {"credentials": carries, "selected_code": selected, "kind": kind,
+                  "origin": portal_receipts.origin_of(r.url), "method": r.method, "completed": False, "status": 0}
+        posts.append(record)
+        if selected:
+            requests[r] = record
+    def response_received(response):
+        if record := requests.get(response.request):
+            record['status'] = response.status
+    def request_finished(request):
+        if record := requests.pop(request, None):
+            record['completed'] = True
+    def request_failed(request):
+        requests.pop(request, None)
+    def interrupt(*_):
+        watch.clear('a popup, download or dialog interrupted authentication')
+    def dialog_opened(dialog):
+        interrupt()
+        try:
+            dialog.dismiss()  # preserve Playwright's default without a listener
+        except PlaywrightError:
+            pass
     page.on("request", listener)
+    page.on('response', response_received)
+    page.on('requestfinished', request_finished)
+    page.on('requestfailed', request_failed)
+    page.on('framenavigated', watch.navigation)
+    for event in ('popup', 'download'):
+        page.on(event, interrupt)
+    page.on('dialog', dialog_opened)
     try:
-        return _run(page, url, values, inbox, hitl, host, log, model, notes, goal, posts)
+        return _run(page, url, values, inbox, hitl, host, log, model, notes, goal, posts, watch)
     finally:
         page.remove_listener("request", listener)
+        page.remove_listener('response', response_received)
+        page.remove_listener('requestfinished', request_finished)
+        page.remove_listener('requestfailed', request_failed)
+        page.remove_listener('framenavigated', watch.navigation)
+        for event in ('popup', 'download'):
+            page.remove_listener(event, interrupt)
+        page.remove_listener('dialog', dialog_opened)
+        watch.clear('authentication run ended')
 
 
 SUBMIT_LABEL = re.compile(r"(?i)\b(sign\s?in|log\s?in|login|submit|continue|next|verify|proceed|go)\b")
 NOT_A_SUBMIT = re.compile(r"(?i)\b(show|hide|reveal|toggle|eye|visible|view|forgot|reset|create|register|sign\s?up|cancel|back|help)\b")
 
 
-def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model, notes, goal, posts: list) -> dict:
+def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model, notes, goal, posts: list,
+         receipt_watch=None) -> dict:
+    receipt_watch = receipt_watch or _ReceiptWatch()
     history: list[str] = []
     state = {"state": "failed", "registered": False, "verified_mail": False, "steps": history}
     code_mail, accepted_mail = None, None      # the candidate whose code {CODE} holds / the one the site was seen to accept
     since = datetime.now(UTC)
     code, challenges, repeats, last_action, pw_submitted, wrong_pw = "", 0, 0, None, False, 0
     state["alt_password_used"] = False
+    if why := account_route_refusal(url) or account_route_refusal(page.url):
+        state['reason'] = why
+        return state
     if goal in ('sign_in', 'register'):
         for scope in dict.fromkeys([host, urlparse(url).hostname, urlparse(page.url).hostname]):
             if scope and (why := recent_lockout(scope)):
@@ -535,6 +675,11 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
     unchanged_waits,last_wait_view=0,None
     for step in range(MAX_STEPS):
         page.wait_for_timeout(2500)
+        if why := account_route_refusal(page.url):
+            receipt_watch.clear('authentication left the employer portal for a social account')
+            state['reason'] = why
+            history.append(why)
+            break
         if why := recovery_refusal(goal, url=page.url):
             state['reason'] = why
             history.append(why)
@@ -542,8 +687,10 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
             break
         from jobagent.tools.notices import dismiss_cookie_overlay
         if dismiss_cookie_overlay(page):
+            receipt_watch.clear('a cookie notice required another action')
             history.append('dismissed the blocking cookie notice through its native control')
         if (c := _settle_unknown(page)) is not None:
+            receipt_watch.clear('a human challenge interrupted authentication')
             # A puzzle can close by itself (timeout) without being solved; then the next submit brings a new one.
             # So the user says when it's solved, and a puzzle that keeps coming back stops the run.
             challenges += 1
@@ -574,6 +721,7 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
         if urlparse(page.url).netloc != "accounts.google.com":
             came_from = page.url
         if urlparse(page.url).netloc == "accounts.google.com":  # Google's own pages: handled by code, not the model
+            receipt_watch.clear('authentication moved to another identity provider')
             note = _google_step(page, values.get("EMAIL", ""))
             history.append(note)
             log(f"portal {host}: google sign-in: {note}")
@@ -675,6 +823,7 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
             continue
         if a.action in ("signed_in", "no_account_needed", "need_human", "failed"):
             if a.action == "need_human":
+                receipt_watch.clear('a human handoff interrupted authentication')
                 hitl.ask(f"{host}: {a.thought} Please handle it in {challenge.verification_location(page)}, then answer 'done'.")
                 history.append(f"user handled: {a.thought[:80]}")
                 continue
@@ -685,7 +834,9 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                 history.append('Model reported failure, but the current same-origin profile independently verified the saved email and signed-in controls')
                 log(f'portal {host}: current profile identity verified; continuing as signed in')
                 break
-            if a.action == "signed_in" and not signed_in_evidence(page, values):
+            identity = ((_shows_account(page, values) or portal_receipts.prove(page, receipt_watch.receipt, poll_s=0).accepted)
+                        if receipt_watch.receipt is not None and receipt_watch.receipt.live() else None)
+            if a.action == "signed_in" and not (identity if identity is not None else signed_in_evidence(page, values)):
                 unconfirmed_claims[view] = unconfirmed_claims.get(view, 0) + 1
                 if unconfirmed_claims[view] >= 3:
                     state['reason'] = 'The same page failed account-identity verification three times; account sign-in is unconfirmed.'
@@ -699,6 +850,7 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
             state["state"] = a.action
             break
         if a.action in ("code_sent", "link_sent"):
+            receipt_watch.clear('another verification email was requested')
             if goal == 'reset_password' and (why := recovery_delivery_refusal(view, frames)):
                 unconfirmed_claims[view] = unconfirmed_claims.get(view, 0) + 1
                 history.append(why)
@@ -738,7 +890,7 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                 code = v.code or ""
                 code_mail = mail                # selected, not used: a newer candidate supersedes it
                 history.append("the emailed code is now available as {CODE}")
-            log(f"portal {host}: verification mail found ({mail.subject!r}); it is trashed only if the site accepts it")
+            log(f"portal {host}: verification mail found; it is trashed only if the site accepts it")
             continue
         if a.action == "wait":                  # the page is loading or answering: look again (bounded by MAX_STEPS)
             unchanged_waits=unchanged_waits+1 if view==last_wait_view else 1
@@ -824,6 +976,11 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
         if a.action == 'fill' and (why := credential_fill_refusal(a.value, (loc.get_attribute('type') or '').lower())):
             history.append(why)
             continue
+        if receipt_watch.receipt is not None:
+            if a.action == 'click':
+                receipt_watch.receipt.allow_profile_action(loc, page.url)
+            else:
+                receipt_watch.clear('a non-profile action followed the code submission')
         if a.action == "click":
             nav_label = _label(frames, a)
             if goal != "sign_out" and re.search(r"(?i)\b(?:sign|log)[\s-]*out\b", nav_label):
@@ -849,6 +1006,10 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                 login_candidate = {"posts": len(posts), "banner_before": bool(REJECTED.search(shown_text)),
                                    "submit_like": a.action == "press_enter" or (
                                        bool(SUBMIT_LABEL.search(label_now)) and not NOT_A_SUBMIT.search(label_now))}
+        submitting_code = a.action == 'fill' and code and '{CODE' in a.value
+        code_posts = len(posts)
+        if submitting_code:
+            receipt_watch.begin(code, page.url)
         try:
             if a.action == "fill" and code and value == code and loc.get_attribute("maxlength") == "1":
                 # a code split over one-character boxes: type it; such boxes move to the next box by themselves
@@ -882,17 +1043,27 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                 btn = frames[a.frame].get_by_role("button", name=re.compile(
                     r"^\s*(verify|submit|confirm|continue|next|sign in)\b", re.I)).filter(visible=True)
                 if btn.count():
+                    receipt_watch.dispatching = True
                     btn.first.click()
                     history.append("submitted the code (clicked the verify button)")
                 else:
+                    receipt_watch.dispatching = True
                     page.keyboard.press("Enter")
                     history.append("submitted the code (Enter)")
                 # this candidate's code was entered: it counts only if the site is then seen to accept it
-                if verification.outcome(page, lambda: loc.is_visible(), settle_s=6, email=values.get("EMAIL", "")) == "accepted":
+                verdict = verification.outcome(page, lambda: loc.is_visible(), settle_s=6, email=values.get("EMAIL", ""))
+                if verdict == "accepted":
                     accepted_mail = code_mail
                 else:
                     history.append("the site did not accept that code yet")
+                receipt_watch.finish(code_mail, verdict, values.get('EMAIL', ''), posts[code_posts:])
+                if receipt_watch.receipt is not None:
+                    log(f'portal {host}: retaining a submitted-code receipt for up to 120 seconds; email is not consumed yet')
+                elif verdict == 'unproven':
+                    log(f'portal {host}: deferred verification unavailable ({receipt_watch.receipt_reason}); email left untouched')
         except Exception as e:
+            if submitting_code:
+                receipt_watch.clear('the code submission could not be confirmed')
             history.append(f"{a.action} failed: {type(e).__name__}: {str(e)[:80]}")
         finally:
             try:
@@ -900,13 +1071,25 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                                          ".forEach(e => e.removeAttribute('data-agent-target'))")
             except Exception:
                 pass
+    delayed = False
+    pending = receipt_watch.receipt
+    if accepted_mail is None and state['state'] == 'signed_in' and pending is not None:
+        proof = portal_receipts.prove(page, pending)
+        if proof.accepted:
+            accepted_mail = portal_receipts.authorise_consume(inbox, pending)
+            delayed = accepted_mail is not None
+            if accepted_mail is None:
+                log(f'portal {host}: deferred verification mail identity could not be revalidated; left untouched')
+        else:
+            log(f'portal {host}: deferred verification not proven ({proof.reason}); email left untouched')
     if accepted_mail is not None and state["state"] == "signed_in":
         # only the one candidate whose code or link the site was seen to accept becomes the agent's; a superseded, rejected
         # or unused candidate does not, however the run eventually signed in
         inbox.mark_used(accepted_mail, f"{host} accepted it and the account is signed in")
         cleanup = inbox.consume_and_trash(accepted_mail, "portal_verify")
         state["verified_mail"] = cleanup.ok
-        log(f"portal {host}: verification mail accepted by the site; cleanup {cleanup.status} ({accepted_mail.subject!r})")
+        mode = 'delayed identity proof' if delayed else 'immediate proof'
+        log(f"portal {host}: verification mail accepted by the site ({mode}); cleanup {cleanup.status}")
     return state
 
 
