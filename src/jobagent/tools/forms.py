@@ -551,6 +551,16 @@ FIELDS_JS = r"""(start) => {
   }
   const ctl = 'input, select, textarea, [contenteditable=true], [role=textbox], [role=combobox], button[aria-haspopup=listbox], [role=checkbox], [role=radio], [role=spinbutton]';
   for (const e of all(ctl)) {
+    // A styled choice can expose a focusable ARIA icon beside the native
+    // input in the SAME associated label (Jobvite). That icon is a proxy for
+    // this one native choice, not another question called "Yes" or "No".
+    // A custom ARIA host containing its implementation input remains a host.
+    const choiceRole=e.getAttribute('role');
+    if(e.tagName!=='INPUT' && ['radio','checkbox'].includes(choiceRole)){
+      const label=e.closest('label'),control=label?.control;
+      if(control?.matches(`input[type=${choiceRole}]`) && label.contains(control) && !e.contains(control) &&
+         label.querySelectorAll('input[type=radio],input[type=checkbox]').length===1)continue;
+    }
     // The custom radio host is the tagged, clickable option. Native controls
     // inside its implementation must not create another applicant question.
     let ownedRadioImplementation=false;
@@ -1985,6 +1995,24 @@ def _scroll_to_control(loc):
     loc.scroll_into_view_if_needed(timeout=5000)
 
 
+def _choice_label(control):
+    """The native choice's own visible label, including a wrapping label without `for`."""
+    handle = control.evaluate_handle('''e=>{
+      if(!e.matches('input[type=checkbox],input[type=radio]'))return null;
+      const shown=l=>{const r=l.getBoundingClientRect(),s=getComputedStyle(l);
+        return l.control===e && r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'&&
+          !l.closest('[hidden],[aria-hidden=true],[inert]');};
+      const wrapping=e.closest('label');
+      if(wrapping && shown(wrapping))return wrapping;
+      const labels=[...(e.labels||[])].filter(shown);
+      return labels.length===1?labels[0]:null;
+    }''')
+    label = handle.as_element()
+    if label is None:
+        handle.dispose()
+    return label
+
+
 def _open_options(frame: Frame, loc, page: Page) -> list[str]:
     _scroll_to_control(loc)
     loc.click(timeout=8000)
@@ -2598,7 +2626,12 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
                 except Exception:pass
             page.wait_for_timeout(500)
         raise FillError(f"{name} was attached but the page never showed it")
-    _scroll_to_control(loc)
+    label = _choice_label(loc) if f.kind in ('checkbox', 'radio', 'checkboxes') else None
+    try:
+        _scroll_to_control(label or loc)
+    finally:
+        if label is not None:
+            label.dispose()
     if f.month_year:return fill_month_year(page,loc,answer)
     if f.custom_value and f.kind=='combobox':return fill_custom_value(page,view,f,loc,answer)
     if f.calendar:return fill_calendar(page,view,f,answer)
@@ -2742,14 +2775,31 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
             on = o in chosen
             if box.is_checked() == on or (f.kind == "radio" and not on):
                 continue
+            label = _choice_label(box)
             try:
-                box.set_checked(on, timeout=4000)
-            except Exception:  # hidden custom input: click its label
-                bid = box.get_attribute("id")
-                lab = (shadow_locator(frame, f'label[for="{bid}"]').filter(has_text=re.compile(r"\S")).first if shadow_locator(frame, f'label[for="{bid}"]').filter(has_text=re.compile(r"\S")).count() else shadow_locator(frame, f'label[for="{bid}"]').first) if bid else shadow_locator(frame, f'label:has([data-jf-opt="{k}"][data-jf="{f.id}"])').first
-                try:lab.click(timeout=3000)
-                except Exception:      # a zero-size label whose card is a visible child: click the text inside it
-                    lab.get_by_text(re.compile(r"\S")).first.click(timeout=8000)
+                if label is not None and (not box.is_visible() or box.evaluate("e=>getComputedStyle(e).opacity==='0'")):
+                    _scroll_to_control(label)
+                    label.click(timeout=3000)
+                    continue
+                try:
+                    box.set_checked(on, timeout=4000)
+                except Exception:  # read back before another action: the first may have taken effect
+                    if box.is_checked() == on:
+                        continue
+                    if label is not None:
+                        _scroll_to_control(label)
+                        label.click(timeout=3000)
+                        continue
+                    if box.evaluate("e=>e.matches('input[type=checkbox],input[type=radio]')"):
+                        raise FillError('The native choice has no uniquely associated visible label')
+                    bid = box.get_attribute("id")
+                    lab = (shadow_locator(frame, f'label[for="{bid}"]').filter(has_text=re.compile(r"\S")).first if shadow_locator(frame, f'label[for="{bid}"]').filter(has_text=re.compile(r"\S")).count() else shadow_locator(frame, f'label[for="{bid}"]').first) if bid else shadow_locator(frame, f'label:has([data-jf-opt="{k}"][data-jf="{f.id}"])').first
+                    try:lab.click(timeout=3000)
+                    except Exception:      # a zero-size label whose card is a visible child: click the text inside it
+                        lab.get_by_text(re.compile(r"\S")).first.click(timeout=8000)
+            finally:
+                if label is not None:
+                    label.dispose()
         return "; ".join(chosen)
     if f.kind == "combobox" and loc.evaluate("e => e.matches('a.dropdown-select[role=combobox]')"):
         # These are explicitly sourced variants (for example a school's long
