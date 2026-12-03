@@ -131,6 +131,15 @@ def current_employer_facts(field, facts):
         return sheet
 
     def standing(alias):
+        """Whether a saved wording records the applicant's own history with the employer this field asks about.
+
+        Args:
+            alias: One wording of an owner fact.
+
+        Returns:
+            True for a history wording about no other person that either names only employers the field names, or
+            has no employer name detected and refers to this company.
+        """
         text = norm(alias)
         if not re.search(_HISTORY, text) or re.search(_ANOTHER_PERSON, text):
             return False

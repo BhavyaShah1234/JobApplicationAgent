@@ -495,12 +495,24 @@ def ground_pay(jd: JobDescription, jd_text: str) -> list[str]:
         return []
 
     def agrees(pay) -> bool:
+        """Whether there is an extracted range with the same bounds as this stated one."""
         return bool(extracted) and (extracted.min, extracted.max) == (pay.low, pay.high)
 
     dollar_agreed = bool(extracted and extracted.currency in ("USD", "CAD", "AUD")
                          and any(s.dollar and agrees(s) for s in stated))
 
     def as_range(pay, primary: bool = False) -> PayRange:
+        """Convert a stated range, filling an unstated currency or period from the extraction only where allowed.
+
+        Args:
+            pay: A range read from the posting's text.
+            primary: Whether it is the range chosen as pay_range.
+
+        Returns:
+            The range. A bare dollar amount takes the extracted dollar currency only if some stated dollar range
+            matches the extraction's bounds and this one either matches too or is primary. An unstated period is
+            taken only from an extraction with the same bounds.
+        """
         currency = pay.currency
         if not currency and pay.dollar and (agrees(pay) and dollar_agreed or primary and dollar_agreed):
             currency = extracted.currency
@@ -508,6 +520,7 @@ def ground_pay(jd: JobDescription, jd_text: str) -> list[str]:
                         period=pay.period or (extracted.period if agrees(pay) else None), raw=pay.raw, basis=pay.basis)
 
     def listed(ranges) -> str:
+        """The ranges as one line for a review flag: each one's posting wording and basis."""
         return "; ".join(f"{s.raw} ({s.basis or 'basis not stated'})" for s in ranges)
 
     bases = [s for s in stated if s.basis == "base"]

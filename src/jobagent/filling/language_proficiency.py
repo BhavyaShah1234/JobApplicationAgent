@@ -130,6 +130,14 @@ def decide(field, bound):
     source, ident = '; '.join(fact.source for fact in bound), ','.join(fact.id for fact in bound)
 
     def ask(reason):
+        """A decision without a value that still cites the bound rows.
+
+        Args:
+            reason: Why no level can be rendered.
+
+        Returns:
+            The unanswered decision.
+        """
         return Decision(None, source, ident, reason)
 
     question = norm(field.label)

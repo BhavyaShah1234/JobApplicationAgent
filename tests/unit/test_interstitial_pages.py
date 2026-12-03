@@ -1,4 +1,7 @@
 """Field-less intermediate screens (progress trackers, optional opt-ins, welcome pages): move on with a safe button, never opt in, never loop."""
+import json
+from pathlib import Path
+
 import pytest
 
 from jobagent.filling import adapter
@@ -145,12 +148,55 @@ def test_a_borrowed_documents_run_is_never_ready_to_submit_and_says_so_in_the_re
     assert "TEST RUN" in A.report(result, {"company": "Acme", "title": "Engineer"}) and "outputs/zoox/abc" in A.report(result, {"company": "Acme", "title": "Engineer"})
 
 
-def test_context_reads_the_resume_and_cover_letter_from_the_borrowed_folder(tmp_path):
-    from pathlib import Path
+@pytest.fixture
+def document_context(tmp_path, monkeypatch):
+    """A job folder and a second documents folder over empty private data, with a recording stand-in for pdftotext."""
+    from types import SimpleNamespace
+    from jobagent.config import get_settings
     from jobagent.steps import apply as A
+    from jobagent.tools import places
+    for name in ("state", "data"):
+        monkeypatch.setenv(f"{name.upper()}_DIR", str(tmp_path / name))
+    get_settings.cache_clear()
+    monkeypatch.setattr(forms, "set_approved_aliases", lambda *a: None)
     job, docs = tmp_path / "job", tmp_path / "docs"
     job.mkdir(); docs.mkdir()
-    (job / "jd.json").write_text('{"company": "Acme", "title": "Engineer", "locations_resolved": []}')
-    (docs / "resume.tex").write_text("\\\\documentclass{article}")
-    ctx = A.context(job, "acme", docs)
-    assert ctx["_jd"]["company"] == "Acme" and ctx["COVER_LETTER"] == "(none)"          # nothing in the job folder was needed
+    (job / "jd.json").write_text(json.dumps({"company": "Acme", "title": "Engineer", "locations_resolved": [],
+                                             "locations_resolver_version": places.RESOLVER_VERSION}))
+    texts, read = {}, []
+
+    def pdftotext(command, **kwargs):
+        assert command[0] == "pdftotext"
+        read.append(Path(command[-2]))
+        return SimpleNamespace(stdout=texts[Path(command[-2])])       # a PDF with no text registered here must not be read
+
+    monkeypatch.setattr(A, "subprocess", SimpleNamespace(run=pdftotext))
+
+    def pdf(folder, name, text=None):
+        (folder / name).write_bytes(b"placeholder")
+        if text is not None:
+            texts[folder / name] = text
+
+    yield SimpleNamespace(context=A.context, job=job, docs=docs, pdf=pdf, read=read)
+    get_settings.cache_clear()
+
+
+def test_context_loads_a_borrowed_resume_but_never_the_borrowed_cover_letter(document_context):
+    d = document_context
+    d.pdf(d.docs, "resume.pdf", "Borrowed resume text")
+    d.pdf(d.docs, "cover_letter.pdf")                                  # it exists, but was written for another job
+    (d.docs / "resume.tex").write_text("\\\\documentclass{article}")
+    ctx = d.context(d.job, "acme", d.docs)
+    assert ctx["_jd"]["company"] == "Acme" and ctx["RESUME"] == "Borrowed resume text"
+    assert ctx["COVER_LETTER"] == ""
+    assert d.read == [d.docs / "resume.pdf"]
+
+
+def test_context_keeps_the_current_jobs_own_cover_letter(document_context):
+    d = document_context
+    d.pdf(d.job, "resume.pdf", "Current resume text")
+    d.pdf(d.job, "cover_letter.pdf", "Dear Acme,\n\n\n\nCurrent letter body.\n")
+    ctx = d.context(d.job, "acme")
+    assert ctx["RESUME"] == "Current resume text"
+    assert ctx["COVER_LETTER"] == "Dear Acme,\n\nCurrent letter body."
+    assert d.read == [d.job / "resume.pdf", d.job / "cover_letter.pdf"]
