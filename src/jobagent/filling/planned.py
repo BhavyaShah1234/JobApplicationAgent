@@ -18,6 +18,29 @@ from .routing import route,resolve_routed,binding_valid,evidence_allows,field_pa
 from . import service_predicates
 
 
+def address_priorities(fields):
+    """Order a declared hierarchical address group without reordering employer or school records.
+
+    A county/state/city set of pickers is a dependent geography widget. Setting
+    its state after its city invalidates already selected city/postal values.
+    Free-text cities and address-autocomplete widgets keep their usual order.
+    """
+    groups={}
+    for f in fields:groups.setdefault((f.frame,norm(f.section)),[]).append(f)
+    ranks={}
+    labels={'country':0,'state':1,'province':1,'state province':1,'province state':1,
+            'address1':2,'address 1':2,'address line1':2,'address line 1':2,'street address':2,
+            'county':3,'city':4,'postal code':5,'zip code':5,'zip':5}
+    for (_,section),members in groups.items():
+        if not re.search(r'\baddress\b|^(?:personal|contact) information$',section):continue
+        if re.search(r'\bemploy|\bwork\b|\bschool|\beducation|\breference',section):continue
+        pickers={norm(f.label) for f in members if f.kind=='combobox'}
+        if not {'state','city','county'}<=pickers:continue
+        if any(f.kind=='combobox' and norm(f.label) in ('address','address1','address 1','street address') for f in members):continue
+        ranks.update({f.id:labels[norm(f.label)] for f in members if norm(f.label) in labels})
+    return ranks
+
+
 def read_view(page):
     policy=getattr(page.context,'jobagent_policy',None)
     if policy:policy(page)
@@ -794,7 +817,10 @@ class PlannedFiller:
                     conditionals={f.id for f in todo if unlisted_school(f,view,self.facts) is not None}
                     # Documents FIRST: a portal that parses an uploaded resume rewrites the personal fields a few seconds later (Dayforce
                     # replaced the name and wiped the address, LinkedIn and city), so everything typed before the upload was lost and re-typed.
-                    order=sorted(todo,key=lambda f:(-1 if f.kind=='file' else 2 if f.id in conditionals else 0 if norm(f.label) in ('country','how did you hear about this position') else 1,f.id))
+                    geography=address_priorities(todo)
+                    order=sorted(todo,key=lambda f:(-1 if f.kind=='file' else 2 if f.id in conditionals else 0 if
+                        f.id in geography or norm(f.label) in ('country','how did you hear about this position') else 1,
+                        geography.get(f.id,0),f.id))
                     changed=False;attempted=set()
                     for old in order:
                         fresh=live.current()

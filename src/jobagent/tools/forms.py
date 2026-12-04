@@ -2533,7 +2533,13 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
         raise FillError('The optional picker changed before its empty answer could be verified')
     if f.kind in TEXT_KINDS and loc.evaluate("e => (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') && e.readOnly"):
         current = loc.input_value()
-        if not f.invalid and current.strip() == answer.strip() and loc.get_attribute('aria-invalid') != 'true':
+        same=current.strip()==answer.strip()
+        # A read-only telephone display may add punctuation to the exact same
+        # complete number. Do not drop country digits or accept partial codes.
+        if f.kind=='tel':
+            wanted_digits=re.sub(r'\D','',answer);current_digits=re.sub(r'\D','',current)
+            same=same or (7<=len(wanted_digits)<=15 and wanted_digits==current_digits)
+        if not f.invalid and same and loc.get_attribute('aria-invalid') != 'true':
             return current
         raise FillError('The read-only field does not hold the exact sourced answer or is invalid')
     if f.kind == "combobox" and f.value and not f.invalid and not f.custom_value:

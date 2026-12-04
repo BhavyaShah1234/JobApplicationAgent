@@ -80,7 +80,9 @@ ENTITY_COMPONENTS = {
     'email','email address','phone','phone number','primary phone','telephone','mobile',
     'phone country','phone country code','country phone code','dial code','phone device type','phone extension',
     'skills','technical skills',
-    'address','street address','address line 1','address line 2','city','town','state','province',
+    'address','street address','address line 1','address line 2','address line 3',
+    'address1','address2','address3','address 1','address 2','address 3','address line1','address line2','address line3',
+    'city','town','state','province','county',
     'location','current location','current location city',
     'region','country','zip','zip code','postal code','post code','pincode','zip postal code','postal zip code','language','languages','years of relevant experience','years of experience',
 }
@@ -511,9 +513,11 @@ def compile_facts(data, raw_jd, reference_date=''):
     facts = []
     component_aliases = {
         'Legal name': {'first': ['First Name', 'Given Name'], 'middle': ['Middle Name'], 'last': ['Last Name', 'Family Name']},
-        'Current address': {'line1':['Address','Street Address','Address Line 1'],
-                            'line2':['Address Line 2','Address 2','Apartment','Suite','Unit'],
-                            'postal_code':['Zip Code','ZIP','Postal Code','Zip / Postal Code','Postal / Zip Code','Post Code','Pincode'], 'street': ['Address', 'Street Address', 'Address Line 1'], 'city': ['City'],
+        'Current address': {'line1':['Address','Street Address','Address Line 1','Address Line1','Address 1','Address1'],
+                            'line2':['Address Line 2','Address Line2','Address 2','Address2','Apartment','Suite','Unit'],
+                            'line3':['Address Line 3','Address Line3','Address 3','Address3'],
+                            'county':['County'],
+                            'postal_code':['Zip Code','ZIP','Postal Code','Zip / Postal Code','Postal / Zip Code','Post Code','Pincode'], 'street': ['Address', 'Street Address', 'Address Line 1','Address Line1','Address 1','Address1'], 'city': ['City'],
                             'state': ['State', 'Province', 'Province/State', 'State/Province', 'State or Province'],
                             'zip': ['Zip Code','ZIP','Postal Code','Zip / Postal Code','Postal / Zip Code','Post Code','Pincode'], 'country': ['Country', 'Country/Region', 'Country or Region']},
         'Preferred name': {'first': ['Preferred first name'], 'last': ['Preferred last name'],
@@ -549,6 +553,11 @@ def compile_facts(data, raw_jd, reference_date=''):
                         instructions=''
                     facts.append(Fact(source+'/formatted',['Full address','Complete address','Mailing address'],
                         rendered,source+'/formatted',instructions=instructions,tools=tools))
+                if (entry.get('source')=='application_address_lookup' and
+                        entry.get('instructions')=="Use this job's selected address consistently." and
+                        value.get('line2')=='' and 'line3' not in value and line and city and state and country):
+                    facts.append(Fact(source+'/empty_line3',component_aliases[q]['line3'],'',
+                        source+'; selected generated address has no tertiary address line',tools=tools))
             if q=='Legal name' and value.get('first') and value.get('last'):
                 full=' '.join(str(value[k]).strip() for k in ('first','middle','last') if value.get(k))
                 facts.append(Fact(source+'/full',['Name','Full Name','Legal Name'],full,source))
@@ -564,6 +573,15 @@ def compile_facts(data, raw_jd, reference_date=''):
                             instructions=="Use this job's selected address consistently."):
                         instructions=''
                     variants = []
+                    if q=='Current address' and norm(value.get('country','')) in ('us','usa','united states','united states of america'):
+                        state=norm(value.get('state',''))
+                        code=forms.US_STATES.get(state,state if state in forms.US_STATES.values() else '').upper()
+                        county=re.sub(r'\s+County\s*$','',str(value.get('county') or ''),flags=re.I).strip()
+                        city=str(value.get('city') or '').strip()
+                        if component=='city' and city and county and code:
+                            variants=[f'{city}, {county}, {code}']
+                        elif component=='county' and county and code:
+                            variants=[county,f'{county}, {code}']
                     if q == 'Phone' and component == 'country_code' and value.get('country'):
                         variants = [f"{value['country']} ({v})", str(value['country'])]
                     facts.append(Fact(source+'/'+component, aliases, str(v), source+'/'+component,
