@@ -35,11 +35,28 @@ def test_only_exact_bytes_from_the_owned_popup_download_prove_reuse_and_its_tab_
     finally:proof.close()
 
 
+def test_observed_empty_hidden_chat_controls_do_not_invalidate_the_own_download(site):
+    page=helper(site,extra='<div hidden><textarea id="oda-chat-user-text-input" role=combobox></textarea>'
+                           '<input type=file style="display:none"></div>')
+    proof=proof_for(page,site.resume)
+    try:
+        assert proof.prepare() and proof.reused_existing
+        assert page.context.pages==[page]
+        assert page.evaluate('window.downloads===1 && window.removed===0 && !window.sent')
+    finally:proof.close()
+
+
 @pytest.mark.parametrize('kwargs',[
     {'target':'https://other.vendor.com/en/downloader'},
     {'target':ORIGIN+'/another-site/downloader'},
     {'extra':'<label>Password<input type=password></label>'},
     {'extra':'<form><label>Application answer<input></label></form>'},
+    {'extra':'<input type=password hidden>'},
+    {'extra':'<input autocomplete=one-time-code hidden>'},
+    {'extra':'<input required hidden>'},
+    {'extra':'<textarea form=missing hidden></textarea>'},
+    {'extra':'<input value="prior user data" hidden>'},
+    {'extra':'<input id=held type=file hidden><script>const files=new DataTransfer();files.items.add(new File(["x"],"private.pdf"));held.files=files.files;</script>'},
     {'extra':'<iframe src="https://newassets.hcaptcha.com/captcha/v1/fixture/hcaptcha.html" style="width:350px;height:350px"></iframe>'},
     {'other_popup':True},
     {'twice':True},

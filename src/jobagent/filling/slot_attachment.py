@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from jobagent.tools import application_handoff
+from jobagent.tools.form_scope import CONCEALED_CONTROL_JS
 
 _HOSTS = "resume-upload-button,cover-letter-upload-button"
 MAX_BYTES = 5_000_000
@@ -155,10 +156,24 @@ class SlotAttachment:
                                 block.excerpt == 'Page is blank or transitioning')
             if block is not None and not empty_helper:
                 return False
-            return popup.evaluate("""() => !document.querySelector(
-                'form,[role=form],input:not([type=hidden]),select,textarea,[contenteditable=true],[role=combobox]') &&
-                ![...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]')]
-                  .some(e=>{const r=e.getBoundingClientRect();return r.width&&r.height})""")
+            # The real downloader includes an empty, hidden Oracle chat
+            # textarea/file picker. Those are inert; a form, authentication
+            # control, populated control or any editable visible field is not.
+            return popup.evaluate("""() => {
+                const concealed = ("""+CONCEALED_CONTROL_JS+""");
+                if(document.querySelector('form,[role=form]'))return false;
+                const controls=[...document.querySelectorAll(
+                  'input:not([type=hidden]),select,textarea,[contenteditable=true],[role=combobox]')];
+                if(controls.some(e=>{
+                  const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+                  const inactive=concealed(e)||r.width===0||r.height===0||s.opacity==='0';
+                  const value=e.type==='file'?!!e.files?.length:String(e.value??e.textContent??'').trim();
+                  return !inactive||value||e.type==='password'||e.getAttribute('autocomplete')==='one-time-code'||
+                    e.required||e.getAttribute('aria-required')==='true'||e.getAttribute('aria-invalid')==='true'||e.hasAttribute('form');
+                }))return false;
+                return ![...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]')]
+                  .some(e=>{const r=e.getBoundingClientRect();return r.width&&r.height&&!concealed(e)});
+            }""")
         except Exception:
             return False
 
