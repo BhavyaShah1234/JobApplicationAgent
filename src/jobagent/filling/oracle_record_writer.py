@@ -404,7 +404,7 @@ class _Write:
         view, f = self.control(self.held(block_id, tile_id, node), node, role)
         extra = {}
         if role in ("school", "degree"):
-            same = C._degree_same if role == "degree" else C._same
+            same = C._degree_same if role == "degree" else C._school_same
 
             def resolve(options):
                 for source in (replace(fact, variants=[]), fact):          # the primary wording first, then declared variants

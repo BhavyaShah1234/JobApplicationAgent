@@ -171,6 +171,20 @@ def _same(shown, fact) -> bool:
     return fact is not None and _text(shown) in {_text(v) for v in [fact.value, *fact.variants] if _text(v)}
 
 
+
+def _school_same(shown, fact) -> bool:
+    """Exact sourced school wording, optionally followed by its own computed initialism. Never discard campus qualifiers."""
+    if _same(shown, fact):
+        return True
+    match = re.fullmatch(r"(.+?)\s+\(([A-Z][A-Z.]{1,11})\)", str(shown).strip())
+    if not match or not _same(match[1], fact):
+        return False
+    words = re.findall(r"[A-Za-z]+", match[1])
+    initials = "".join(w[0].upper() for w in words if w.casefold() not in {"of", "the", "and", "in", "at"})
+    code = match[2].replace(".", "")
+    return 2 <= len(initials) <= 10 and initials == code
+
+
 def _degree_same(shown, fact) -> bool:
     """Recognise an authored abbreviation/name wrapper, without equating different awards."""
     if _same(shown, fact):
@@ -347,7 +361,7 @@ def compare(entity: str, values: dict, record: dict, latest: bool | None) -> tup
         if role not in record:
             if values[role].strip():
                 unknown.append(f"no source {role} for the shown value")
-        elif not (_degree_same(values[role], record[role]) if role == 'degree' else _same(values[role], record[role])):
+        elif not ({'degree': _degree_same, 'school': _school_same}.get(role, _same)(values[role], record[role])):
             differs(role, record[role].value)
     if "gpa" in values:
         fact, shown = record.get("gpa"), values["gpa"].strip()
@@ -383,7 +397,7 @@ def _identifies(entity: str, values: dict, record: dict) -> bool:
         want = _month(start.value) if start else None
         return (_same(values.get("company"), record.get("company")) and _same(values.get("title"), record.get("title")) and
                 bool(want) and sdk_records.holds("start", values.get("start", ""), want[5:] + "/" + want[:4]))
-    return _same(values.get("school"), record.get("school")) and (
+    return _school_same(values.get("school"), record.get("school")) and (
         _degree_same(values.get("degree"), record.get("degree")) or _same(values.get("field"), record.get("field")))
 
 

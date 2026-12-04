@@ -52,7 +52,7 @@ def conflicts(values: dict, record: dict, is_latest: bool) -> list[str]:
     """Roles whose card already holds something the intended source record does not say. Blanks and unticked defaults are not."""
     wrong = []
     for role in ("school", "degree", "field"):
-        same = C._degree_same if role == "degree" else C._same
+        same = {"degree": C._degree_same, "school": C._school_same}.get(role, C._same)
         if values.get(role, "").strip() and not (role in record and same(values[role], record[role])):
             wrong.append(role)
     shown = values.get("gpa", "").strip()
