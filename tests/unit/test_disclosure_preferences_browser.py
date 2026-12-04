@@ -7,7 +7,7 @@ from test_filling_strategy import world, SourceModel
 
 
 @pytest.mark.parametrize('initial',['','Prefer'])
-@pytest.mark.parametrize('refusal',['I do not wish to answer',None])
+@pytest.mark.parametrize('refusal',['I do not wish to answer','Do not wish to disclose',None])
 def test_searchable_grid_refusal_clears_stale_query_and_selects_only_an_offered_refusal(world,initial,refusal):
     from jobagent.tools import forms
     options=['Male','Female']+([refusal] if refusal else [])

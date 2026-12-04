@@ -37,6 +37,7 @@ def decision(facts, label, options=(), kind='select'):
 @pytest.mark.parametrize('option',["I don't wish to answer",'Decline to self-identify',
     'I do not want to answer','I do not want to answer.','I prefer not to answer','Prefer not to say',
     'I choose not to disclose','Rather not say',
+    'Do not wish to disclose',
     'I do not wish to answer (United States of America)', 'I do not wish to answer (United States of America).', 'Opt Out'])
 def test_disclosure_refusal_uses_the_actual_offered_wording(facts,label,option):
     assert decision(facts,label,['Yes','No','Male','Female','Asian','Other',option]).value==option
@@ -79,6 +80,7 @@ def test_strict_selection_preserves_nondisclosure_meaning_without_selecting_a_tr
 @pytest.mark.parametrize('option',['No','Other','I do not have a disability',
     'Prefer not to say, but I am a veteran','Decline to self-identify as Asian',
     'Opt Out of marketing emails', 'No.', 'Other.',
+    'Do not wish to disclose that I am a veteran',
     'I do not want to answer. I have a disability.'])
 def test_refusal_is_not_a_substring_or_a_negative_trait(option):
     assert not forms.is_disclosure_refusal(option)
