@@ -21,6 +21,7 @@ from rapidfuzz import fuzz, process
 from jobagent.tools.shadow import locator as shadow_locator, field_element
 from jobagent.tools.form_scope import UTILITY_CONTROL_JS, FORM_OWNER_JS, CONCEALED_CONTROL_JS
 from jobagent.tools.attachment_menu import OWNER_JS as ATTACHMENT_OWNER_JS
+from jobagent.tools.grid_choices import OPTIONS_JS as GRID_CHOICES_JS
 from jobagent.tools.fabric_widgets import SELECT_JS as FABRIC_SELECT_JS, UPLOAD_LABEL_JS as FABRIC_UPLOAD_LABEL_JS
 
 CAPTCHA_FRAME = re.compile(r"(?i)hcaptcha|recaptcha|google\.com/recaptcha|challenges\.cloudflare|arkoselabs|funcaptcha")
@@ -2079,6 +2080,8 @@ _COMPOSED_OPTIONS_JS = r"""(menu, selector) => {
 }"""
 
 _OWNED_OPTIONS_JS = r"""e => {
+    const grid=(__GRID_CHOICES__)(e);
+    if(grid!==null)return [...new Set(grid.map(o=>(o.innerText||o.textContent||'').replace(/\s+/g,' ').trim()).filter(Boolean))];
     const fabric=(__FABRIC_SELECT__)(e);
     if (!(e.getAttribute('aria-controls') || e.getAttribute('aria-owns') ||
         (fabric && e.getAttribute('data-menu-id')) || '').trim()) return null;
@@ -2086,7 +2089,7 @@ _OWNED_OPTIONS_JS = r"""e => {
     if (!menu) return [];
     return [...new Set((__COMPOSED__)(menu, __OPTION_SELECTOR__)
       .map(o => (o.innerText || o.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean))];
-}""".replace('__FABRIC_SELECT__', FABRIC_SELECT_JS).replace('__OWNED_MENU__', _OWNED_MENU_JS).replace('__COMPOSED__', _COMPOSED_OPTIONS_JS).replace('__OPTION_SELECTOR__', json.dumps(OPTION_SELECTOR))
+}""".replace('__FABRIC_SELECT__', FABRIC_SELECT_JS).replace('__OWNED_MENU__', _OWNED_MENU_JS).replace('__COMPOSED__', _COMPOSED_OPTIONS_JS).replace('__OPTION_SELECTOR__', json.dumps(OPTION_SELECTOR)).replace('__GRID_CHOICES__', GRID_CHOICES_JS)
 
 
 def _owned_menu(loc):
@@ -2119,6 +2122,12 @@ def _options_for_control(frame, loc):
 
 def _owned_option(loc, text):
     """The visible option whose text is exactly `text` inside the control's own menu (same composed-tree reader as `_owned_options`), or None."""
+    if loc.evaluate("e=>e.getAttribute('aria-haspopup')==='grid'"):
+        handle=loc.evaluate_handle("(e,text)=>(("+GRID_CHOICES_JS+")(e)||[]).find(o=>"
+            "(o.innerText||o.textContent||'').replace(/\\s+/g,' ').trim()===text)||null",text)
+        option=handle.as_element()
+        if option is None:handle.dispose()
+        return option
     menu = _owned_menu(loc)
     if menu is None:
         return None
