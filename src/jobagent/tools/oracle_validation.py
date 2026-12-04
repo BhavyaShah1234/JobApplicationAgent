@@ -22,3 +22,13 @@ def classify_education(mode, status, text) -> str:
     if mode != "Y" or type(status) is not int or status != 400 or not isinstance(text, str):
         return UNKNOWN
     return PASSED if text == EDUCATION_MARKER else REJECTED
+
+
+EXPERIENCE_MARKER = "IRC-PreviousExp Validation Successful (IRC--1)"
+
+
+def classify_experience(mode, status, text) -> str:
+    """An Experience validation reply, under the same strict mode/status/body contract as education. Never storage proof."""
+    if mode != "Y" or type(status) is not int or status != 400 or not isinstance(text, str):
+        return UNKNOWN
+    return PASSED if text == EXPERIENCE_MARKER else REJECTED

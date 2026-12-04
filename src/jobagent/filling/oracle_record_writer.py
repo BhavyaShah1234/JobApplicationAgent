@@ -140,10 +140,10 @@ def _could_be(card, record, others) -> bool:
     return not below and (major or degree)
 
 
-def _operation(entry, hints) -> bool:
+def _operation(entry, hints, items=SAVE_ITEMS) -> bool:
     """An update of existing education items as documented: PATCH of one item, or POST of the collection in explicit upsert mode.
     A plain create, any other flag or an unreadable header stays unknown."""
-    found = SAVE_ITEMS.fullmatch(entry["path"])
+    found = items.fullmatch(entry["path"])
     if not found:
         return False
     if entry["method"] == "PATCH":
@@ -151,13 +151,13 @@ def _operation(entry, hints) -> bool:
     return entry["method"] == "POST" and not found[1] and hints == {"upsert_mode": "true"}
 
 
-def _validation_operation(entry, hints) -> bool:
+def _validation_operation(entry, hints, items=SAVE_ITEMS) -> bool:
     """The site's own education validation mode, not permission for a create.
 
     The exact declared backend, request ownership and full response marker are
     checked separately. Unknown flags and method overrides stay refused.
     """
-    found = SAVE_ITEMS.fullmatch(entry["path"])
+    found = items.fullmatch(entry["path"])
     return bool(found and hints == {"validation_mode": "Y"} and
                 ((entry["method"] == "POST" and not found[1]) or (entry["method"] == "PATCH" and found[1])))
 
@@ -171,6 +171,30 @@ class _Halt(Exception):
 
 
 class _Write:
+    entity = "education"
+    title = "Education"
+    keys = KEYS
+    order = ORDER
+    save_items = SAVE_ITEMS
+    items_kind = "education_items"
+    validation_kind = "education_validation"
+    classify_validation = staticmethod(oracle_validation.classify_education)
+
+    def latest(self, records):
+        return C._latest(records)
+
+    def could_be(self, card, record, others):
+        return _could_be(card, record, others)
+
+    def wanted(self, record, source_record, latest):
+        values = {r: record[r].value for r in ("school", "degree", "field", "gpa") if r in record}
+        values["graduated"] = "Yes" if C._text(record["graduated"].value) in C._YES else "No"
+        values["latest"] = "Yes" if latest == source_record else "No"
+        return values
+
+    def changes(self, differences, wanted, operation, invalid):
+        return {d["role"] for d in differences} | {"school", "degree"}
+
     def __init__(self, page, posting, timeout_s):
         self.audit = C._Audit(page, posting, timeout_s, edit_activation="keyboard")
         self.audit.result["presses"]["save"] = 0
@@ -200,13 +224,13 @@ class _Write:
         self.completed.append(False)
         if C._external_telemetry(request, hints, self.posting):
             entry["classification"] = "external_telemetry"
-        elif _operation(entry, hints) or _validation_operation(entry, hints):
+        elif _operation(entry, hints, self.save_items) or _validation_operation(entry, hints, self.save_items):
             # The exact API base is read and held from this document, never
             # inferred from a request, an asset URL or an Oraclecloud wildcard.
             expected = self.backend.origin if self.backend is not None else origin_of(self.page.url)
             current = self.backend is None or self.backend.valid()
             if current and origin_of(request.url) == expected:
-                entry["classification"] = "education_validation" if _validation_operation(entry, hints) else "education_items"
+                entry["classification"] = self.validation_kind if _validation_operation(entry, hints, self.save_items) else self.items_kind
         elif request.method == "PATCH" and not hints and "recruitingCEJobApplicationDrafts" in entry["path"]:
             self.recognise_draft(request, entry)
 
@@ -297,7 +321,7 @@ class _Write:
     def unfinished_validation(self, entry) -> bool:
         """Whether this tracked validation is still waiting for its response body."""
         index = next(i for i, r in enumerate(self.requests) if r is entry)
-        return entry.get("classification") == "education_validation" and not self.completed[index] and not entry["failed"]
+        return entry.get("classification") == self.validation_kind and not self.completed[index] and not entry["failed"]
 
     def broke(self, failed):
         for request, entry in zip(self.objects, self.requests):
@@ -316,11 +340,11 @@ class _Write:
         callback. A validation marker grants no storage or persistence proof.
         """
         mine = [r for r in self.foreign() if r["phase"] == phase]
-        if any(r.get("classification") not in ("education_items", "education_validation") for r in mine):
+        if any(r.get("classification") not in (self.items_kind, self.validation_kind) for r in mine):
             return "unknown"
         if any(r["failed"] for r in mine):
             return "failed"
-        validations = [r for r in mine if r.get("classification") == "education_validation"]
+        validations = [r for r in mine if r.get("classification") == self.validation_kind]
         if validations:
             if len(mine) != 1:
                 return "unknown"
@@ -329,7 +353,7 @@ class _Write:
             if response is None or self.unfinished_validation(entry):       # an unfinished body is never read: that could not end
                 return "unknown"
             try:
-                verdict = oracle_validation.classify_education(entry.get("validation_mode"), entry["status"], response.text())
+                verdict = self.classify_validation(entry.get("validation_mode"), entry["status"], response.text())
             except Exception as exc:
                 entry["validation_body_error"] = type(exc).__name__
                 return "unknown"
@@ -365,7 +389,7 @@ class _Write:
 
     def control(self, editor, node, role):
         """(view, reader field) of the one control the held editor declares for this role."""
-        declared = [f for f in editor["fields"] if f["key"] == KEYS[role]]
+        declared = [f for f in editor["fields"] if f["key"] == self.keys[role]]
         if len(declared) != 1 or declared[0]["disabled"]:
             raise _Halt("entry_failed", f"the editor has no single usable {role} control")
         view, found = forms.read_page(self.page), []
@@ -394,11 +418,11 @@ class _Write:
             raise _Halt("backend_changed", "the pinned API-base declaration changed; nothing more is done")
 
     def reading(self, editor, record, is_latest, result, records, source_record):
-        values, unreadable = C.readback("education", editor["fields"])
-        differences, unknown = C.compare("education", values, record, is_latest)
+        values, unreadable = C.readback(self.entity, editor["fields"])
+        differences, unknown = C.compare(self.entity, values, record, is_latest)
         result["differences"], result["unknown"] = differences, unknown + unreadable
         return (not differences and not unknown and not unreadable and
-                [i for i, row in records.items() if C._identifies("education", values, row)] == [source_record])
+                [i for i, row in records.items() if C._identifies(self.entity, values, row)] == [source_record])
 
     def enter(self, block_id, tile_id, node, role, fact, want):
         view, f = self.control(self.held(block_id, tile_id, node), node, role)
@@ -426,14 +450,14 @@ class _Write:
         """``operation``: correct, force_save (re-pick and Save even when matching), check (never change) or close (check, then
         one Cancel of a source-matching editor)."""
         audit = self.audit
-        records, _ = C.source_records(facts, "education")
-        record, latest = records[source_record], C._latest(records)
-        blocks = [b for b in audit.bind() if b["entity"] == "Education" and b["variant"] == "tiles"]
+        records, _ = C.source_records(facts, self.entity)
+        record, latest = records[source_record], self.latest(records)
+        blocks = [b for b in audit.bind() if b["entity"] == self.title and b["variant"] == "tiles"]
         if len(blocks) != 1 or blocks[0]["problems"] or tile_id not in [r["tile_id"] for r in blocks[0]["records"]]:
             raise _Halt("refused", "that card is not in one clean Education section")
         block_id, before = blocks[0]["block_id"], audit.cards(blocks[0])
         others = [row for ident, row in records.items() if ident != source_record]
-        if any(card[0] != tile_id and _could_be(card, record, others) for card in before):
+        if any(card[0] != tile_id and self.could_be(card, record, others) for card in before):
             raise _Halt("ambiguous_cards", "another card in this section could be the same study; nothing is pressed")
         invalid_card = next(r["invalid"] for r in blocks[0]["records"] if r["tile_id"] == tile_id)
         try:
@@ -444,6 +468,7 @@ class _Write:
         guard = audit.frame.evaluate_handle(_HOLD_ON)
         if not guard.evaluate("s => !!s"):
             raise _Halt("refused", "another guard is already installed")
+        self.transaction_guard = guard
         snapshot = None
         try:
             snapshot = self.sections(block_id) if operation == "close" else None        # every section, before anything opens
@@ -454,11 +479,11 @@ class _Write:
             if editor["active_tile_id"] != tile_id:
                 raise _Halt("refused", "another record's editor opened; nothing was typed and it is left open")
             node, _ = audit.hold_editor(block_id, editor)
-            values, unreadable = C.readback("education", editor["fields"])
-            if [i for i, row in records.items() if C._identifies("education", values, row)] != [source_record]:
+            values, unreadable = C.readback(self.entity, editor["fields"])
+            if [i for i, row in records.items() if C._identifies(self.entity, values, row)] != [source_record]:
                 raise _Halt("refused", "the saved record does not identify exactly that source record; nothing was typed, "
                                        "and the editor is left open")
-            differences, unknown = C.compare("education", values, record, latest == source_record)
+            differences, unknown = C.compare(self.entity, values, record, latest == source_record)
             unknown += [u for u in unreadable if u.startswith("unrecognised")]
             result["differences"], result["unknown"] = differences, unknown
             if unknown:
@@ -479,12 +504,10 @@ class _Write:
                 self.intact(guard)
                 result.update(state="matching_editor_open", ui_readback="matched_in_open_editor")
                 return
-            wanted = {r: record[r].value for r in ("school", "degree", "field", "gpa") if r in record}
-            wanted["graduated"] = "Yes" if C._text(record["graduated"].value) in C._YES else "No"
-            wanted["latest"] = "Yes" if latest == source_record else "No"
-            changed = {d["role"] for d in differences} | {"school", "degree"}
+            wanted = self.wanted(record, source_record, latest)
+            changed = self.changes(differences, wanted, operation, invalid_card)
             self.phase = "typing"
-            for role in ORDER:
+            for role in self.order:
                 if role in changed and role in wanted:
                     self.intact(guard)
                     self.enter(block_id, tile_id, node, role, record.get(role), wanted[role])
@@ -609,8 +632,8 @@ class _Write:
         audit = self.audit
         editor = self.held(block_id, tile_id, node)
         node_now, fingerprint = audit.hold_editor(block_id, editor)
-        values, unreadable = C.readback("education", editor["fields"])
-        differences, unknown = C.compare("education", values, record, latest == source_record)
+        values, unreadable = C.readback(self.entity, editor["fields"])
+        differences, unknown = C.compare(self.entity, values, record, latest == source_record)
         result["differences"], result["unknown"] = differences, unknown + unreadable
         if differences or unknown or unreadable or node_now.evaluate(_INVALID):
             raise _Halt("entry_failed", "the typed editor does not read back as the source record, or a field is invalid; "
@@ -709,12 +732,12 @@ def inspect_and_close(page, facts, *, posting: str, tile_id: str, source_record:
     return _operate(page, facts, posting, tile_id, source_record, timeout_s, "close")
 
 
-def _operate(page, facts, posting, tile_id, source_record, timeout_s, operation) -> dict:
+def _operate(page, facts, posting, tile_id, source_record, timeout_s, operation, *, writer_type=None, source_preparer=None) -> dict:
     result = {"state": "stopped", "reason": "", "source_record": source_record, "tile_id": tile_id, "saved_tile_id": None,
               "questions": [], "differences": [], "unknown": [], "ui_readback": "not_attempted", "server": "not_observed",
               "server_operation": "not_established", "persistence": "not_established", "presses": {"edit": 0, "save": 0, "cancel": 0}, "editor_left_open": False,
               "requests": [], "responses_note": "status is null when none arrived while observing", "submit_attempts": []}
-    ready = prepare(facts)
+    ready = (source_preparer or prepare)(facts)
     result["questions"] = ready["questions"]
     if source_record not in ready["records"]:
         result.update(state="refused", reason="that is not a sourced study")
@@ -722,13 +745,13 @@ def _operate(page, facts, posting, tile_id, source_record, timeout_s, operation)
         result.update(state="needs_source", reason="the sources do not state every component of this study")
     elif any(p.startswith(source_record + ":") for p in ready["problems"]):
         result.update(state="refused", reason="the sources of this study contradict each other")
-    elif ready["latest"] is None:
+    elif (writer_type or _Write).entity == "education" and ready["latest"] is None:
         result.update(state="refused", reason="the source dates do not settle which study is most recent")
     if result["reason"]:
         return result
     if operation == "close":
         result["close_server"] = "not_observed"
-    write = _Write(page, posting, timeout_s)
+    write = (writer_type or _Write)(page, posting, timeout_s)
     page.on("request", write.seen)
     page.on("response", write.answered)
     page.on("requestfinished", write.finished)
