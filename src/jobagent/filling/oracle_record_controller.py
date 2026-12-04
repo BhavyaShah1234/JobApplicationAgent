@@ -441,7 +441,10 @@ class _Stop(Exception):
 
 
 class _Audit:
-    def __init__(self, page, posting, timeout_s):
+    def __init__(self, page, posting, timeout_s, *, edit_activation="pointer"):
+        if edit_activation not in ("pointer", "keyboard"):
+            raise ValueError("edit_activation is pointer or keyboard")
+        self.edit_activation = edit_activation
         self.page, self.posting, self.timeout_s = page, posting, timeout_s
         self.settled = 0                # requests before this index were accounted for by a caller that verified their responses
         self.result = {"posting": challenge.safe_url(posting), "trusted": False, "stopped": "", "blockers": [], "records": [], "unmatched_sources": [],
@@ -524,7 +527,7 @@ class _Audit:
         try:
             if why := guard.evaluate('s=>s.check()'):
                 raise _Stop(why)
-            yield
+            yield guard
             self.page.wait_for_timeout(400)               # what the press starts a moment later is still seen and still guarded
         finally:
             self.page.remove_listener("request", seen)
@@ -596,6 +599,26 @@ class _Audit:
                     self.result.setdefault('reveals', []).append({'tile_id': tile_id, 'action': 'focus own summary'})
             self.page.wait_for_timeout(100)
 
+    def focus_for_enter(self, guard, button, block_id, tile_id, before, requests_before):
+        """Focus the held Edit and prove, after whatever focusing started, that Enter would still reach exactly that action."""
+        button.focus()
+        self.page.wait_for_timeout(150)
+        self.gate()
+        self.pinned(block_id, tile_id)
+        block = self.block(block_id)
+        if block["editor"] or block["problems"] or self.cards(block) != before:
+            raise _Stop("the record section changed when its Edit was focused; Enter was not pressed")
+        record = next(r for r in block["records"] if r["tile_id"] == tile_id)
+        if record["read_only"] or not record["edit"].get("actionable_now"):
+            raise _Stop("the Edit is no longer usable after focusing it; Enter was not pressed")
+        if not self.frame.evaluate("([a, b]) => a === b && a.isConnected && a.ownerDocument.activeElement === a",
+                                   [button, self.node(block_id, tile_id, "edit")]):
+            raise _Stop("the focus is not on the held Edit; Enter was not pressed")
+        if why := guard.evaluate("s => s.check() || (s.rejected.length ? s.rejected[0] : '') || (s.attempts.length ? s.attempts[0] : '')"):
+            raise _Stop("the guard no longer allows the held Edit; Enter was not pressed: " + why)
+        if any(r.get("classification") != "external_telemetry" for r in self.result["requests"][requests_before:]):
+            raise _Stop("focusing the Edit sent a request other than a read; Enter was not pressed")
+
     def open_editor(self, block_id, tile_id, before):
         """One guarded press of the pinned card's own Edit. Returns (the pinned editor, why nothing more may be pressed or "")."""
         self.gate()
@@ -608,12 +631,18 @@ class _Audit:
         button = self.node(block_id, tile_id, "edit")
         pressed = False
         try:
-            with self.guarded("edit",button,block_id,tile_id):
+            requests_before = len(self.result["requests"])
+            with self.guarded("edit",button,block_id,tile_id) as guard:
                 self.gate()
                 self.pinned(block_id, tile_id)
+                if self.edit_activation == "keyboard":
+                    self.focus_for_enter(guard, button, block_id, tile_id, before, requests_before)
                 self.result["presses"]["edit"] += 1
                 self.result["editor_left_open"] = pressed = True
-                button.click(timeout=5000)
+                if self.edit_activation == "keyboard":
+                    self.page.keyboard.press("Enter")     # ordinary activation of the focused button; every guard still applies
+                else:
+                    button.click(timeout=5000)
                 block = self.wait(block_id, lambda b: b["editor"] is not None)
         finally:
             if pressed:

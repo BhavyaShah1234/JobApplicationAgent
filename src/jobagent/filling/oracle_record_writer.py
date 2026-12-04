@@ -154,7 +154,7 @@ class _Halt(Exception):
 
 class _Write:
     def __init__(self, page, posting, timeout_s):
-        self.audit = C._Audit(page, posting, timeout_s)
+        self.audit = C._Audit(page, posting, timeout_s, edit_activation="keyboard")
         self.audit.result["presses"]["save"] = 0
         self.page, self.posting, self.phase = page, posting, "edit"
         self.requests, self.objects, self.responses, self.completed = [], [], [], []
