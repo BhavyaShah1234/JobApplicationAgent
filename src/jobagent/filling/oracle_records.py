@@ -19,7 +19,7 @@ _INSPECT = r"""() => {
   const words = e => (e.getAttribute('aria-label') || e.textContent || '').replace(/\s+/g, ' ').trim();
   const add = /^\+?\s*add\s+(?:another\s+)?(education|experience|skills?|licen[cs]es?(?:\s+(?:and|or)\s+certificat\w+)?)$/i;
   const controls = [...document.querySelectorAll('button,[role=button],a')];
-  const adds = controls.filter(e => add.test(words(e)) &&
+  const adds = controls.filter(e => !e.matches('button.save-btn') && add.test(words(e)) &&
     (shown(e) || !!e.closest('apply-flow-block') && shown(e.closest('apply-flow-block'))));
   const sample = node => {
     const copy = node.cloneNode(true);
