@@ -322,6 +322,29 @@ def declaration_notes_only(instructions):
                for x in clauses)
 
 
+# English month names from a fixed table: a date mask never depends on the machine's locale.
+MONTH_NAMES = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December')
+DATE_TOKENS = r'YYYY|YY|MMMM|MMM|MON|MM|DD'                    # longest first
+_DATE_MASK = re.compile(r'(?:' + DATE_TOKENS + r'|[\s/.\-,])+')
+_MASK_LIKE = re.compile(r'[A-Z]{1,5}(?:[\s/.\-,]+[A-Z]{1,5})*')
+
+
+def textual_month(mask: str) -> bool:
+    """Does the upper-cased format hint ask for a month written as a word (MON, MMM or MMMM as a letter group of its own)?"""
+    return bool({'MON', 'MMM', 'MMMM'} & set(re.findall(r'[A-Z]+', mask or '')))
+
+
+def unrenderable_date_mask(mask: str) -> bool:
+    """A date mask with a part we cannot fill from the source date. A mask with a textual month must consist only of known tokens and
+    separators. Any other mask-like hint (short letter groups joined by separators) must have no unknown group such as HH or JJJJ.
+    Longer prose hints without a textual month are left to render as they always have."""
+    if textual_month(mask):
+        return not _DATE_MASK.fullmatch(mask)
+    if not _MASK_LIKE.fullmatch(mask or ''):
+        return False
+    return any(not re.fullmatch(r'(?:YYYY|YY|MM|DD)+', group) for group in re.findall(r'[A-Z]+', mask))
+
+
 def date_component(f):
     """Identify a split employment date part from its own control label."""
     label = norm(re.sub(r'\([^)]*\)', '', f.label))
@@ -386,13 +409,19 @@ def from_fact(f, fact):
     value=choice(f,[fact.value,*fact.variants])
     rendered_source,rendered_ids=fact.source,fact.id
     format_hint=(f.format or '').upper()
+    textual=textual_month(format_hint)           # MON / MMM / MMMM: a month written as a word
     needs_day=f.kind=='date' or 'DD' in format_hint
-    needs_month_year='MM' in format_hint and ('YY' in format_hint)
-    if (needs_day or needs_month_year or format_hint in ('YYYY','YY')) and not f.required and \
+    needs_month_year=('MM' in format_hint or textual) and ('YY' in format_hint)
+    dated=needs_day or needs_month_year or textual or format_hint in ('YYYY','YY') or \
+        ('YY' in format_hint and unrenderable_date_mask(format_hint))          # e.g. M/D/YYYY: refuse rather than type the raw source date
+    if dated and not f.required and \
             (entity_scope(fact.section) or ('',))[0]=='employment' and 'End Date' in fact.aliases and \
             norm(fact.value) in {'present','current','ongoing'}:
         return Decision('',fact.source,fact.id,'ongoing employment has no end date')
-    if needs_day or needs_month_year or format_hint in ('YYYY','YY'):
+    if dated:
+        if f.kind!='date' and unrenderable_date_mask(format_hint):
+            # never type a leftover placeholder word into the field as if it were part of a date
+            return Decision(None,fact.source,fact.id,'unsupported date format')
         parsed=None
         for fmt in ('%Y-%m-%d','%m/%d/%Y','%B %d, %Y'):
             try:parsed=datetime.strptime(fact.value,fmt);break
@@ -409,11 +438,14 @@ def from_fact(f, fact):
             for fmt in ('%Y-%m','%m/%Y','%B %Y','%b %Y','%Y'):
                 try:parsed=datetime.strptime(fact.value,fmt);break
                 except ValueError:pass
-            if needs_month_year and re.fullmatch(r'\d{4}',fact.value):parsed=None
+            if (needs_month_year or textual) and re.fullmatch(r'\d{4}',fact.value):parsed=None
         if parsed is None:return Decision(None,fact.source,fact.id,'exact day missing from source' if needs_day else 'month/year unavailable')
         template='YYYY-MM-DD' if f.kind=='date' else format_hint
-        tokens={'YYYY':f'{parsed.year:04d}','YY':f'{parsed.year%100:02d}','MM':f'{parsed.month:02d}','DD':f'{parsed.day:02d}'}
-        value=re.sub(r'YYYY|YY|MM|DD',lambda m:tokens[m[0]],template)
+        month=MONTH_NAMES[parsed.month-1]
+        tokens={'YYYY':f'{parsed.year:04d}','YY':f'{parsed.year%100:02d}','MM':f'{parsed.month:02d}','DD':f'{parsed.day:02d}',
+                'MMMM':month,'MMM':month[:3],'MON':month[:3]}
+        # word tokens are replaced only in a mask that is known to hold a textual month; any other hint renders exactly as before
+        value=re.sub(DATE_TOKENS if textual and f.kind!='date' else r'YYYY|YY|MM|DD',lambda m:tokens[m[0]],template)
     return Decision(value,rendered_source,rendered_ids,'' if value is not None else 'source value not offered')
 
 
