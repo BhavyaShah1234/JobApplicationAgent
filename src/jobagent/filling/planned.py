@@ -274,6 +274,7 @@ class PlannedFiller:
         self.record_state={};self.rendered={}
         self.prepared={};self.potential_seen=set()
         self.upload_proofs={}
+        self.deferred_document_roles={}
         self.uploaded={}          # (page step, the input's own identity) -> the proof of an upload that was verified
         self.uploaded_labels={}   # (page step, label) -> the same proof: two inputs of one page can carry one label (and one HTML id)
         self.lookup_resolver=None;self.lookup_cache={}
@@ -614,6 +615,7 @@ class PlannedFiller:
 
     def fill(self,page,files=None,max_rounds=12,advance_pages=True,errors=()):
         files=files or {};records=[row for (step,_),row in self.record_state.items() if advance_pages or step==self.step]
+        self._document_files=files
         self._call_start=(self.human_wait_s,self.questions,self.batches,self.model_calls,len(self.events))
         self._trace_t0=time.monotonic();self._row_failures=[];skipped_rows=set()      # rows the page would not add: reported at the end, never a reason to leave the rest unfilled
         discovery=getattr(page,'_jobagent_discovery',None) or Discovery(page)
@@ -768,6 +770,13 @@ class PlannedFiller:
                         if decisions[future.id].value is not None:self.prepared[self.question_key(future)]=decisions[future.id]
                     for f in todo:
                         if f.kind=='file':
+                            from .profile_imports import deferred_resume
+                            if requirement:=deferred_resume(view,f):
+                                self.deferred_document_roles.setdefault(requirement['role'],requirement)
+                                self.declined.add((self.step,key(f)))
+                                decisions[f.id]=Decision(None,'optional profile import; separate required resume attachment deferred')
+                                self.events.append({'event':'optional_profile_import_deferred',**requirement})
+                                continue
                             caption=getattr(f,'upload_caption',f.label).lower()
                             if not re.search(r'resume|\bcv\b|cover|passport|certificate|transcript',caption):
                                 caption+=' '+f.section.lower()
@@ -955,9 +964,11 @@ class PlannedFiller:
                     if item.get('native_id'):
                         return any(f.frame_identity==item.get('frame_identity') and f.identity.endswith('id:'+item['native_id']) for f in view.fields)
                     return any(norm(item['label'])==norm(f.label) for f in view.fields)
+                from .profile_imports import deferred_field
                 # Potential required questions not yet explained cannot silently disappear from coverage.
                 unknown=[x['label'] for x in inventory['fields'] if x.get('required') and not x.get('visible')
                          and not represented(x)
+                         and not deferred_field(x,self.deferred_document_roles)
                          and (norm(x['label']),norm(x.get('section','')),x['type'].lower()) not in self.prepared
                          and not x.get('condition')]
                 if unknown:
@@ -1000,6 +1011,11 @@ class PlannedFiller:
         except Exception:pass
 
     def result(self,state,records,started,blockers):
+        if state=='review':
+            from .profile_imports import missing_deferred
+            missing=missing_deferred(self,records,getattr(self,'_document_files',{}))
+            if missing:
+                state='blocked';blockers=[*blockers,*missing]
         failures=list(getattr(self,'_row_failures',[]))
         inline=getattr(self,'inline',None)
         if inline is not None:

@@ -1647,9 +1647,30 @@ def _account_with_application(view: forms.PageView) -> bool:
     return len([f for f in view.fields if f.kind not in ("password", "file") and not IDENTITY_FIELD.search(f.label)]) >= 8
 
 
+SIGN_IN_HEADING = r"\s*(?:(?:log|sign)[\s-]*in(?:\s+(?:or|to|with|using|and)\b.*)?|create\s+(?:(?:an?|your)\s+)?account)[\s.!:]*"
+_CODE_HEADING = re.compile(r"(?i)\s*(?:confirm|verify) your (?:identity|e-?mail(?: address)?)[\s.!:]*")
+_CODE_ACTION = re.compile(r"(?i)\s*(?:verify(?: (?:the )?(?:code|e-?mail))?|confirm)\s*")
+_RESEND_CODE = re.compile(r"(?i)\s*(?:re-?send|send)(?: (?:me )?(?:a )?(?:new )?(?:verification |security )?code| again)?[\s.]*")
+
+
+def _split_code_screen(view: forms.PageView) -> bool:
+    """A sign-in step holding nothing but an emailed code split over one box per digit (Oracle's "Confirm Your Identity"): the
+    account agent reads and enters such codes; the application planner must never see the boxes. Every field must be a numbered
+    box of one complete group in one frame, under an identity heading with a verify action and no application action."""
+    from jobagent.tools import email_code
+    if len({f.frame for f in view.fields}) != 1 or any(f.kind not in ("text", "number", "tel") for f in view.fields) \
+            or not email_code.complete_group([f.label for f in view.fields]):
+        return False
+    if not any(_CODE_HEADING.fullmatch(h) or re.fullmatch(SIGN_IN_HEADING, h, re.I) for h in view.headings):
+        return False
+    if any((forms.SUBMIT.search(b) and not _RESEND_CODE.fullmatch(b)) or any(p.fullmatch(b.strip()) for p in START) for b in view.buttons):
+        return False
+    return any(_CODE_ACTION.fullmatch(b) for b in view.buttons)
+
+
 def _authentication_page(view: forms.PageView) -> bool:
-    """Recognize credentials before the application planner sees them, including email-first sign-in."""
-    if any(f.kind == "password" for f in view.fields):
+    """Recognize credentials before the application planner sees them, including email-first sign-in and a split emailed code."""
+    if any(f.kind == "password" for f in view.fields) or _split_code_screen(view):
         return True
     if len(view.fields) != 1:
         return False
@@ -1661,8 +1682,7 @@ def _authentication_page(view: forms.PageView) -> bool:
             any(h.strip().casefold()=='welcome' for h in view.headings) and
             any(b.strip().casefold()=='continue' for b in view.buttons)):
         return True
-    heading = r"\s*(?:(?:log|sign)[\s-]*in(?:\s+(?:or|to|with|using|and)\b.*)?|create\s+(?:(?:an?|your)\s+)?account)[\s.!:]*"
-    return bool(credential and any(re.fullmatch(heading, h, re.I) for h in view.headings))
+    return bool(credential and any(re.fullmatch(SIGN_IN_HEADING, h, re.I) for h in view.headings))
 
 
 def _resume_authentication(page, view, ensure_signed_in, log, attempted: set) -> bool:
@@ -2160,6 +2180,7 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
         filler=ctx.get('_experimental_filler')
         result['experimental_questions']=filler.questions if filler else 0
         result['experimental_question_batches']=filler.batches if filler else 0
+        _require_deferred_documents(result, filler, record, files, log)
     # "verified" means read back as the answer we put there (or a value the page already had); an optional field nobody
     # answered is not "verified", it is counted under its own outcome
     result["verified"] = sum(1 for e in record if e.get("outcome", "verified" if e.get("verified") else "") == "verified")
@@ -2188,6 +2209,20 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
         result["submission"] = at_review(page, view, result)
         (out_dir / "application.json").write_text(json.dumps(result, indent=2))
     return result
+
+
+def _require_deferred_documents(result: dict, filler, record: list, files: dict, log=print) -> None:
+    """A document whose optional profile importer was skipped must be attached and byte-verified in its own slot before anything is
+    offered as a review. Only a final review is judged: earlier steps may still lead to that slot."""
+    from jobagent.filling import profile_imports
+    if not getattr(filler, 'deferred_document_roles', None):
+        return
+    result['deferred_document_roles'] = filler.deferred_document_roles
+    if result['state'] != 'review':
+        return
+    if missing := profile_imports.missing_deferred(filler, record, files):
+        result.update(state='blocked', blocked_by='documents', reason='; '.join(missing), resumable=True)
+        log('apply: ' + result['reason'])
 
 
 def report(result: dict, jd: dict) -> str:
