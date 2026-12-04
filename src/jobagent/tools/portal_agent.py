@@ -835,11 +835,18 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
         # This is application evidence only: account/mail proof stays separate.
         if goal=='sign_in' and any(p.get('credentials') is True or p.get('selected_code') is True for p in posts):
             from jobagent.tools import application_handoff
-            opened, proof=application_handoff.open_application(page,url)
+            opened, proof=application_handoff.wait_for_open_application(page,url)
             if opened:
                 state['state'],state['application_proof']='application_open',proof
                 history.append('The requested application is open after an authentication dispatch; no application field was answered by the account agent')
                 log(f'portal {host}: the requested application is open; handing it to the application filler without another account-model call')
+                break
+            if proof == application_handoff.WAIT_INTERRUPTED:
+                continue  # the normal challenge controller owns the newly appeared check
+            if proof == application_handoff.WAIT_EXPIRED:
+                state['reason'] = proof
+                history.append(proof)
+                log(f'portal {host}: {proof}; no authentication action was repeated')
                 break
         msgs = [SystemMessage({"sign_in": PROMPT, "register": REGISTER_PROMPT, "sign_out": SIGN_OUT_PROMPT, "reset_password": RESET_PROMPT}[goal]),
                 HumanMessage(f"PORTAL: {host}\nURL: {page.url[:150]}\n"
