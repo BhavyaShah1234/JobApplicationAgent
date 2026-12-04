@@ -11,12 +11,14 @@ The result keeps apart what the UI read back, the HTTP statuses observed, whethe
 across navigation (storage and persistence are never established here; an explicit validation operation is reported separately). It grants nothing: no ready or trusted flag. A section holding another card
 whose summary could be the same study is refused before anything is pressed; summaries are not proof that no duplicate exists.
 """
+import hashlib
 import re
 from dataclasses import replace
+from urllib.parse import urlsplit
 
 from jobagent.filling import oracle_record_controller as C
 from jobagent.filling.facts import Fact
-from jobagent.tools import forms, oracle_backend, oracle_validation
+from jobagent.tools import forms, oracle_backend, oracle_draft, oracle_validation
 from jobagent.tools.portal_receipts import origin_of
 
 KEYS = {role: key for key, role in C.EDITOR_KEYS["education"].items()}
@@ -53,6 +55,8 @@ _OWNED = r"""(e, [builder, id, radio]) => {
   const groups = builder.querySelectorAll('ul[role=radiogroup]');
   return groups.length === 1 && groups[0].contains(e);
 }"""
+_SITE = r"""() => { const bases = Document.prototype.querySelectorAll.call(document, 'base');
+  return bases.length ? Element.prototype.getAttribute.call(bases[0], 'data-sitenumber') : null; }"""
 _INVALID = r"""b => !!b.querySelector('[aria-invalid="true"], .input-row--invalid, .input-row--error')"""
 
 
@@ -155,6 +159,7 @@ class _Write:
         self.page, self.posting, self.phase = page, posting, "edit"
         self.requests, self.objects, self.responses, self.completed = [], [], [], []
         self.backend = None
+        self.draft_identity, self._site = None, ()
 
     # passive record of every non-read request of the whole transaction, also outside the short press windows
     def seen(self, request):
@@ -184,6 +189,80 @@ class _Write:
             current = self.backend is None or self.backend.valid()
             if current and origin_of(request.url) == expected:
                 entry["classification"] = "education_validation" if _validation_operation(entry, hints) else "education_items"
+        elif request.method == "PATCH" and not hints and "recruitingCEJobApplicationDrafts" in entry["path"]:
+            self.recognise_draft(request, entry)
+
+    # the application's own timed draft save
+    def declared_site(self):
+        """The BASE element's site number of the bound document; None when it declares none. Read once."""
+        if self._site == ():
+            self._site = (self.audit.frame.evaluate(_SITE),)
+        return self._site[0]
+
+    def recognise_draft(self, request, entry):
+        """Label this request as the application draft only if its whole captured shape and one unchanging identity hold."""
+        try:
+            if self.backend is not None and not self.backend.valid():
+                return
+            expected = self.backend.origin if self.backend is not None else origin_of(self.page.url)
+            posting = re.search(r"/job/([A-Za-z0-9_-]+)(?:/|$)", urlsplit(self.posting).path)
+            shape = oracle_draft.read_draft_request(request.url, request.method, request.resource_type, request.post_data,
+                                                    origin=expected, posting_id=posting[1] if posting else "")
+            if shape is None:
+                return
+            declared = self.declared_site()
+            if declared and shape["site"] != declared:
+                return
+            identity = hashlib.sha256(repr((shape["item"], shape["submission"], shape["flow"], shape["site"])).encode()).hexdigest()
+            if self.draft_identity not in (None, identity):
+                return
+            self.draft_identity = identity
+            entry["draft"] = {"identity_sha256": identity, "education_count": shape["education_count"]}
+            entry["classification"] = "application_draft"
+        except Exception:
+            return                                       # stays unknown, and unknown blocks
+
+    def _state_of(self, entry) -> str:
+        """pending, accepted (finished with 2xx) or broken, for a recognised draft."""
+        index = next(i for i, r in enumerate(self.requests) if r is entry)
+        status = entry["status"]
+        if entry["failed"] or status is not None and not 200 <= status < 300:
+            return "broken"
+        return "accepted" if status is not None and self.completed[index] else "pending"
+
+    def drafts(self, *states) -> list:
+        """Return recognised draft observations in one of the requested completion states."""
+        return [r for r in self.requests if r.get("classification") == "application_draft" and self._state_of(r) in states]
+
+    def await_drafts(self):
+        """Wait, reading nothing and pressing nothing, for every recognised draft to be accepted; otherwise halt."""
+        for _ in range(int(self.audit.timeout_s * 10)):
+            if self.drafts("broken") or not self.drafts("pending"):
+                break
+            self.page.wait_for_timeout(100)
+        if self.drafts("broken", "pending"):
+            raise _Halt("draft_failed", "an application draft save failed or never finished; nothing more is done")
+
+    def own_edit(self, block_id, tile_id, before, guard):
+        """The audit's own Edit press. Its halt is lifted only when everything it saw was an accepted draft or telemetry."""
+        audit = self.audit
+        sent, seen = len(self.requests), len(audit.result["requests"])
+        editor, halt = audit.open_editor(block_id, tile_id, before)
+        if not halt:
+            return editor, halt
+        self.intact(guard)                                                       # waits for the drafts, then rechecks the hold
+        mine = [r for r in self.requests[sent:] if r.get("classification") != "external_telemetry"]
+        watched = [r for r in audit.result["requests"][seen:] if r.get("classification") != "external_telemetry"]
+        if (not mine or any(r.get("classification") != "application_draft" or self._state_of(r) != "accepted" for r in mine) or
+                len(watched) > len(mine) or any(r["method"] != "PATCH" for r in watched)):
+            return editor, halt
+        audit.gate()
+        editor = audit.block(block_id)["editor"]
+        if not editor or not editor["pinned"] or editor["active_tile_id"] != tile_id:
+            raise _Halt("stopped", "the editor changed while its draft save was awaited")
+        audit.pinned(block_id, tile_id)
+        audit.settled = len(audit.result["requests"])
+        return editor, ""
 
     def answered(self, response):
         for index, (request, entry) in enumerate(zip(self.objects, self.requests)):
@@ -208,7 +287,9 @@ class _Write:
                 entry["failed"] = True
 
     def foreign(self):
-        return [r for r in self.requests if r.get("classification") != "external_telemetry"]
+        """Everything not accounted for. A recognised draft leaves this list only once it has finished with a 2xx status."""
+        return [r for r in self.requests if r.get("classification") != "external_telemetry" and not (
+            r.get("classification") == "application_draft" and self._state_of(r) == "accepted")]
 
     def verdict(self) -> str:
         """Separate Oracle's explicit validation response from an actual HTTP update.
@@ -245,7 +326,8 @@ class _Write:
     def settle(self):
         until, quiet, count = self.audit.timeout_s * 10, 0, -1
         for _ in range(int(until)):
-            pending = [r for r in self.foreign() if r["status"] is None and not r["failed"] or self.unfinished_validation(r)]
+            pending = [r for r in self.foreign() if r["status"] is None and not r["failed"] or self.unfinished_validation(r)
+                       or r.get("classification") == "application_draft" and self._state_of(r) == "pending"]
             quiet = quiet + 1 if not pending and len(self.requests) == count else 0
             count = len(self.requests)
             if quiet >= 10:
@@ -282,7 +364,8 @@ class _Write:
         return view, found[0]
 
     def intact(self, guard):
-        """The transaction's submit hold is still ours and nothing has tried to submit."""
+        """No draft save is outstanding, the transaction's submit hold is still ours and nothing has tried to submit."""
+        self.await_drafts()
         try:
             ok = self.audit.frame.evaluate(_HOLD_OK, guard) and not self.audit.result["submit_attempts"]
         except Exception:
@@ -342,7 +425,8 @@ class _Write:
         if not guard.evaluate("s => !!s"):
             raise _Halt("refused", "another guard is already installed")
         try:
-            editor, halt = audit.open_editor(block_id, tile_id, before)
+            editor, halt = self.own_edit(block_id, tile_id, before, guard)
+            self.intact(guard)  # a draft can start after Edit's short watcher has closed
             if halt or self.foreign():
                 raise _Halt("request_blocked", halt or "a request other than a read followed Edit")
             if editor["active_tile_id"] != tile_id:
@@ -396,6 +480,7 @@ class _Write:
         if differences or unknown or unreadable or node_now.evaluate(_INVALID):
             raise _Halt("entry_failed", "the typed editor does not read back as the source record, or a field is invalid; "
                                         "Save was not pressed")
+        self.intact(guard)
         if self.foreign():
             raise _Halt("request_blocked", "a request was sent before Save; Save was not pressed")
         self.held(block_id, tile_id, node)
@@ -419,7 +504,7 @@ class _Write:
         audit.settled = len(audit.result["requests"])
         self.phase = "readback"
         sent = len(self.requests)
-        editor, halt = audit.open_editor(block_id, saved, audit.cards(audit.block(block_id)))
+        editor, halt = self.own_edit(block_id, saved, audit.cards(audit.block(block_id)), guard)
         if editor["active_tile_id"] != saved:
             raise _Halt("readback_mismatch", "another record's editor opened for the check; it is left open")
         if not halt:
@@ -431,7 +516,7 @@ class _Write:
         self.intact(guard)
         if not matched:
             raise _Halt("readback_mismatch", "the reopened record is not the source record; it is left open")
-        if halt or [r for r in self.requests[sent:] if r.get("classification") != "external_telemetry"]:
+        if halt or any(r is later for r in self.foreign() for later in self.requests[sent:]):
             raise _Halt("readback_matched_but_request_followed", "the record read back as the source, but reopening it sent "
                                                                  "a request other than a read")
         result["state"] = "saved_reopen_matched_editor_open"
