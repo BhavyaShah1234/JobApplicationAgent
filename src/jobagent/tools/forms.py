@@ -1220,7 +1220,8 @@ READABLE_FRAME = ("http", "about:srcdoc", "about:blank", "data:", "blob:")
 
 def classify_frames(page: Page) -> tuple[list[Frame], list[Frame]]:
     """(frames to read, human-check frames). Embedded documents without an address of their own (srcdoc, blank, data:) are
-    read too; only challenge widgets are left out - the person solves those."""
+    read too. Human-check widgets belong to the person; a structurally identified optional social-profile button has no
+    applicant questions and is left outside both lists."""
     read, challenge = [page.main_frame], []
     for f in page.frames:
         if f == page.main_frame:
@@ -1228,6 +1229,8 @@ def classify_frames(page: Page) -> tuple[list[Frame], list[Frame]]:
         if CAPTCHA_FRAME.search(f.url):
             challenge.append(f)
         elif f.url.startswith(READABLE_FRAME):
+            from .profile_frames import optional_social_button
+            if optional_social_button(f):continue
             read.append(f)
     return read, challenge
 

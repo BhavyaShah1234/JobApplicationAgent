@@ -118,11 +118,13 @@ def _page_gone(page, exc=None) -> bool:
 
 def _frame_active(frame, known: dict | None = None) -> bool:
     """Is this frame really rendered? Every iframe element from this frame up to the top-level page must have a box, be visible and not
-    be hidden or transparent. Hidden or inactive third-party frames are never inspected. If that cannot be determined (a page double
+    be hidden or transparent. Hidden/inactive frames and identified optional social-profile buttons are not inspected. If that cannot be determined (a page double
     without these APIs, a transitional frame) the answer is True: look, exactly as before, and an inspection failure there stays an
     'unknown' challenge rather than silently clearing."""
     if known is None:
         known = {}
+    from .profile_frames import optional_social_button
+    if optional_social_button(frame):return False
     chain = []
     try:
         main = frame.page.main_frame
