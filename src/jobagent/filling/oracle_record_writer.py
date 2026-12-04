@@ -152,6 +152,10 @@ class _Write:
         hints = C._operation_hints(request)
         entry = {"phase": self.phase, "method": request.method, "resource": request.resource_type, **C._shape(request.url),
                  "body_keys": C._body_keys(request), **hints, "status": None, "failed": False}
+        # Binding validation reads the DOM through Playwright. That call can
+        # dispatch a fast response/failure callback before seen() returns.
+        self.requests.append(entry)
+        self.objects.append(request)
         if C._external_telemetry(request, hints, self.posting):
             entry["classification"] = "external_telemetry"
         elif _operation(entry, hints):
@@ -161,8 +165,6 @@ class _Write:
             current = self.backend is None or self.backend.valid()
             if current and origin_of(request.url) == expected:
                 entry["classification"] = "education_items"
-        self.requests.append(entry)
-        self.objects.append(request)
 
     def answered(self, response):
         for request, entry in zip(self.objects, self.requests):
