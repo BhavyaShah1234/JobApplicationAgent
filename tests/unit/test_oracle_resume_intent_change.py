@@ -1,6 +1,8 @@
 """A concurrent intent change must survive refusal of the held-record question."""
 import json
 
+import pytest
+
 from test_oracle_education_resume import intent_file, toy, world  # noqa: F401
 from test_oracle_record_controller import browser  # noqa: F401
 
@@ -46,3 +48,21 @@ def test_an_abandoned_lock_is_not_stolen(world):  # noqa: F811
         assert held.question is None and held.result['state'] == 'refused'
     assert page.evaluate('counts.edit') == 0
     assert lock.read_text() == 'abandoned'
+
+
+def test_interrupt_after_confirmation_never_reports_an_unanswered_question(world, monkeypatch):  # noqa: F811
+    open_, session, source, tmp = world
+    page = open_(toy())
+    path = intent_file(tmp, source)
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        with session(path) as held:
+            monkeypatch.setattr(held, '_complete', interrupt)
+            held.resume(held.question['id'], 'Yes')
+    assert held.result['state'] == 'stopped'
+    assert page.evaluate('counts.save') == 0
+    assert json.loads(path.read_text())['resume']['save_pressed'] == 0
+    assert not path.with_name(path.name + '.resume-lock').exists()

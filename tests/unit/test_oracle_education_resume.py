@@ -77,6 +77,7 @@ def test_a_confirmed_partial_card_is_completed_once_and_read_back(world, url, po
         held.resume(held.question["id"], "Yes")
     result = held.result
     assert result["state"] == "saved_reopen_matched_editor_open", result
+    assert result["reason"] == ""
     assert result["presses"] == {"add": 0, "edit": 2, "save": 1, "cancel": 0} and result["server"] == "validation_passed"
     assert page.evaluate("model['tile-e0']") == GOOD[0]
     clean(page, result, saves=1)

@@ -98,12 +98,26 @@ _GUARD_ON = r"""spec => {
   const w = window, proto = HTMLFormElement.prototype;
   if (w.__jobagentRecordGuard) return null;
   const check = (__CHECK__);
-  const state = {attempts: [], rejected: [], submit: proto.submit, request: proto.requestSubmit};
+  const state = {attempts: [], rejected: [], dispatch: [], submit: proto.submit, request: proto.requestSubmit};
+  // What a refused event looked like, from fixed vocabularies only: no text, id, class, address, coordinate or value.
+  const tags = ['A','ARTICLE','BODY','BUTTON','DIV','FORM','HTML','INPUT','LABEL','LI','SPAN','SVG','TEXTAREA','UL'];
+  const describe = (e, why) => {
+    try {
+      const path = e.composedPath(), target = path[0], element = target instanceof Element;
+      const tag = element ? String(Object.getOwnPropertyDescriptor(Element.prototype, 'tagName').get.call(target)).toUpperCase() : '';
+      const inside = owner => !!owner && element && Node.prototype.contains.call(owner, target);
+      return {event: ['pointerdown','mousedown','click'].includes(e.type) ? e.type : 'other', trusted: e.isTrusted === true,
+              own_button_in_path: path.includes(spec[0]), target: tags.includes(tag) ? tag : 'other',
+              in_card: inside(spec[1]), in_editor: inside(spec[2]), reason: why || 'another action received the click'};
+    } catch (x) { return {event: 'other', trusted: false, own_button_in_path: false, target: 'other', in_card: false,
+                          in_editor: false, reason: why || 'another action received the click'}; }
+  };
   state.check = () => check(spec);
   state.listener = e => { e.preventDefault(); e.stopImmediatePropagation(); state.attempts.push('submit event'); };
   state.before = e => {
     const why = state.check();
     if (why || !e.composedPath().includes(spec[0])) {
+      if (state.dispatch.length < 8) state.dispatch.push(describe(e, why));
       e.preventDefault(); e.stopImmediatePropagation(); state.rejected.push(why || 'another action received the click');
     }
   };
@@ -125,7 +139,7 @@ _GUARD_OFF = r"""s => {
   if (proto.submit===s.ownSubmit) proto.submit=s.submit;
   if (proto.requestSubmit===s.ownRequest) proto.requestSubmit=s.request;
   if (w.__jobagentRecordGuard===s) delete w.__jobagentRecordGuard;
-  return {attempts:s.attempts,rejected:s.rejected,intact};
+  return {attempts:s.attempts,rejected:s.rejected,dispatch:s.dispatch,intact};
 }"""
 
 
@@ -431,7 +445,7 @@ class _Audit:
         self.page, self.posting, self.timeout_s = page, posting, timeout_s
         self.settled = 0                # requests before this index were accounted for by a caller that verified their responses
         self.result = {"posting": challenge.safe_url(posting), "trusted": False, "stopped": "", "blockers": [], "records": [], "unmatched_sources": [],
-                       "skills": None, "unknown": [], "requests": [], "responses": [], "submit_attempts": [], "presses": {"edit": 0, "cancel": 0},
+                       "skills": None, "unknown": [], "requests": [], "responses": [], "submit_attempts": [], "action_dispatch_rejections": [], "presses": {"edit": 0, "cancel": 0},
                        "editor_left_open": False}
 
     def view(self):
@@ -520,6 +534,8 @@ class _Audit:
             except Exception:
                 state = {'attempts':['unreadable: the document changed'],'rejected':[],'intact':False}
             self.result["submit_attempts"] += [f"{phase}: {a}" for a in state['attempts']]
+            room = 8 - len(self.result["action_dispatch_rejections"])
+            self.result["action_dispatch_rejections"] += [{"phase": phase, **seen} for seen in state.get('dispatch', [])[:max(room, 0)]]
             if not state['intact']:
                 self.result['submit_attempts'].append(phase+': the submit guard changed or disappeared')
                 raise _Stop('the submit guard changed or disappeared')
@@ -590,13 +606,18 @@ class _Audit:
         if record["read_only"] or not record["edit"].get("actionable_now"):
             raise _Stop("the card's own Edit is not usable")
         button = self.node(block_id, tile_id, "edit")
-        with self.guarded("edit",button,block_id,tile_id):
-            self.gate()
-            self.pinned(block_id, tile_id)
-            self.result["presses"]["edit"] += 1
-            self.result["editor_left_open"] = True
-            button.click(timeout=5000)
-            block = self.wait(block_id, lambda b: b["editor"] is not None)
+        pressed = False
+        try:
+            with self.guarded("edit",button,block_id,tile_id):
+                self.gate()
+                self.pinned(block_id, tile_id)
+                self.result["presses"]["edit"] += 1
+                self.result["editor_left_open"] = pressed = True
+                button.click(timeout=5000)
+                block = self.wait(block_id, lambda b: b["editor"] is not None)
+        finally:
+            if pressed:
+                self.note_if_closed(block_id)             # only proof of "no editor" clears it; unknown stays left open
         editor = block["editor"]
         if self.unclassified():
             why = "a request other than a read followed Edit; nothing more was pressed and any editor is left open"

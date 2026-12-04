@@ -179,7 +179,7 @@ class ResumeSession:
         elif answer != "Yes":
             self.result.update(state="declined", reason="the card was not confirmed; nothing is typed")
         else:
-            self.result.update(state="stopped", reason="the confirmed recovery did not finish")
+            self.result.update(state="stopped", reason="")
             self._guarded(self._complete)
         self.close()
         return self.result
@@ -288,6 +288,7 @@ class ResumeSession:
                 result["server_operation"] = "validation_only"
         result["presses"] = dict(write.audit.result["presses"])
         result["editor_left_open"] = write.audit.result["editor_left_open"]
+        result["action_dispatch_rejections"] = write.audit.result.get("action_dispatch_rejections", [])
         result["submit_attempts"] += write.audit.result["submit_attempts"]
         if result["submit_attempts"] and result["state"] != "guard_failed":
             result.update(state="guard_failed", reason="a form submission was attempted, or a submit hold was lost: "

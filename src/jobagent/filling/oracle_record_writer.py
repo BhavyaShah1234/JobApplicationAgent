@@ -595,6 +595,7 @@ def correct(page, facts, *, posting: str, tile_id: str, source_record: str, time
                 result["server_operation"] = "validation_only"
         result["presses"] = dict(write.audit.result["presses"])
         result["editor_left_open"] = write.audit.result["editor_left_open"]
+        result["action_dispatch_rejections"] = write.audit.result.get("action_dispatch_rejections", [])
         result["submit_attempts"] += write.audit.result["submit_attempts"]
         if result.pop("guard_lost_or_submission_attempted", False) or write.audit.result["submit_attempts"]:
             if result["state"] != "guard_failed":                         # no readback outweighs a lost hold or an attempt
