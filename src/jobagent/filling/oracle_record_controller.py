@@ -31,6 +31,8 @@ EDITOR_KEYS = {
 }
 _YES, _NO = {"yes", "true", "checked", "y"}, {"no", "false", "unchecked", "n"}
 _DIALOGS = "dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]"
+# the one reading an editor may still grow out of: its yes/no pills are shown before the component has set their state
+_HYDRATING = "the editor radio group has an ambiguous option catalogue or selection"
 
 _NODE = r"""([blockId, tileId, kind]) => {
   const all = (n, s) => [...(n === document ? Document.prototype.querySelectorAll : Element.prototype.querySelectorAll).call(n, s)];
@@ -545,8 +547,8 @@ class _Audit:
             if state['rejected']:
                 raise _Stop('the owned action was refused at dispatch: '+state['rejected'][0])
 
-    def wait(self, block_id, ready):
-        until = time.monotonic() + self.timeout_s
+    def wait(self, block_id, ready, deadline=None):
+        until = deadline if deadline is not None else time.monotonic() + self.timeout_s
         while True:
             block = self.block(block_id)
             if ready(block) or time.monotonic() >= until:
@@ -619,6 +621,25 @@ class _Audit:
         if any(r.get("classification") != "external_telemetry" for r in self.result["requests"][requests_before:]):
             raise _Stop("focusing the Edit sent a request other than a read; Enter was not pressed")
 
+    def settled_editor(self, block_id, tile_id, builder, before, deadline):
+        """Read the SAME owned editor afresh until it is the recognised one. Presses and types nothing. Only the radio group that has
+        not set its state yet is waited for, within what is left of the opening budget; anything else stops at once."""
+        while True:
+            self.gate()
+            for ident, _, _ in before:
+                self.pinned(block_id, ident)
+            block = self.block(block_id)
+            editor = block["editor"]
+            if not editor or editor["active_tile_id"] != tile_id:
+                raise _Stop("the editor closed or another record became active while it was read; it is left as it is")
+            if not self.frame.evaluate("([a, b]) => a === b && a.isConnected", [builder, self.node(block_id, tile_id, "editor")]):
+                raise _Stop("the editor was replaced while it was read; it is left as it is")
+            if editor["pinned"] and not block["problems"]:
+                return editor
+            if set(block["problems"]) != {_HYDRATING} or time.monotonic() >= deadline:
+                raise _Stop("the editor that appeared is not the recognised one; it is left open: " + "; ".join(block["problems"])[:200])
+            self.page.wait_for_timeout(100)
+
     def open_editor(self, block_id, tile_id, before):
         """One guarded press of the pinned card's own Edit. Returns (the pinned editor, why nothing more may be pressed or "")."""
         self.gate()
@@ -639,20 +660,30 @@ class _Audit:
                     self.focus_for_enter(guard, button, block_id, tile_id, before, requests_before)
                 self.result["presses"]["edit"] += 1
                 self.result["editor_left_open"] = pressed = True
+                deadline = time.monotonic() + self.timeout_s          # one budget for the editor to appear and to settle
                 if self.edit_activation == "keyboard":
                     self.page.keyboard.press("Enter")     # ordinary activation of the focused button; every guard still applies
                 else:
                     button.click(timeout=5000)
-                block = self.wait(block_id, lambda b: b["editor"] is not None)
+                block = self.wait(block_id, lambda b: b["editor"] is not None, deadline)
+                own = block["editor"] is not None and block["editor"]["active_tile_id"] == tile_id
+                builder = self.node(block_id, tile_id, "editor") if own else None       # the first owned editor, and no other
         finally:
             if pressed:
                 self.note_if_closed(block_id)             # only proof of "no editor" clears it; unknown stays left open
         editor = block["editor"]
+        followed = "a request other than a read followed Edit; nothing more was pressed and any editor is left open"
+        if builder is not None:
+            try:
+                editor = self.settled_editor(block_id, tile_id, builder, before, deadline)   # never the reading taken before
+            except _Stop:
+                if self.unclassified():
+                    raise _Stop(followed)
+                raise
         if self.unclassified():
-            why = "a request other than a read followed Edit; nothing more was pressed and any editor is left open"
             if editor and editor["pinned"] and editor["active_tile_id"] == tile_id:
-                return editor, why                          # already on the page: reading it presses nothing
-            raise _Stop(why)
+                return editor, followed                     # already on the page: reading it presses nothing
+            raise _Stop(followed)
         if editor is None:
             raise _Stop("no editor appeared after Edit")
         self.gate()
