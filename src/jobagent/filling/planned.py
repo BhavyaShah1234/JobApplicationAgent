@@ -706,6 +706,8 @@ class PlannedFiller:
                     # Imported saved cards can appear between rounds. Do not
                     # treat zero editable rows as missing owner records.
                     return self.result('blocked',records,started,unsupported)
+                from .oracle_flow import managed_add
+                view.adds = [button for button in view.adds if not managed_add(view, button)]
                 if self.prepare_sources:self.facts=self.prepare_sources(view.fields)
                 self.observe_view(view)
                 if self.referral_context is not None:

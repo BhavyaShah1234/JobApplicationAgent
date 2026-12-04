@@ -1395,6 +1395,8 @@ def fill_page(page: Page, ctx: dict, files: dict, model, log, record: list, page
             # An import can reveal saved cards during this fill. Their absence
             # from editable-field counts is not permission to click Add.
             raise PlannerFailed('; '.join(unsupported))
+        from jobagent.filling.oracle_flow import managed_add
+        view.adds = [button for button in view.adds if not managed_add(view, button)]
         todo = [f for f in view.fields if _key(f) not in done]
         if not todo:
             break

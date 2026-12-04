@@ -51,6 +51,27 @@ def verified(frame, entity):
     return isinstance(receipt, _Receipt) and receipt.frame is frame and receipt.valid(entity)
 
 
+def managed_add(view, button):
+    """Exclude a verified collection's owned Add from the generic row-adding path."""
+    import re
+    match = re.fullmatch(r'(?i)\s*Add\s+(Education|Experience|Skills?)\s*', button.get('text', ''))
+    frame = view.frames.get(button.get('frame'))
+    if not match or frame is None:
+        return False
+    entity = 'Skills' if match[1].lower().startswith('skill') else match[1].title()
+    if not verified(frame, entity):
+        return False
+    ident = str(button.get('id', ''))
+    if not ident.isdigit():
+        return False
+    try:
+        element = frame.locator('[data-jf-add="' + ident + '"]')
+        return element.count() == 1 and element.evaluate(
+            '(e,s)=>s.blocks.includes(e.closest("apply-flow-block"))', frame._jobagent_oracle_collections.handle)
+    except Exception:
+        return False
+
+
 def fill(page, ctx, files, env, log):
     """Fill source-backed collections, then bind their current closed nodes. Never advances or submits."""
     view = forms.read_page(page)

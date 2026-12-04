@@ -115,3 +115,16 @@ def test_resume_skill_keeps_its_source_authority_and_no_duration_is_invented():
     row=next(iter(records.values()))
     assert row['name'].authority==row['_authority']=='resume'
     assert row['name'].source=='resume source' and row['years'].value==''
+
+
+def test_normal_planner_never_adds_rows_again_to_verified_collapsed_education(page):
+    from jobagent.filling.planned import PlannedFiller
+    from test_oracle_record_writer import GOOD
+    serve(page,education_portal(models=GOOD),V.EDUCATION_MARKER)
+    page.main_frame._jobagent_oracle_collections=F._Receipt(page.main_frame,{'Education'})
+    def unexpected(*args,**kwargs):
+        raise AssertionError('No model or human answer is needed for verified closed records')
+    filler=PlannedFiller(facts(),unexpected,unexpected)
+    result=filler.fill(page,advance_pages=False,max_rounds=1)
+    assert page.evaluate('counts.add')==page.evaluate('counts.save')==0,result
+    assert result['state']=='complete',result
