@@ -292,8 +292,8 @@ def live_blockers(page: Page, view: forms.PageView, records: list[dict] = (), jo
     known = [p.name for p in (job_dir.glob("*.pdf") if job_dir and job_dir.exists() else [])]
     out += forms.upload_blockers(page, view, list(records), known)
     out += forms.native_blockers(view)
-    from jobagent.filling import privacy
-    out += privacy.declined_blockers(view, records)
+    from jobagent.filling import oracle_records, privacy
+    out += oracle_records.blockers(view) + privacy.declined_blockers(view, records)
     if job_dir is not None:
         from jobagent.tools import eligibility
         out += eligibility.review_blockers(job_dir)

@@ -2149,9 +2149,14 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
         if portal_step := wizard.icims_step(page):
             result['portal_stage'] = portal_step
             result['pages'][-1]['portal_stage'] = portal_step
-        from jobagent.filling import privacy
+        from jobagent.filling import oracle_records, privacy
         if invalid := forms.native_blockers(view) + privacy.declined_blockers(view, record):
             result.update(state='blocked', blocked_by='page', resumable=True, reason=invalid[0])
+            log('apply: ' + result['reason'])
+            break
+        if saved := oracle_records.unverified_sections(view):      # records nothing here can verify: no Next, no review
+            result.update(state='blocked', blocked_by='page', resumable=True,
+                          reason='; '.join(dict.fromkeys(s['reason'] for s in saved)), saved_record_sections=saved)
             log('apply: ' + result['reason'])
             break
         env['_advance_at'] = datetime.now(timezone.utc)      # an emailed link must be newer than this click
@@ -2223,9 +2228,9 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
     if result['state'] == 'review':
         # A rerender or observation interval can change an optional disclosure
         # after the filler's readback, before the approval payload is frozen.
-        from jobagent.filling import privacy
+        from jobagent.filling import oracle_records, privacy
         view = forms.read_page(page)
-        blockers += privacy.declined_blockers(view, record)
+        blockers += privacy.declined_blockers(view, record) + oracle_records.blockers(view)
     from jobagent.tools import eligibility
     eligibility_verdict=eligibility.assess_job(job_dir)
     eligibility_blockers=eligibility.review_blockers(job_dir,eligibility_verdict)
