@@ -21,7 +21,7 @@ from playwright.sync_api import Error as PlaywrightError, Page
 from pydantic import BaseModel, Field
 
 from jobagent import db, llm
-from jobagent.tools import verification
+from jobagent.tools import email_code, verification
 from jobagent.tools import portal_receipts
 from jobagent.tools.portal_routes import shared_credential_refusal as account_route_refusal
 from jobagent.tools import challenge
@@ -1071,8 +1071,14 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
         code_posts = len(posts)
         if submitting_code:
             receipt_watch.begin(code, page.url)
+        # one labelled box per digit: the code is distributed over the whole group, whether {CODE} or {CODE[n]} was asked for
+        split = bool(a.action == 'fill' and code and re.fullmatch(r"\{CODE(?:\[\d+\])?\}", a.value) and email_code.is_digit_box(loc))
+        entered = ""
         try:
-            if a.action == "fill" and code and value == code and loc.get_attribute("maxlength") == "1":
+            if split:
+                entered = email_code.fill(frames[a.frame], loc, code,
+                                          before_last=lambda: setattr(receipt_watch, 'dispatching', True))
+            elif a.action == "fill" and code and value == code and loc.get_attribute("maxlength") == "1":
                 # a code split over one-character boxes: type it; such boxes move to the next box by themselves
                 loc.click()
                 page.keyboard.type(code, delay=120)
@@ -1101,18 +1107,22 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
             history.append(f"{a.action} {a.value or ''} on \"{_label(frames, a)}\"".strip())
             if a.action == "fill" and code and "{CODE" in a.value:
                 # a code is entered: submit it (models tend to re-type it instead of pressing Verify)
-                btn = frames[a.frame].get_by_role("button", name=re.compile(
-                    r"^\s*(verify|submit|confirm|continue|next|sign in)\b", re.I)).filter(visible=True)
-                if btn.count():
-                    receipt_watch.dispatching = True
-                    btn.first.click()
-                    history.append("submitted the code (clicked the verify button)")
+                if split:
+                    history.append(_submit_split_code(page, frames[a.frame], entered, posts, code_posts, receipt_watch))
                 else:
-                    receipt_watch.dispatching = True
-                    page.keyboard.press("Enter")
-                    history.append("submitted the code (Enter)")
+                    btn = frames[a.frame].get_by_role("button", name=re.compile(
+                        r"^\s*(verify|submit|confirm|continue|next|sign in)\b", re.I)).filter(visible=True)
+                    if btn.count():
+                        receipt_watch.dispatching = True
+                        btn.first.click()
+                        history.append("submitted the code (clicked the verify button)")
+                    else:
+                        receipt_watch.dispatching = True
+                        page.keyboard.press("Enter")
+                        history.append("submitted the code (Enter)")
                 # this candidate's code was entered: it counts only if the site is then seen to accept it
-                verdict = verification.outcome(page, lambda: loc.is_visible(), settle_s=6, email=values.get("EMAIL", ""))
+                still_there = (lambda: email_code.group_present(frames[a.frame])) if split else (lambda: loc.is_visible())
+                verdict = verification.outcome(page, still_there, settle_s=6, email=values.get("EMAIL", ""))
                 if verdict == "accepted":
                     accepted_mail = code_mail
                     accepted_identity_url, accepted_identity_step = page.url, step
@@ -1126,7 +1136,9 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
         except Exception as e:
             if submitting_code:
                 receipt_watch.clear('the code submission could not be confirmed')
-            history.append(f"{a.action} failed: {type(e).__name__}: {str(e)[:80]}")
+            # an error raised while a code is typed can quote it: only our own fixed sentences or the type are kept
+            detail = str(e)[:80] if isinstance(e, email_code.CodeFillError) or not submitting_code else "while the code was being entered"
+            history.append(f"{a.action} failed: {type(e).__name__}: {detail}")
         finally:
             try:
                 frames[a.frame].evaluate("() => document.querySelectorAll('[data-agent-target]')"
@@ -1153,6 +1165,38 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
         mode = 'delayed identity proof' if delayed else 'immediate proof'
         log(f"portal {host}: verification mail accepted by the site ({mode}); cleanup {cleanup.status}")
     return state
+
+
+SELF_SUBMIT_WAIT_S = 1.5
+
+
+def _submit_split_code(page, frame, entered: str, posts: list, since: int, watch) -> str:
+    """After a split code was entered: give the page a moment to submit it by itself; otherwise press only the code screen's own
+    Verify / Confirm while its boxes are still shown. Nothing on a following page is ever pressed. Returns the history line."""
+    itself = "submitted the code (the code boxes submitted themselves)"
+    deadline = time.monotonic() + SELF_SUBMIT_WAIT_S
+    while entered != "left":
+        if any(p.get("selected_code") for p in posts[since:]):      # the code is already on its way: never send it twice
+            return itself
+        if time.monotonic() >= deadline:
+            break
+        page.wait_for_timeout(100)
+        try:
+            if not email_code.group_present(frame):
+                return itself
+        except Exception:
+            return "the code screen could not be read after the code was entered; nothing was pressed"
+    if entered == "left":
+        return itself
+    try:
+        button = email_code.verify_action(frame)
+        if button is None:
+            return "the code was entered; no single Verify action belongs to the code boxes, so nothing was pressed"
+        watch.dispatching = True
+        button.click(timeout=3000)
+    except Exception as exc:
+        return f"the code screen changed before Verify could be pressed ({type(exc).__name__}); nothing else was pressed"
+    return "submitted the code (clicked the verify button)"
 
 
 SOCIAL_LOGIN = re.compile(r"(?i)\b(?:continue|sign\s*in|log\s*in|login|sign\s*up)\s+with\s+(?:google|microsoft|apple|facebook|linkedin|indeed|github)\b|corporate login|single sign[- ]on")
