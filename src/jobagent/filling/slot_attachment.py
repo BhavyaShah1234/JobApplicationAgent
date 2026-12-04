@@ -67,6 +67,54 @@ def adapter_for(widget):
     return SlotAttachment(widget)
 
 
+class PendingSlot:
+    """Hold a declared empty Oracle upload component across replacement of its file input.
+
+    Completion still requires the same host/document and the filled slot's own
+    Download delivering the supplied bytes. A green tick or filename is insufficient.
+    """
+    def __init__(self, element):
+        handle = element.evaluate_handle(r'''e=>{
+          const host=e.closest('resume-upload-button,cover-letter-upload-button');
+          const specs={'RESUME-UPLOAD-BUTTON':'model:resumeUploadButtonViewModel',
+                       'COVER-LETTER-UPLOAD-BUTTON':'model:coverLetterUploadButtonViewModel'};
+          if(!host||host.ownerDocument.querySelectorAll(host.localName).length!==1||
+             (host.getAttribute('params')||'').replace(/\s+/g,'')!==specs[host.tagName])return null;
+          const inputs=host.querySelectorAll('input,select,textarea,[contenteditable=true]');
+          const box=host.querySelector('.attachment-upload-button[role=application]');
+          if(inputs.length!==1||inputs[0]!==e||e.type!=='file'||e.disabled||e.name!=='attachment-upload'||
+             !/^attachment-upload-\d+$/.test(e.id)||!box||!box.contains(e)||
+             host.querySelector('.attachment-upload-button__filled,[aria-invalid=true],[role=alert]')||
+             !host.closest('[role=region][aria-label]'))return null;
+          return host;
+        }''')
+        self.host = handle.as_element()
+        if self.host is None:
+            handle.dispose()
+        self.frame = self.host.owner_frame() if self.host else None
+        self.document = self.frame.evaluate_handle('document') if self.frame else None
+        self.address = self.frame.url if self.frame else ''
+        self.adapter = None
+
+    def verify(self, name, expected, size):
+        if not self.host or not self.frame.evaluate('([doc,host])=>document===doc&&host.isConnected', [self.document,self.host]):
+            return False
+        if self.frame.url != self.address and not application_handoff.same_application(self.address, self.frame.url):
+            return False
+        if self.adapter is None:
+            self.adapter = adapter_for(self.host)
+        return bool(self.adapter and self.adapter.verify(name, expected, size))
+
+    def close(self):
+        if self.adapter:
+            self.adapter.close()
+        for handle in (self.document, self.host):
+            if handle is not None:
+                try:handle.dispose()
+                except Exception:pass
+        self.document = self.host = None
+
+
 def filled_resume(frame) -> dict | None:
     """The one declared, filled Resume component of this document (shown or on a later step). Presence only: never a proof."""
     return frame.evaluate("() => { const found = [...document.querySelectorAll('resume-upload-button')];"

@@ -288,6 +288,7 @@ class UploadProof:
         self.reused_existing=False
         self.role_caption=role_caption
         self.attachment_download=None;self.component_receipt=None
+        self.pending_slot = slot_attachment.PendingSlot(trigger) if trigger else None
         if trigger:
             self.widget=self.widget_for(trigger)
             self.form=trigger.evaluate_handle('e=>e.form||e.closest("form")').as_element()
@@ -582,6 +583,11 @@ class UploadProof:
 
     def verify(self):
         """Verify dispatched bytes, or recheck the current owned server download."""
+        if self.pending_slot and self.pending_slot.host:
+            if self.pending_slot.verify(self.name,self.expected,self.size):
+                self.method='current owned server attachment download bytes after upload'
+                return True
+            return False
         # A component holding only server metadata has one accepted proof; no weaker fallback.
         if self.native and self.component_receipt and self.component_receipt.applies():return self._verify_component()
         if self._verify_dispatched():return True
@@ -654,6 +660,8 @@ class UploadProof:
         return False
 
     def close(self):
+        if self.pending_slot:
+            self.pending_slot.close();self.pending_slot=None
         if self.component_receipt:
             self.component_receipt.close();self.component_receipt=None
         if self.attachment_download:

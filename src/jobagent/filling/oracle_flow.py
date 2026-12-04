@@ -94,7 +94,10 @@ def fill(page, ctx, files, env, log):
             return {'state': 'blocked', 'reason': 'ambiguous Oracle ' + role + ' upload'}
         if matches:
             log('apply: Oracle verifying ' + role + ' before collection filling')
-            forms.fill_field(page, current, matches[0], role, files, strict=True)
+            try:
+                forms.fill_field(page, current, matches[0], role, files, strict=True)
+            except forms.FillError as exc:
+                return {'state': 'blocked', 'reason': 'Oracle ' + role + ' upload: ' + str(exc)[:300]}
     facts = list(ctx.get('_oracle_record_facts') or compile_facts(ctx.get('_applicant') or {}, ctx.get('_jd_text', ''), ctx.get('TODAY', '')))
     # Missing completion statements are record-bound questions through the
     # native HITL channel, never inferred from an end date or another degree.
