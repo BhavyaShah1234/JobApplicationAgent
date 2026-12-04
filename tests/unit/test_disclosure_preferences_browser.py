@@ -3,7 +3,27 @@ import pytest
 import json
 
 from jobagent.steps import apply
+from jobagent.tools import forms
 from test_filling_strategy import world, SourceModel
+
+
+def test_native_filler_renders_availability_components_from_one_owner_rule_without_model(world):
+    from jobagent.filling.facts import compile_facts
+    from jobagent.filling.planned import PlannedFiller
+    world.setup('''<h1>Application</h1><fieldset><legend>Extra Information</legend>
+      <label>Earliest Available Date Month<select required><option selected>January</option><option>December</option></select></label>
+      <label>Earliest Available Date Day<select required><option selected>18</option><option>7</option></select></label>
+      <label>Earliest Available Date Year<select required><option selected>2027</option><option>2026</option></select></label>
+      </fieldset><button type=button onclick="window.sent++">Submit</button><script>window.sent=0</script>''')
+    world.page.goto('https://fixture.test/apply')
+    facts=compile_facts({'preferences':[{'question':'Earliest start date','answer':'',
+        'instructions':"The coming Monday's date; in a list, 'immediately'."}]},'', '2026-12-04')
+    def unknown(*args,**kwargs):pytest.fail('The owner rule and clock fully determine these components')
+    filler=PlannedFiller(facts,unknown,unknown)
+    result=filler.fill(world.page)
+    assert result['state']=='review',result['blockers']
+    assert [f.value for f in forms.read_page(world.page).fields]==['December','7','2026']
+    assert world.page.evaluate('window.sent')==0
 
 
 @pytest.mark.parametrize('initial',['','Prefer'])

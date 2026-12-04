@@ -348,28 +348,38 @@ def unrenderable_date_mask(mask: str) -> bool:
 
 
 def date_component(f):
-    """Identify a split employment date part from its own control label."""
+    """Identify a split employment or availability date from its own caption."""
     label = norm(re.sub(r'\([^)]*\)', '', f.label))
+    availability = re.fullmatch(r'(earliest available date|earliest start date|available start date|date available) (month|day|year)', label)
+    if availability:
+        return ('availability', availability[2])
     match = re.fullmatch(r'(start|from|end|to)(?: date)? (month|day|year)', label)
     return ('end' if match[1] in ('end', 'to') else 'start', match[2]) if match else None
 
 
+def _component_source(f, fact, boundary):
+    aliases = ({'Earliest start date','Earliest available date','Available start date','Date available'} if boundary == 'availability'
+               else {'End Date'} if boundary == 'end' else {'Start Date','From Date'})
+    if boundary == 'availability' and (fact.authority != 'owner' or entity_scope(f.section) or entity_scope(fact.section)):
+        return False
+    return bool({norm(a) for a in aliases}.intersection(norm(a) for a in fact.aliases))
+
+
 def from_fact(f, fact):
     if declaration_notes_only(fact.instructions):
-        from dataclasses import replace
         return from_fact(f,replace(fact,instructions=''))
     if fact.instructions:
         if fact.reference_date and re.search(r"(?i)today(?:'s| s)?",fact.instructions) and not re.search(r'(?i)\bif\b|\bunless\b',fact.instructions):
-            return from_fact(f,Fact(fact.id,fact.aliases,fact.reference_date,fact.source+'; clock '+fact.reference_date,fact.section,fact.variants,authority=fact.authority))
+            return from_fact(f,replace(fact,value=fact.reference_date,instructions='',source=fact.source+'; clock '+fact.reference_date))
         weekday=re.search(r'(?i)\b(?:coming|next)\s+(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b',fact.instructions)
         if weekday and fact.reference_date and not re.search(r'(?i)\bif\b|\bunless\b',fact.instructions):
-            if f.kind in ('select','combobox','radio','buttons','checkboxes') and not f.calendar and re.search(r'(?i)\bin a list\b.*\bimmediately\b',fact.instructions):
+            if f.kind in ('select','combobox','radio','buttons','checkboxes') and not f.calendar and not date_component(f) and re.search(r'(?i)\bin a list\b.*\bimmediately\b',fact.instructions):
                 rendered=choice(f,['immediately'])
                 if rendered is not None:return Decision(rendered,fact.source,fact.id,'explicit list fallback in owner rule')
             today=datetime.strptime(fact.reference_date,'%Y-%m-%d')
             day=['monday','tuesday','wednesday','thursday','friday','saturday','sunday'].index(weekday[1].lower())
             value=(today+timedelta(days=(day-today.weekday())%7 or 7)).strftime('%Y-%m-%d')
-            return from_fact(f,Fact(fact.id,fact.aliases,value,fact.source+'; clock '+fact.reference_date,fact.section,fact.variants))
+            return from_fact(f,replace(fact,value=value,instructions='',source=fact.source+'; clock '+fact.reference_date))
         # Only unconditional literal rules can bypass the source-aware planner.
         literal=re.fullmatch(r'(?is)\s*(?:use|enter|answer)\s+["\']?([^\n]+?)["\']?\.?\s*', fact.instructions)
         clear=re.fullmatch(r'(?is)\s*(?:leave|keep)\s+(?:it\s+)?(?:blank|empty)\.?\s*', fact.instructions)
@@ -385,8 +395,7 @@ def from_fact(f, fact):
     component = date_component(f)
     if component:
         boundary, part = component
-        aliases = {'End Date'} if boundary == 'end' else {'Start Date', 'From Date'}
-        if not aliases.intersection(fact.aliases):
+        if not _component_source(f, fact, boundary):
             return Decision(None, reason='wrong source date boundary')
         if boundary == 'end' and norm(fact.value) in ('present','current','ongoing'):
             return Decision('' if not f.required else None, fact.source, fact.id, 'ongoing employment has no end date')
@@ -453,8 +462,7 @@ def from_fact(f, fact):
 
 def resolve(f, facts):
     if component := date_component(f):
-        aliases = {'End Date'} if component[0] == 'end' else {'Start Date','From Date'}
-        dates = [fact for fact in facts if not fact.record and aliases.intersection(fact.aliases) and scope_allows(f,fact)]
+        dates = [fact for fact in facts if not fact.record and _component_source(f,fact,component[0]) and scope_allows(f,fact)]
         if len(dates) == 1:
             return from_fact(f,dates[0])
         return Decision(None, reason='no unique source date for this row')

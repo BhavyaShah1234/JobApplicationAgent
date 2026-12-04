@@ -6,6 +6,30 @@ from jobagent.filling.facts import Fact,resolve,from_fact,FIRST_DAY_POLICY
 from jobagent.tools import forms
 
 
+@pytest.mark.parametrize('part,options,expected', [('Month',['December','January'],'December'),('Day',['7','18'],'7'),('Year',['2026','2027'],'2026')])
+def test_split_availability_uses_clock_rule_instead_of_literal_list_fallback(part,options,expected):
+    field=forms.Field(0,'combobox','Earliest Available Date '+part,options=options,section='Extra Information')
+    fact=Fact('availability',['Earliest start date'],'','owner/availability',instructions="The coming Monday's date; in a list, 'immediately'.",reference_date='2026-12-04')
+    result=resolve(field,[fact])
+    assert result.value==expected and 'clock 2026-12-04' in result.source
+    assert from_fact(field,replace(fact,reference_date='')).value is None
+    assert from_fact(field,replace(fact,authority='resume')).value is None
+
+
+def test_availability_components_cannot_borrow_employment_dates_or_fill_an_employer_record():
+    field=forms.Field(0,'combobox','Earliest Available Date Year',section='Extra Information')
+    work=Fact('job.start',['Start Date'],'2025-01-01','resume/job/start',section='Work Experience 1')
+    availability=Fact('availability',['Earliest start date'],'2026-12-07','owner/availability')
+    assert resolve(field,[work]).value is None
+    assert resolve(replace(field,section='Work Experience 1'),[availability]).value is None
+
+
+def test_whole_availability_list_still_uses_the_explicit_immediately_rule():
+    field=forms.Field(0,'select','Earliest start date',options=['Immediately','In two weeks'])
+    fact=Fact('availability',['Earliest start date'],'','owner/availability',instructions="The coming Monday's date; in a list, 'immediately'.",reference_date='2026-12-04')
+    assert from_fact(field,fact).value=='Immediately'
+
+
 @pytest.mark.parametrize('value,expected',[('August 2026','Aug'),('2026-08-12','Aug'),('2026',None)])
 def test_month_comes_from_the_role_end_date(value,expected):
     field=forms.Field(0,'select','End Date (if currently employed, leave blank) Month',options=['Jan','May','Aug'],section='Work Experience 2')
