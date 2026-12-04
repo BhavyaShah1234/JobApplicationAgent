@@ -974,6 +974,12 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
             state['reason'] = why
             history.append(why)
             log(f'portal {host}: {why}')
+            if goal == 'sign_in':
+                from jobagent.tools import application_handoff
+                found, proof = application_handoff.open_application(page, url)
+                if found:       # the requested posting's own form is open: fillable, but no account sign-in or mail is proven
+                    state['state'], state['application_proof'] = 'application_open', proof
+                    log(f'portal {host}: the requested application is open; account sign-in stays unconfirmed')
             break
         if a.action in ('click', 'press_enter') and (why := recovery_refusal(
                 goal, label=_label(frames, a), url=loc.get_attribute('href') or '')):

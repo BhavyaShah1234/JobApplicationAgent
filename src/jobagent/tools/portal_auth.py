@@ -52,6 +52,8 @@ class PortalLogin:
     verified_mail: bool = False    # a verification mail was used (and trashed)
     reset: bool = False            # the password had to be reset
     signed_in: bool = False
+    application_ready: bool = False  # the requested posting's own form is open; NOT a proven sign-in (tools/application_handoff.py)
+    application_proof: str = ""
     notes: list[str] = field(default_factory=list)
 
 
@@ -408,15 +410,24 @@ def ensure_with_agent(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, ema
     res.created = bool(out["registered"] and out["state"] == "signed_in")
     res.verified_mail = out["verified_mail"]
     res.signed_in = out["state"] in ("signed_in", "no_account_needed")
+    if out["state"] == "application_open":       # judged again against the posting that was asked for, not only the sign-in address
+        from jobagent.tools import application_handoff
+        res.application_ready, why = application_handoff.open_application(page, url, account_url)
+        res.application_proof = why[:200] if res.application_ready else ""
+        if not res.application_ready:
+            log(f"portal {host}: the open application could not be bound to the requested posting ({why})")
     res.notes = out["steps"][-8:]
     if out["state"] == "no_account_needed":
         res.notes.append("no account needed: the posting's form takes applications directly")
-    old = vault.get(key) or {}
-    vault.set(key, **{**old, "account": old.get("account") or (res.signed_in and out["state"] == "signed_in"),
-                      "verified": res.signed_in, "no_account": out["state"] == "no_account_needed",
-                      **({"created": datetime.now(UTC).isoformat()} if res.created else {})})
+    at_application = out["state"] == "application_open"
+    if not at_application:             # an open application says nothing about the account: its recorded state stays as it was
+        old = vault.get(key) or {}
+        vault.set(key, **{**old, "account": old.get("account") or (res.signed_in and out["state"] == "signed_in"),
+                          "verified": res.signed_in, "no_account": out["state"] == "no_account_needed",
+                          **({"created": datetime.now(UTC).isoformat()} if res.created else {})})
     mem.note(f"{out['state']}: " + " > ".join(s[:40] for s in out["steps"][-6:]))
-    mem.record_visit(url, res.signed_in, platform=res.platform)
+    if not at_application:
+        mem.record_visit(url, res.signed_in, platform=res.platform)
     log(f"portal {host}: state={out['state']} signed in={res.signed_in} registered={res.created} "
         f"verified_mail={res.verified_mail}")
     return res

@@ -11,6 +11,8 @@ Oracle Cloud and iCIMS can create a candidate profile while entering an applicat
 
 The observed Oracle code-only identity screen belongs to the account agent. A complete group of four to eight explicitly numbered verification-code boxes is filled one character per owned box, without relying on focus or `maxlength`. The agent checks the values and uses only that code screen's Verify/Confirm control; it avoids a second click when the page has already submitted the code. Ambiguous groups and mixed application forms do not qualify. This repair still needs current-image live acceptance. Entering a code alone does not authorize mail cleanup: the existing submission and identity proof must confirm acceptance.
 
+The code-entry repair has now reached Oracle's live application form. When the account agent stops at that form's Next action, it can report `application_ready` without claiming `signed_in`, account creation or verified mail. Both the account wrapper and application coordinator freshly check that one form owns the candidate's name/email and a document control, under the original posting's HTTPS job/application route. Generic sign-in failures, another job, talent-network forms and model claims do not qualify. The coordinator preserves the open application instead of reloading it. This continuation passes independent regression checks; its complete live filling validation is still pending.
+
 ## Run it
 
 ```bash

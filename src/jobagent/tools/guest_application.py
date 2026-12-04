@@ -94,7 +94,7 @@ def _role(field) -> str:
     return ""
 
 
-def _decide(facts: dict) -> tuple[bool, str]:
+def _decide(facts: dict, require_document: bool = False) -> tuple[bool, str]:
     """The rule on plain facts. ``facts``: page {complete, password, form_refusal, auth_heading} and forms [{names, emails, docs, password,
     search, actions, links, marks}] (one entry per form container that owns at least one candidate or document field)."""
     page = facts.get("page") or {}
@@ -122,6 +122,9 @@ def _decide(facts: dict) -> tuple[bool, str]:
             reasons.append("the form that holds the candidate fields is a sign-up, newsletter, contact or profile form")
             continue
         applies = any(_APPLY_ACTION.search(a) for a in form.get("actions") or [])
+        if require_document and not form.get("docs"):
+            reasons.append("the form that holds the candidate fields owns no resume or document slot")
+            continue
         if not (form.get("docs") or applies):
             reasons.append("the form that holds the candidate fields has no resume slot and no application button")
             continue
@@ -129,8 +132,9 @@ def _decide(facts: dict) -> tuple[bool, str]:
     return False, reasons[0]
 
 
-def application_evidence(page) -> tuple[bool, str]:
-    """(open, reason): is a guest application form open on ``page``? Any failure to establish it is a refusal."""
+def application_evidence(page, require_document: bool = False) -> tuple[bool, str]:
+    """(open, reason): is a guest application form open on ``page``? Any failure to establish it is a refusal. With
+    ``require_document`` the owning form must hold a document slot itself: an application-sounding button is not enough."""
     try:
         from jobagent.tools import forms
         view = forms.read_page(page)
@@ -159,7 +163,7 @@ def application_evidence(page) -> tuple[bool, str]:
         facts = {"page": {"complete": bool(view.coverage.complete), "password": any(f.kind == "password" for f in view.fields), "form_refusal": form_refusal,
                           "auth_heading": any(_AUTH_HEADING.search(h or "") for h in view.headings)},
                  "forms": forms_facts}
-        return _decide(facts)
+        return _decide(facts, require_document)
     except Exception as exc:
         return False, f"the page could not be inspected ({type(exc).__name__})"
 

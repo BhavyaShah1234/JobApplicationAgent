@@ -1685,7 +1685,7 @@ def _authentication_page(view: forms.PageView) -> bool:
     return bool(credential and any(re.fullmatch(SIGN_IN_HEADING, h, re.I) for h in view.headings))
 
 
-def _resume_authentication(page, view, ensure_signed_in, log, attempted: set) -> bool:
+def _resume_authentication(page, view, ensure_signed_in, log, attempted: set, posting: str | None = None) -> bool:
     """Hand a later credential screen back to the same account agent used at startup.
 
     A tenant can redirect to its identity service only AFTER the email/privacy
@@ -1702,9 +1702,24 @@ def _resume_authentication(page, view, ensure_signed_in, log, attempted: set) ->
         raise FormNotReady('The portal requires authentication but no account agent is available')
     attempted.add(signature)
     log('apply: a later page requires authentication; handing it to the account agent')
-    auth = ensure_signed_in(page.url)
-    if getattr(auth, 'signed_in', True) is False:
+    requested = page.url
+    auth = ensure_signed_in(requested)
+    if getattr(auth, 'signed_in', True) is False and not _application_left_open(page, auth, requested, posting, log):
         raise FormNotReady('Portal account setup/sign-in did not complete; application filling stopped')
+    return True
+
+
+def _application_left_open(page, auth, requested: str, posting: str | None = None, log=print) -> bool:
+    """The account agent did not prove a sign-in but ended inside the requested posting's application. Accepted only on its typed
+    outcome AND the same facts judged again now; the open form is kept as it is (a reload can demand another code)."""
+    if getattr(auth, 'application_ready', False) is not True:
+        return False
+    from jobagent.tools import application_handoff
+    found, why = application_handoff.open_application(page, requested, posting)
+    if not found or _authentication_page(forms.read_page(page)):
+        log(f'apply: the application reported open could not be confirmed ({why})')
+        return False
+    log('apply: continuing in the open application; account sign-in is not confirmed')
     return True
 
 
@@ -1737,6 +1752,7 @@ def _start(page: Page, url: str, ensure_signed_in, log, fallback: str | None = N
     A page saying the job is closed, expired, gone or already applied to raises `availability.Unavailable`. When
     that page is the scraped apply link, the posting itself (`fallback`) is tried first: an apply link can be stale
     while the posting's own Apply button still works (GoDaddy, 2026-11-07)."""
+    asked_posting = fallback or url         # the job that was asked for, before any fallback or redirect changes where we are
     response = None if already_open else page.goto(url, wait_until="domcontentloaded")
     signed, empty, reloaded_error = False, 0, False
     email_entry_opened, email_entry_waits = False, 0
@@ -1794,9 +1810,13 @@ def _start(page: Page, url: str, ensure_signed_in, log, fallback: str | None = N
                               for b in view.buttons):
                 raise FormNotReady("The email-only screen mixes sign-in with an application action; manual review is required")
             log("apply: the portal asks to sign in")
-            auth = ensure_signed_in(page.url)
+            requested = page.url
+            auth = ensure_signed_in(requested)
             if getattr(auth, "signed_in", True) is False:
-                raise RuntimeError("Portal sign-in did not complete; application filling stopped")
+                if not _application_left_open(page, auth, requested, asked_posting, log):
+                    raise RuntimeError("Portal sign-in did not complete; application filling stopped")
+                signed, response = True, None       # keep the open form
+                continue
             signed = True
             response = page.goto(url, wait_until="domcontentloaded")  # back to the posting, signed in
             continue
@@ -2044,7 +2064,8 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
     for _ in range(get_settings().apply_max_pages + 3):
         challenge.guard(page)
         view = forms.read_page(page)
-        if _resume_authentication(page, view, ensure_signed_in, log, auth_attempted):
+        if _resume_authentication(page, view, ensure_signed_in, log, auth_attempted,
+                                  ctx["_jd"].get("source_url") or url):
             known, errors, same = None, [], 0
             checkpoint()
             continue
