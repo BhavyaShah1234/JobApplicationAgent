@@ -19,23 +19,38 @@ RECORD_RESPONSE_TIMEOUT_S = 30
 
 _HOLD = r"""() => {
  const blocks=[...document.querySelectorAll('apply-flow-block')].filter(b=>b.querySelector('.standard-apply-flow-profile-item'));
+ const captions=n=>[...n.querySelectorAll('.apply-flow-profile-item-tile__summary-title,.apply-flow-profile-item-tile__summary-subtitle')]
+   .map(e=>[e,e.textContent.replace(/\s+/g,' ').trim(),e.getAttribute('data-bind')]);
+ const state=n=>['active','invalid','readonly'].map(s=>n.classList.contains('apply-flow-profile-item-tile--'+s));
  const shape=b=>[...b.querySelectorAll('article.apply-flow-profile-item-tile')].map(n=>[
-   n,n.className,n.textContent.replace(/\s+/g,' ').trim(),
-   [...n.querySelectorAll('button')].map(e=>[e,e.getAttribute('data-bind'),e.disabled,e.getAttribute('type')])]);
+   n,state(n),captions(n),
+   [...n.querySelectorAll('button')].map(e=>[e,e.getAttribute('data-bind'),e.disabled,e.getAttribute('type')]),
+   [...n.querySelectorAll('[data-profile-item-invalid]')].map(e=>[e,e.getAttribute('data-profile-item-invalid')])]);
  return {doc:document,address:location.href,blocks,rows:blocks.map(shape)};
 }"""
 _VALID = r"""s => {
- if(document!==s.doc||location.href!==s.address)return false;
+ if(document!==s.doc||location.href!==s.address)return 'document_or_address_changed';
+ const clean=t=>(t||'').replace(/\s+/g,' ').trim();
  const blocks=[...document.querySelectorAll('apply-flow-block')].filter(b=>b.querySelector('.standard-apply-flow-profile-item'));
- if(blocks.length!==s.blocks.length)return false;
- return blocks.every((b,i)=>b===s.blocks[i]&&!b.querySelector('form-builder')&&
-   [...b.querySelectorAll('article.apply-flow-profile-item-tile')].length===s.rows[i].length&&
-   [...b.querySelectorAll('article.apply-flow-profile-item-tile')].every((n,j)=>{
+ if(blocks.length!==s.blocks.length)return 'collection_count_changed';
+ for(const [i,b] of blocks.entries()){
+   if(b!==s.blocks[i])return 'collection_node_replaced';
+   if(b.querySelector('form-builder'))return 'record_editor_present';
+   const rows=[...b.querySelectorAll('article.apply-flow-profile-item-tile')];
+   if(rows.length!==s.rows[i].length)return 'record_count_changed';
+   for(const [j,n] of rows.entries()){
      const old=s.rows[i][j],buttons=[...n.querySelectorAll('button')];
-     return n===old[0]&&n.className===old[1]&&n.textContent.replace(/\s+/g,' ').trim()===old[2]&&
-       buttons.length===old[3].length&&buttons.every((e,k)=>e===old[3][k][0]&&
-         e.getAttribute('data-bind')===old[3][k][1]&&e.disabled===old[3][k][2]&&e.getAttribute('type')===old[3][k][3]);
-   }));
+     const captions=[...n.querySelectorAll('.apply-flow-profile-item-tile__summary-title,.apply-flow-profile-item-tile__summary-subtitle')];
+     const invalid=[...n.querySelectorAll('[data-profile-item-invalid]')];
+     if(n!==old[0])return 'record_node_replaced';
+     if(!['active','invalid','readonly'].every((x,k)=>n.classList.contains('apply-flow-profile-item-tile--'+x)===old[1][k]))return 'record_state_changed';
+     if(captions.length!==old[2].length||!captions.every((e,k)=>e===old[2][k][0]&&clean(e.textContent)===old[2][k][1]&&e.getAttribute('data-bind')===old[2][k][2]))return 'source_caption_changed';
+     if(invalid.length!==old[4].length||!invalid.every((e,k)=>e===old[4][k][0]&&e.getAttribute('data-profile-item-invalid')===old[4][k][1]))return 'record_validity_changed';
+     if(buttons.length!==old[3].length||!buttons.every((e,k)=>e===old[3][k][0]&&
+         e.getAttribute('data-bind')===old[3][k][1]&&e.disabled===old[3][k][2]&&e.getAttribute('type')===old[3][k][3]))return 'record_actions_changed';
+   }
+ }
+ return true;
 }"""
 
 
@@ -46,8 +61,11 @@ class _Receipt:
 
     def valid(self, entity):
         try:
-            return entity in self.entities and self.frame.evaluate(_VALID, self.handle)
-        except Exception:
+            result = self.frame.evaluate(_VALID, self.handle) if entity in self.entities else 'entity_not_verified'
+            self.last_rejection = None if result is True else result
+            return result is True
+        except Exception as exc:
+            self.last_rejection = 'inspection_failed_' + type(exc).__name__
             return False
 
 

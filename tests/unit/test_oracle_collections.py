@@ -113,6 +113,22 @@ def test_serialized_claim_cannot_replace_live_receipt(page):
     assert not F.verified(page.main_frame,'Skills')
 
 
+def test_hover_presentation_and_tooltips_do_not_invalidate_verified_source_captions(page):
+    serve(page,page_html(block(tile('s1','Python','',edit=OWN_EDIT),title='Skills',kind='apply-flow-block--skill')),V.SKILL_MARKER)
+    page.main_frame._jobagent_oracle_collections=F._Receipt(page.main_frame,{'Skills'})
+    page.evaluate("""()=>{const n=document.querySelector('article');n.classList.add('hover-presentation');
+       n.insertAdjacentHTML('beforeend','<span role="tooltip">Edit</span>')}""")
+    assert F.verified(page.main_frame,'Skills')
+
+
+@pytest.mark.parametrize('state',['active','invalid','readonly'])
+def test_a_changed_record_state_still_invalidates_the_live_receipt(page,state):
+    serve(page,page_html(block(tile('s1','Python','',edit=OWN_EDIT),title='Skills',kind='apply-flow-block--skill')),V.SKILL_MARKER)
+    page.main_frame._jobagent_oracle_collections=F._Receipt(page.main_frame,{'Skills'})
+    page.evaluate("s=>document.querySelector('article').classList.add('apply-flow-profile-item-tile--'+s)",state)
+    assert not F.verified(page.main_frame,'Skills')
+
+
 def test_open_editor_cannot_hide_from_the_collection_gate_by_hiding_add(page):
     html=skills_portal().replace('<span class="button__label">Add Skill</span>', '<span class="button__label">Add Skill</span>')
     serve(page,html,V.SKILL_MARKER)

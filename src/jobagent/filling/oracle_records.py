@@ -72,9 +72,13 @@ def unverified_sections(view) -> list[dict]:
             from .oracle_flow import verified
             if verified(frame, section["entity"]):
                 continue
+            receipt = getattr(frame, '_jobagent_oracle_collections', None)
+            if rejection := getattr(receipt, 'last_rejection', None):
+                section['verification_invalidated'] = rejection
             found.append({**section, "reason": _message(section["entity"])})
     return found
 
 
 def blockers(view) -> list[str]:
-    return list(dict.fromkeys(s["reason"] for s in unverified_sections(view)))
+    return list(dict.fromkeys(s["reason"] + (" (" + s['verification_invalidated'] + ")" if s.get('verification_invalidated') else "")
+                             for s in unverified_sections(view)))
