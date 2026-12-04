@@ -298,11 +298,15 @@ class _Write:
             # This particular stop occurs BEFORE Enter. Wait for our own fully
             # bound draft, then rebind/recheck the action once, without replaying
             # any Edit. Unknown requests and failed/pending drafts still stop.
-            if (str(stop) != 'focusing the Edit sent a request other than a read; Enter was not pressed' or
+            focus_write = str(stop) == 'focusing the Edit sent a request other than a read; Enter was not pressed'
+            transient_action = str(stop) == 'the mapped action is no longer the authored one'
+            if (not (focus_write or transient_action) or
                     audit.result['presses']['edit'] != presses):
                 raise
+            self.page.wait_for_timeout(150)
             self.intact(guard)
-            if not self.only_completed_drafts(sent, seen):
+            new_writes = [r for r in self.requests[sent:] if r.get('classification') != 'external_telemetry']
+            if ((focus_write or new_writes) and not self.only_completed_drafts(sent, seen)):
                 raise
             editor, halt = audit.open_editor(block_id, tile_id, before)
         if not halt:
@@ -806,6 +810,8 @@ def _operate(page, facts, posting, tile_id, source_record, timeout_s, operation,
         result["presses"] = dict(write.audit.result["presses"])
         result["editor_left_open"] = write.audit.result["editor_left_open"]
         result["action_dispatch_rejections"] = write.audit.result.get("action_dispatch_rejections", [])
+        if write.audit.result.get('blocked_action'):
+            result['blocked_action'] = write.audit.result['blocked_action']
         result["submit_attempts"] += write.audit.result["submit_attempts"]
         if result.pop("guard_lost_or_submission_attempted", False) or write.audit.result["submit_attempts"]:
             if result["state"] != "guard_failed":                         # no readback outweighs a lost hold or an attempt

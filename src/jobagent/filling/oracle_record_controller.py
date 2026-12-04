@@ -578,6 +578,8 @@ class _Audit:
         metadata = (next(r for r in block['records'] if r['tile_id']==tile_id)['edit'] if phase=='edit'
                     else block['editor'][phase] if block['editor'] else {})
         if block['problems'] or not metadata.get('actionable_now'):
+            self.result['blocked_action'] = {'kind': phase, 'problems': block['problems'],
+                **{k: metadata.get(k) for k in ('count','shown','disabled','type','bind_matches','actionable_now')}}
             raise _Stop('the mapped action is no longer the authored one')
         bind = button.get_attribute('data-bind') or ''
         guard = self.frame.evaluate_handle(_GUARD_ON,

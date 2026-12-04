@@ -504,6 +504,8 @@ def _run(page, facts, *, posting, source_record, intent_path, timeout_s, append=
         result["presses"] = dict(write.audit.result["presses"])
         result["editor_left_open"] = write.audit.result["editor_left_open"]
         result["action_dispatch_rejections"] = write.audit.result.get("action_dispatch_rejections", [])
+        if write.audit.result.get('blocked_action'):
+            result['blocked_action'] = write.audit.result['blocked_action']
         result["submit_attempts"] += write.audit.result["submit_attempts"]
         if result["submit_attempts"] and result["state"] != "guard_failed":
             result.update(state="guard_failed", reason="a form submission was attempted, or a submit hold was lost: "
