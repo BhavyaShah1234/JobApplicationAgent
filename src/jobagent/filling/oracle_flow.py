@@ -19,7 +19,7 @@ RECORD_RESPONSE_TIMEOUT_S = 30
 
 _HOLD = r"""() => {
  const blocks=[...document.querySelectorAll('apply-flow-block')].filter(b=>b.querySelector('.standard-apply-flow-profile-item'));
- const captions=n=>[...n.querySelectorAll('.apply-flow-profile-item-tile__summary-title,.apply-flow-profile-item-tile__summary-subtitle')]
+ const captions=n=>[...n.querySelectorAll('.apply-flow-profile-item-tile__summary-title,.apply-flow-profile-item-tile__summary-subtitle,span[data-bind="text: form[$parent.inlineFormInfo.itemKey]"]')]
    .map(e=>[e,e.textContent.replace(/\s+/g,' ').trim(),e.getAttribute('data-bind')]);
  const state=n=>['active','invalid','readonly'].map(s=>n.classList.contains('apply-flow-profile-item-tile--'+s));
  const shape=b=>[...b.querySelectorAll('article.apply-flow-profile-item-tile')].map(n=>[
@@ -40,7 +40,7 @@ _VALID = r"""s => {
    if(rows.length!==s.rows[i].length)return 'record_count_changed';
    for(const [j,n] of rows.entries()){
      const old=s.rows[i][j],buttons=[...n.querySelectorAll('button')];
-     const captions=[...n.querySelectorAll('.apply-flow-profile-item-tile__summary-title,.apply-flow-profile-item-tile__summary-subtitle')];
+     const captions=[...n.querySelectorAll('.apply-flow-profile-item-tile__summary-title,.apply-flow-profile-item-tile__summary-subtitle,span[data-bind="text: form[$parent.inlineFormInfo.itemKey]"]')];
      const invalid=[...n.querySelectorAll('[data-profile-item-invalid]')];
      if(n!==old[0])return 'record_node_replaced';
      if(!['active','invalid','readonly'].every((x,k)=>n.classList.contains('apply-flow-profile-item-tile--'+x)===old[1][k]))return 'record_state_changed';

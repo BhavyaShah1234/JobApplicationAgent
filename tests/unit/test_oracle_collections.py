@@ -121,6 +121,18 @@ def test_hover_presentation_and_tooltips_do_not_invalidate_verified_source_capti
     assert F.verified(page.main_frame,'Skills')
 
 
+def test_inline_skill_caption_without_title_class_is_still_source_bound(page):
+    serve(page,page_html(block(tile('s1','Python','',edit=OWN_EDIT),title='Skills',kind='apply-flow-block--skill')),V.SKILL_MARKER)
+    page.evaluate('''()=>{const e=document.querySelector('.apply-flow-profile-item-tile__summary-title span');
+      e.parentElement.classList.remove('apply-flow-profile-item-tile__summary-title');
+      e.setAttribute('data-bind','text: form[$parent.inlineFormInfo.itemKey]')}''')
+    page.main_frame._jobagent_oracle_collections=F._Receipt(page.main_frame,{'Skills'})
+    assert F.verified(page.main_frame,'Skills')
+    page.evaluate("()=>document.querySelector('article span[data-bind]').textContent='Different skill'")
+    assert not F.verified(page.main_frame,'Skills')
+    assert page.main_frame._jobagent_oracle_collections.last_rejection=='source_caption_changed'
+
+
 @pytest.mark.parametrize('state',['active','invalid','readonly'])
 def test_a_changed_record_state_still_invalidates_the_live_receipt(page,state):
     serve(page,page_html(block(tile('s1','Python','',edit=OWN_EDIT),title='Skills',kind='apply-flow-block--skill')),V.SKILL_MARKER)
