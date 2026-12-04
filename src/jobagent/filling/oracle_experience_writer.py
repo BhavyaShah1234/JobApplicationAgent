@@ -183,7 +183,7 @@ def inspect_all(page, facts, *, posting, timeout_s=8.0):
                   append=True, creator_type=_VerifyExperience, source_preparer=prepare)
 
 
-def fill_missing(page, facts, *, posting, intent_dir, timeout_s=8.0, _policy=None):
+def fill_missing(page, facts, *, posting, intent_dir, timeout_s=8.0, _policy=None, recover_refused=False):
     """OFF DEFAULT: fill sourced missing jobs serially in one browser session, then inspect all of them. Never proceeds on uncertainty."""
     import hashlib
     from pathlib import Path
@@ -214,6 +214,23 @@ def fill_missing(page, facts, *, posting, intent_dir, timeout_s=8.0, _policy=Non
                     return {'state': 'blocked', 'reason': checked.get('reason') or checked['state'], 'records': outcomes}
                 continue
             intent = Path(intent_dir) / (hashlib.sha256(ident.encode()).hexdigest()[:24] + ".json")
+            if recover_refused and intent.exists():
+                import json
+                from jobagent.tools import challenge
+                old = json.loads(intent.read_text())
+                retry = intent.with_name(intent.stem + '.retry-1.json')
+                if (old.get('state') == 'add_refused' and old.get('source_record') == ident and
+                        old.get('posting') == challenge.safe_url(posting) and old.get('tile_id') is None and
+                        old.get('save_pressed') == 0 and not retry.exists()):
+                    # The target is absent in this fresh closed inventory. The
+                    # appender still inspects EVERY existing source row before
+                    # one new attempt; blank/unknown/duplicate rows refuse it.
+                    # Preserve the original ledger and allow only one retry.
+                    evidence = retry.with_suffix('.prior.json')
+                    evidence.parent.mkdir(parents=True, exist_ok=True)
+                    evidence.write_text(json.dumps({'prior_intent_sha256': hashlib.sha256(intent.read_bytes()).hexdigest(),
+                        'prior_intent': intent.name, 'source_record': ident, 'reason': 'reconcile refused Add against fresh source-bound inventory'}))
+                    intent = retry
             method = policy["append"] if found[0]["records"] else policy["create"]
             result = method(page, facts, posting=posting, source_record=ident, intent_path=intent, timeout_s=timeout_s)
         except C._Stop as stop:

@@ -116,7 +116,8 @@ def fill(page, ctx, files, env, log):
         log('apply: Oracle filling and checking sourced ' + entity + ' records')
         writer = oracle_experience_writer if entity == 'experience' else oracle_collections
         extra = {} if entity == 'experience' else {'entity': entity}
-        result = writer.fill_missing(page, facts, posting=posting, intent_dir=out/'oracle-intents'/entity, **extra)
+        result = writer.fill_missing(page, facts, posting=posting, intent_dir=out/'oracle-intents'/entity,
+                                     recover_refused=True, **extra)
         results.append({'entity': title, **result})
         (out/'oracle-collections.json').write_text(json.dumps(results, indent=2))
         if result['state'] != 'all_source_records_matched_closed':

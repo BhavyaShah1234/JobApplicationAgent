@@ -128,3 +128,69 @@ def test_normal_planner_never_adds_rows_again_to_verified_collapsed_education(pa
     result=filler.fill(page,advance_pages=False,max_rounds=1)
     assert page.evaluate('counts.add')==page.evaluate('counts.save')==0,result
     assert result['state']=='page_complete',result
+
+
+def test_add_focus_updates_pill_presentation_before_retained_markup_is_held(page,tmp_path):
+    html=skills_portal()+'''<script>document.addEventListener('focusin',e=>{
+      if(e.target.matches('button.apply-flow-profile-item-tile__new-tile')){
+        const card=document.querySelector('article:last-child');if(card)card.setAttribute('data-ui-focus','settled');
+      }
+    });</script>'''
+    serve(page,html,V.SKILL_MARKER)
+    result=O.fill_missing(page,facts(skills=['Python','SQL']),entity='skills',posting=POSTING,intent_dir=tmp_path,timeout_s=3)
+    assert result['state']=='all_source_records_matched_closed',result
+    assert page.evaluate('counts.add')==page.evaluate('counts.save')==2
+    assert page.evaluate('counts.submit')==0
+
+
+def refused_intent(tmp_path,state='add_refused'):
+    import hashlib
+    source=facts(skills=['Python']);ident=next(iter(C.source_records(source,'skills')[0]))
+    path=tmp_path/(hashlib.sha256(ident.encode()).hexdigest()[:24]+'.json')
+    payload={'state':state,'source_record':ident,'posting':POSTING,'tile_id':None,'add_pressed':1,'save_pressed':0}
+    path.write_text(json.dumps(payload));return source,path,path.read_bytes()
+
+
+def test_refused_add_is_reconciled_once_without_overwriting_its_ledger(page,tmp_path):
+    serve(page,skills_portal(),V.SKILL_MARKER)
+    source,path,before=refused_intent(tmp_path)
+    result=O.fill_missing(page,source,entity='skills',posting=POSTING,intent_dir=tmp_path,timeout_s=3,recover_refused=True)
+    assert result['state']=='all_source_records_matched_closed',result
+    assert path.read_bytes()==before and path.with_name(path.stem+'.retry-1.json').exists()
+    assert page.evaluate('counts.add')==page.evaluate('counts.save')==1
+    again=O.fill_missing(page,source,entity='skills',posting=POSTING,intent_dir=tmp_path,timeout_s=3,recover_refused=True)
+    assert again['state']=='all_source_records_matched_closed'
+    assert page.evaluate('counts.add')==page.evaluate('counts.save')==1
+
+
+@pytest.mark.parametrize('state',['entry_failed','outcome_unknown','save_not_accepted'])
+def test_an_unknown_or_partial_add_is_not_automatically_retried(page,tmp_path,state):
+    serve(page,skills_portal(),V.SKILL_MARKER)
+    source,path,before=refused_intent(tmp_path,state)
+    result=O.fill_missing(page,source,entity='skills',posting=POSTING,intent_dir=tmp_path,timeout_s=3,recover_refused=True)
+    assert result['state']=='blocked' and path.read_bytes()==before
+    assert page.evaluate('counts.add')==page.evaluate('counts.save')==0
+    assert not path.with_name(path.stem+'.retry-1.json').exists()
+
+
+def test_a_refused_add_retry_is_not_repeated(page,tmp_path):
+    serve(page,skills_portal(),V.SKILL_MARKER)
+    source,path,before=refused_intent(tmp_path)
+    path.with_name(path.stem+'.retry-1.json').write_text('{}')
+    result=O.fill_missing(page,source,entity='skills',posting=POSTING,intent_dir=tmp_path,timeout_s=3,recover_refused=True)
+    assert result['state']=='blocked' and path.read_bytes()==before
+    assert page.evaluate('counts.add')==page.evaluate('counts.save')==0
+
+
+def test_real_source_summary_change_while_focusing_add_still_blocks(page,tmp_path):
+    html=skills_portal()+'''<script>document.addEventListener('focusin',e=>{
+      if(e.target.matches('button.apply-flow-profile-item-tile__new-tile')){
+        const card=document.querySelector('article');
+        if(card)card.querySelector('.apply-flow-profile-item-tile__summary-title span').textContent='Different skill';
+      }
+    });</script>'''
+    serve(page,html,V.SKILL_MARKER)
+    result=O.fill_missing(page,facts(skills=['Python','SQL']),entity='skills',posting=POSTING,intent_dir=tmp_path,timeout_s=3)
+    assert result['state']=='blocked',result
+    assert page.evaluate('counts.add')==page.evaluate('counts.save')==1
+    assert page.evaluate('counts.submit')==0

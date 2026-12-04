@@ -42,6 +42,7 @@ _ADD_GUARD_ON = r"""spec => {
   if (!ownedForm || !ownedBlock || !ownedWrap) return null;
   const check = () => {
     if (document !== doc || location.href !== address || !button.isConnected) return 'the document or the Add changed';
+    if (document.activeElement !== button) return 'focus left the owned Add';
     if (w.__jobagentAddGuard !== state || w.__jobagentWriteGuard !== hold ||
         HTMLFormElement.prototype.submit !== hold.own || HTMLFormElement.prototype.requestSubmit !== hold.ownRequest || hold.attempts.length)
       return 'the transaction guard changed';
@@ -170,12 +171,28 @@ class _Create(W._Write):
         node, _ = audit.hold_editor(block_id, editor)
         return tile, node
 
+    def focus_add(self, block_id, transaction_guard):
+        button = self.audit.frame.evaluate_handle(_ADD_NODE, block_id).as_element()
+        if button is None:
+            raise W._Halt('refused', 'there is no single owned Add to focus')
+        button.focus()
+        self.page.wait_for_timeout(150)
+        self.audit.gate()
+        self.intact(transaction_guard)
+        if self.foreign():
+            raise W._Halt('request_blocked', 'an unaccounted request followed focusing Add')
+        if not button.evaluate('(e)=>e.isConnected&&e.ownerDocument.activeElement===e'):
+            raise W._Halt('refused', 'the owned Add did not retain focus')
+        return button
+
     def add(self, block_id: str, transaction_guard, retained=()):
         """The one native Add press, rechecked at dispatch."""
         audit = self.audit
         button = audit.frame.evaluate_handle(_ADD_NODE, block_id).as_element()
         if button is None:
             raise W._Halt("refused", "the section does not hold exactly its one Add")
+        if not retained:
+            button = self.focus_add(block_id, transaction_guard)
         guard = audit.frame.evaluate_handle(_ADD_GUARD_ON, [button, audit.document, audit.frame_address, ADD_BIND, transaction_guard, list(retained), self.add_caption])
         if not guard.evaluate("s => !!s"):
             raise W._Halt("refused", "another guard is already installed")
@@ -190,9 +207,10 @@ class _Create(W._Write):
             self.phase = "add"
             audit.result["presses"]["add"] += 1
             audit.result["editor_left_open"] = True
-            button.click(timeout=5000)
+            self.page.keyboard.press('Enter')
             if guard.evaluate("s => s.rejected.length"):
-                raise W._Halt("add_refused", "the Add press was refused at dispatch")
+                why = guard.evaluate('s=>s.rejected[0]')
+                raise W._Halt("add_refused", "the Add press was refused at dispatch: " + why)
             audit.wait(block_id, lambda b: b["editor"] is not None)
             self.page.wait_for_timeout(400)
         finally:
@@ -350,6 +368,14 @@ class _Append(_Create):
             current = audit.block(block_id)
             if current["problems"] or current["editor"] or audit.cards(current) != before or not current.get("add"):
                 raise W._Halt("refused", "the verified closed section changed before Add")
+            # Focus/scroll can update hover presentation on the last skill pill.
+            # Do it BEFORE retaining the exact closed-card markup, then activate
+            # the held Add with Enter so a moving pointer cannot hit a pill.
+            self.focus_add(block_id, guard)
+            self.unchanged(snapshot, block_id, 'before')
+            current = audit.block(block_id)
+            if current['problems'] or current['editor'] or audit.cards(current) != before:
+                raise W._Halt('refused', 'the records changed while Add was focused')
             for tile, *_ in before:
                 node = audit.pinned(block_id, tile)
                 delete = node.evaluate_handle("n => { const a = Element.prototype.querySelectorAll.call(n, 'button.apply-flow-profile-item-tile__delete-icon'); return a.length === 1 ? a[0] : null; }").as_element()

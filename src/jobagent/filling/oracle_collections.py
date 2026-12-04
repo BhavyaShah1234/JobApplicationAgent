@@ -97,6 +97,6 @@ def policy(entity):
             "append": operation(appender, True), "inspect": inspect}
 
 
-def fill_missing(page, facts, *, entity, posting, intent_dir, timeout_s=8):
+def fill_missing(page, facts, *, entity, posting, intent_dir, timeout_s=8, recover_refused=False):
     return X.fill_missing(page, facts, posting=posting, intent_dir=intent_dir,
-                          timeout_s=timeout_s, _policy=policy(entity))
+                          timeout_s=timeout_s, _policy=policy(entity), recover_refused=recover_refused)
