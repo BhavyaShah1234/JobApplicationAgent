@@ -49,11 +49,13 @@ COPY --from=uv /uv /uvx /usr/local/bin/
 WORKDIR /app
 
 # Dependencies first (cached layer), then the project itself.
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project --extra dev
 # System libraries Playwright expects for Chromium-family browsers (no browser download).
 RUN playwright install-deps chromium && rm -rf /var/lib/apt/lists/*
 
+# The README is the project's metadata, needed only to build the project: copied here so editing it reuses the dependency layers above.
+COPY README.md ./
 COPY src ./src
 COPY tests ./tests
 RUN uv sync --frozen --extra dev
