@@ -16,6 +16,10 @@ Result (JSON-serialisable)::
                              "problems": [str]}],
                  "problems": [str]}]}
 
+A block the portal declares empty (the captured optional Licenses section, or a required Education section holding only its own Add
+button) has ``records: []`` and ``empty_declared: true``; the Education one also describes that button under ``add``. This is a
+reading, not a permission: nothing here presses Add, and the application guard keeps blocking such an Education section.
+
 ``<action>``: ``{"count", "tag", "type", "type_attribute", "bind_matches", "overrides": [...], "owned_by_application_form",
 "disabled", "shown", "supported_type", "actionable_now"}``. ``count`` is how many such controls the record or footer holds; every other key describes
 the single one (absent unless count is 1). A hover-only control is counted although it is not ``shown``.
@@ -203,9 +207,11 @@ _MAP = r"""(binds) => {
     const holder = holders[0], form = up(holder, 'form.apply-flow__content-form');
     if (!form) problems.push('the records are not inside the application form');
     const lists = kids(holder, 'div.profile-item-list');
-    if (!lists.length && form && !entry.required && entity === 'Licenses and Certificates') {
-      // Captured optional-empty shape: no list/editor/record, only the owned Add
-      // button and empty native wrappers. This grants no action or licence claim.
+    const licences = !entry.required && entity === 'Licenses and Certificates';
+    const education = entry.required && entity === 'Education' && entry.region_label === 'Education Required';
+    if (!lists.length && form && (licences || education)) {
+      // Captured empty shapes (optional Licenses, required Education): no list/editor/record, only the owned Add
+      // button and empty native wrappers. This grants no action and states nothing about the candidate.
       const adds = all(holder, 'button.apply-flow-profile-item-tile__new-tile');
       const add = adds.length === 1 ? adds[0] : null;
       const bind = "enable: canAddProfileItem, attr: { id: addButtonId, 'data-qa': qaAttributeAdd, " +
@@ -219,11 +225,30 @@ _MAP = r"""(binds) => {
       const walker = Document.prototype.createTreeWalker.call(document, holder, NodeFilter.SHOW_TEXT);
       let outsideText = false;
       while (walker.nextNode()) if (flat(walker.currentNode.nodeValue) && (!add || !holds(add, walker.currentNode))) outsideText = true;
-      if (add && !unsupported && !outsideText && !all(block, 'article,form-builder,input,textarea,select,iframe').length &&
-          flat(attr(add, 'data-bind')) === bind && text(add) === 'Add License' &&
+      // the captured Education wrappers exactly: holder > div.profile-add-item (not disabled) > button > span, shown and
+      // enabled, with no other button in the block and no text anywhere else in the record region
+      let exact = true;
+      if (education) {
+        const wraps = kids(holder, '*'), wrap = wraps[0];
+        const inside = wraps.length === 1 && is(wrap, 'div.profile-add-item') && !marked(wrap, 'profile-add-item--disabled') &&
+          kids(wrap, '*').length === 1 && kids(wrap, '*')[0] === add && !!add && kids(add, '*').length === 1 &&
+          is(kids(add, '*')[0], 'span.button__label');
+        const reading = Document.prototype.createTreeWalker.call(document, regions[0], NodeFilter.SHOW_TEXT);
+        let stray = false;
+        while (reading.nextNode()) if (flat(reading.currentNode.nodeValue) && (!add || !holds(add, reading.currentNode))) stray = true;
+        exact = inside && !stray && all(block, 'button,[role=button],a[href],[contenteditable]').filter(n => !(
+                  tagOf.call(n) === 'A' && !attr(n, 'role') && holds(all(block, 'p.apply-flow-block__instructions')[0] || add, n)))
+                  .every(n => n === add) &&
+                shown(add) && !native(HTMLButtonElement, 'disabled', add) && attr(add, 'aria-disabled') !== 'true';
+      }
+      if (add && exact && !unsupported && !outsideText && !all(block, 'article,form-builder,input,textarea,select,iframe').length &&
+          flat(attr(add, 'data-bind')) === bind && text(add) === (licences ? 'Add License' : 'Add Education') &&
           native(HTMLButtonElement, 'type', add) === 'button' && native(HTMLButtonElement, 'form', add) === form &&
           !['form', 'formaction', 'formmethod', 'formtarget'].some(n => has(add, n))) {
         entry.empty_declared = true;
+        // description only: where the portal's own Add is; it is not an action this map offers or permits
+        if (education) entry.add = {caption: text(add), type: 'button', id: attr(add, 'id') || '', owned_by_application_form: true,
+                                    shown: true, disabled: false};
         continue;
       }
     }
