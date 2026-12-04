@@ -58,6 +58,21 @@ def test_education_batch_checks_and_closes_all_existing_degrees(page):
     assert page.evaluate('counts.edit')==page.evaluate('counts.cancel')==4
 
 
+def test_normal_flow_gives_remote_record_validation_a_bounded_network_budget(page,tmp_path,monkeypatch):
+    from test_oracle_record_writer import GOOD
+    serve(page,education_portal(models=GOOD),V.EDUCATION_MARKER)
+    seen=[]
+    def records(*args,**kwargs):
+        seen.append(kwargs)
+        return {'state':'blocked','reason':'synthetic stop before any action'}
+    monkeypatch.setattr(O,'fill_missing',records)
+    result=F.fill(page,{'_oracle_record_facts':facts(),'_jd':{'source_url':POSTING}}, {},
+                  {'out_dir':tmp_path},lambda message:None)
+    assert result['state']=='blocked' and len(seen)==1
+    assert seen[0]['timeout_s']==30
+    assert page.evaluate('counts.edit')==page.evaluate('counts.cancel')==0
+
+
 def test_skills_are_created_without_inventing_years_and_repeat_does_not_duplicate(page,tmp_path):
     serve(page,skills_portal(),V.SKILL_MARKER)
     source=facts(skills=['Python','SQL'])

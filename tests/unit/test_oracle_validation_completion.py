@@ -85,6 +85,27 @@ def test_settling_waits_for_the_validation_body_within_the_existing_budget(finis
         assert write.completed == [True] and write.verdict() == "validation_passed"
 
 
+@pytest.mark.parametrize('budget,arrives,expected', [(8, 90, 'unknown'), (30, 90, 'validation_passed'), (30, None, 'unknown')])
+def test_slow_validation_waits_within_budget_without_repeating_the_action(budget, arrives, expected):
+    req, reads, waits = request(), [], []
+    page = SimpleNamespace(url=URL)
+    write = W._Write(page, POSTING, budget)
+    write.phase = 'save'
+    response = reply(req, reads)
+    def pause(ms):
+        waits.append(ms)
+        if len(waits) == arrives:
+            write.answered(response)
+            write.finished(req)
+    page.wait_for_timeout = pause
+    write.seen(req)
+    write.settle()
+    assert write.verdict() == expected
+    assert len(write.requests) == 1
+    assert len(waits) <= budget * 10
+    assert reads == ([1] if expected == 'validation_passed' else [])
+
+
 @pytest.mark.parametrize("finishes,server,operation", [(True, "validation_passed", "validation_only"), (False, "unknown", "not_established")])
 def test_the_fallback_verdict_after_an_interruption_states_the_same_operation(monkeypatch, finishes, server, operation):
     reads, source = [], facts()

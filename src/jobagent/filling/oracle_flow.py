@@ -12,6 +12,11 @@ from .facts import compile_facts
 from jobagent.tools import forms
 
 
+# Remote validation can finish after the editor closes. Keep a bounded network
+# budget without repeating its action or treating a missing response as success.
+RECORD_RESPONSE_TIMEOUT_S = 30
+
+
 _HOLD = r"""() => {
  const blocks=[...document.querySelectorAll('apply-flow-block')].filter(b=>b.querySelector('.standard-apply-flow-profile-item'));
  const shape=b=>[...b.querySelectorAll('article.apply-flow-profile-item-tile')].map(n=>[
@@ -117,7 +122,7 @@ def fill(page, ctx, files, env, log):
         writer = oracle_experience_writer if entity == 'experience' else oracle_collections
         extra = {} if entity == 'experience' else {'entity': entity}
         result = writer.fill_missing(page, facts, posting=posting, intent_dir=out/'oracle-intents'/entity,
-                                     recover_refused=True, **extra)
+                                     timeout_s=RECORD_RESPONSE_TIMEOUT_S, recover_refused=True, **extra)
         results.append({'entity': title, **result})
         (out/'oracle-collections.json').write_text(json.dumps(results, indent=2))
         if result['state'] != 'all_source_records_matched_closed':
