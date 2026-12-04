@@ -153,7 +153,7 @@ class _Write:
         self.audit = C._Audit(page, posting, timeout_s)
         self.audit.result["presses"]["save"] = 0
         self.page, self.posting, self.phase = page, posting, "edit"
-        self.requests, self.objects, self.responses = [], [], []
+        self.requests, self.objects, self.responses, self.completed = [], [], [], []
         self.backend = None
 
     # passive record of every non-read request of the whole transaction, also outside the short press windows
@@ -174,6 +174,7 @@ class _Write:
         self.requests.append(entry)
         self.objects.append(request)
         self.responses.append(None)
+        self.completed.append(False)
         if C._external_telemetry(request, hints, self.posting):
             entry["classification"] = "external_telemetry"
         elif _operation(entry, hints) or _validation_operation(entry, hints):
@@ -189,6 +190,17 @@ class _Write:
             if response.request == request:
                 entry["status"] = response.status
                 self.responses[index] = response
+
+    def finished(self, done):
+        """The request's response body has fully arrived. Only a flag: nothing is read inside the callback."""
+        for index, request in enumerate(self.objects):
+            if done == request:
+                self.completed[index] = True
+
+    def unfinished_validation(self, entry) -> bool:
+        """Whether this tracked validation is still waiting for its response body."""
+        index = next(i for i, r in enumerate(self.requests) if r is entry)
+        return entry.get("classification") == "education_validation" and not self.completed[index] and not entry["failed"]
 
     def broke(self, failed):
         for request, entry in zip(self.objects, self.requests):
@@ -215,7 +227,7 @@ class _Write:
                 return "unknown"
             entry = validations[0]
             response = self.responses[next(i for i, r in enumerate(self.requests) if r is entry)]
-            if response is None:
+            if response is None or self.unfinished_validation(entry):       # an unfinished body is never read: that could not end
                 return "unknown"
             try:
                 verdict = oracle_validation.classify_education(entry.get("validation_mode"), entry["status"], response.text())
@@ -233,7 +245,7 @@ class _Write:
     def settle(self):
         until, quiet, count = self.audit.timeout_s * 10, 0, -1
         for _ in range(int(until)):
-            pending = [r for r in self.foreign() if r["status"] is None and not r["failed"]]
+            pending = [r for r in self.foreign() if r["status"] is None and not r["failed"] or self.unfinished_validation(r)]
             quiet = quiet + 1 if not pending and len(self.requests) == count else 0
             count = len(self.requests)
             if quiet >= 10:
@@ -466,6 +478,7 @@ def correct(page, facts, *, posting: str, tile_id: str, source_record: str, time
     write = _Write(page, posting, timeout_s)
     page.on("request", write.seen)
     page.on("response", write.answered)
+    page.on("requestfinished", write.finished)
     page.on("requestfailed", write.broke)
     try:
         write.run(facts, tile_id, source_record, result, save_matching=save_matching)
@@ -479,11 +492,14 @@ def correct(page, facts, *, posting: str, tile_id: str, source_record: str, time
     finally:
         page.remove_listener("request", write.seen)
         page.remove_listener("response", write.answered)
+        page.remove_listener("requestfinished", write.finished)
         page.remove_listener("requestfailed", write.broke)
         if write.backend is not None:
             write.backend.close()
         if write.audit.result["presses"]["save"] and result["server"] == "not_observed":
             result["server"] = write.verdict()
+            if result["server"] == "validation_passed":
+                result["server_operation"] = "validation_only"
         result["presses"] = dict(write.audit.result["presses"])
         result["editor_left_open"] = write.audit.result["editor_left_open"]
         result["submit_attempts"] += write.audit.result["submit_attempts"]

@@ -25,6 +25,7 @@ def test_validation_is_bound_to_its_request_mode_status_and_exact_response(mode,
     req=SimpleNamespace(method='POST',resource_type='fetch',url=URL.split('/en/')[0]+'/hcmRestApi/resources/latest/recruitingCECandidateEducationItems',headers=headers,post_data='{}')
     writer=W._Write(SimpleNamespace(url=URL),POSTING,2);writer.phase='save';writer.seen(req)
     writer.answered(SimpleNamespace(request=req,status=status,text=lambda:text))
+    writer.finished(req)
     assert writer.verdict()==expected
     assert text not in json.dumps(writer.requests)
 
@@ -35,6 +36,7 @@ def test_another_requests_marker_cannot_complete_this_validation():
     mine,other=request(),request();other.post_data='{"Different":true}'
     writer=W._Write(SimpleNamespace(url=URL),POSTING,2);writer.phase='save';writer.seen(mine)
     writer.answered(SimpleNamespace(request=other,status=400,text=lambda:EDUCATION_SUCCESS))
+    writer.finished(other)
     assert writer.verdict()=='unknown'
 
 
@@ -85,10 +87,11 @@ def test_a_marker_cannot_expand_origin_operation_or_body_authority(change):
     response.text=body
     def validate():
         writer.answered(response)  # a response pumped during the DOM-origin check
+        writer.finished(req)
         assert not calls
         return True
     writer.backend=SimpleNamespace(origin='https://valid.fa.oraclecloud.com',valid=validate)
-    writer.seen(req);writer.answered(response)
+    writer.seen(req);writer.answered(response);writer.finished(req)
     assert not calls and writer.verdict()=='unknown'
     assert calls==(['read'] if change=='unreadable' else [])
     assert 'PRIVATE-ERROR' not in json.dumps(writer.requests)
