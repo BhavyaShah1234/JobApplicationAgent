@@ -290,14 +290,25 @@ class _Write:
         """The audit's own Edit press. Its halt is lifted only when everything it saw was an accepted draft or telemetry."""
         audit = self.audit
         sent, seen = len(self.requests), len(audit.result["requests"])
-        editor, halt = audit.open_editor(block_id, tile_id, before)
+        presses = audit.result['presses']['edit']
+        try:
+            editor, halt = audit.open_editor(block_id, tile_id, before)
+        except C._Stop as stop:
+            # Focusing the button can coincide with Oracle's timed draft save.
+            # This particular stop occurs BEFORE Enter. Wait for our own fully
+            # bound draft, then rebind/recheck the action once, without replaying
+            # any Edit. Unknown requests and failed/pending drafts still stop.
+            if (str(stop) != 'focusing the Edit sent a request other than a read; Enter was not pressed' or
+                    audit.result['presses']['edit'] != presses):
+                raise
+            self.intact(guard)
+            if not self.only_completed_drafts(sent, seen):
+                raise
+            editor, halt = audit.open_editor(block_id, tile_id, before)
         if not halt:
             return editor, halt
         self.intact(guard)                                                       # waits for the drafts, then rechecks the hold
-        mine = [r for r in self.requests[sent:] if r.get("classification") != "external_telemetry"]
-        watched = [r for r in audit.result["requests"][seen:] if r.get("classification") != "external_telemetry"]
-        if (not mine or any(r.get("classification") != "application_draft" or self._state_of(r) != "accepted" for r in mine) or
-                len(watched) > len(mine) or any(r["method"] != "PATCH" for r in watched)):
+        if not self.only_completed_drafts(sent, seen):
             return editor, halt
         audit.gate()
         editor = audit.block(block_id)["editor"]
@@ -306,6 +317,13 @@ class _Write:
         audit.pinned(block_id, tile_id)
         audit.settled = len(audit.result["requests"])
         return editor, ""
+
+    def only_completed_drafts(self, sent, seen):
+        audit = self.audit
+        mine = [r for r in self.requests[sent:] if r.get("classification") != "external_telemetry"]
+        watched = [r for r in audit.result["requests"][seen:] if r.get("classification") != "external_telemetry"]
+        return bool(mine and all(r.get('classification') == 'application_draft' and self._state_of(r) == 'accepted' for r in mine)
+                    and len(watched) <= len(mine) and all(r['method'] == 'PATCH' for r in watched))
 
     def answered(self, response):
         for index, (request, entry) in enumerate(zip(self.objects, self.requests)):
