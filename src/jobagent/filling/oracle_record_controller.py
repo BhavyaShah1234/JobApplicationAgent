@@ -92,6 +92,21 @@ _ACTION_CHECK = r"""s => {
         builders.length!==1 || builders[0]!==editor || cancels.length!==1 || cancels[0]!==button)
       return 'the editor or its ' + named + ' was replaced';
     if ((__FINGERPRINT__)(editor)!==fingerprint) return 'the editor values changed before ' + named;
+    if (kind==='cancel') {
+      // The portal REMOVES a record it still holds as new when its editor is cancelled, and labels that editor's Save with the Add
+      // caption. Only one authored, visible Save reading exactly "Save" lets Cancel through. This is a reason to refuse, never proof.
+      const saves=all(block,'button.save-btn');
+      const own=all(block,'div.standard-apply-flow-profile-item > div.profile-item-footer > div.app-dialog__buttons-bar > button.save-btn');
+      const save=saves.length===1 && own.length===1 && saves[0]===own[0] ? own[0] : null;
+      const plain=!!save && save instanceof HTMLButtonElement &&
+        (attr(save,'data-bind')||'').replace(/\s+/g,' ').trim()==='click: save, disable: isValidationInProgress' &&
+        Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype,'form').get.call(save)===form &&
+        (attr(save,'type')==='button' || attr(save,'type')===null) &&
+        !['form','formaction','formmethod','formtarget'].some(n=>Element.prototype.hasAttribute.call(save,n)) &&
+        Element.prototype.getClientRects.call(save).length>0 && getComputedStyle(save).visibility==='visible' &&
+        (Object.getOwnPropertyDescriptor(Node.prototype,'textContent').get.call(save)||'').replace(/\s+/g,' ').trim()==='Save';
+      if (!plain) return 'the editor does not offer one plain Save; Cancel could remove a new record';
+    }
   }
   return '';
 }""".replace('__FINGERPRINT__', _EDITOR_FINGERPRINT)
