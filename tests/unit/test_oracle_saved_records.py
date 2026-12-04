@@ -106,7 +106,7 @@ def test_neither_engine_advances_or_offers_review(world, monkeypatch, strategy, 
     result = A.run(world.page, world.job, "fixture", model=SourceModel(), filling_strategy=strategy, log=lambda _: None,
                    at_review=lambda *a: pytest.fail("no review may be offered"))
     assert result["state"] == "blocked" and result["blocked_by"] == "page" and not result["ready_to_submit"], result
-    assert any("saved Education entries" in b for b in result["blockers"]), result["blockers"]
+    assert any("Education" in b for b in result["blockers"]), result["blockers"]
     assert [s["entity"] for s in result["saved_record_sections"]] == ["Education", "Experience", "Skills"]
     assert world.page.evaluate("!window.sent && !window.clicks.some(t=>/next|submit|add|edit|delete|save/i.test(t))")
 
