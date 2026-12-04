@@ -1,4 +1,5 @@
 """Independent adversarial transaction checks for the off-default Oracle writer."""
+import pytest
 from test_oracle_record_writer import browser, portal, run  # noqa: F401
 
 
@@ -74,3 +75,42 @@ def test_a_radio_that_updates_checked_state_asynchronously_is_not_clicked_again(
     result, _ = run(html.replace(old, new))
     assert result['state'] == 'saved_reopen_matched_editor_open', result
     assert result['presses']['save'] == 1 and result['ui_readback'] == 'matched_on_reopen', result
+
+
+BACKEND = 'https://fixture.fa.us2.oraclecloud.com'
+
+
+def declared(html, api=BACKEND, fa=BACKEND):
+    base = ('<base href="/en/sites/s" data-apibaseurl="'+api+'" data-fahosturl="'+fa+
+            '" data-vanitybaseurl="https://careers.fixture.test/">')
+    return html.replace('<!doctype html>', '<!doctype html>'+base, 1)
+
+
+def test_only_the_current_declared_separate_backend_can_supply_save_status(run):
+    result, _ = run(declared(portal(mode=BACKEND)))
+    assert result['backend_origin'] == BACKEND and result['server'] == 'http_2xx', result
+    assert result['state'] == 'saved_reopen_matched_editor_open' and result['presses']['save'] == 1, result
+
+
+def test_another_oracle_tenant_is_unknown_even_with_a_valid_declaration(run):
+    result, _ = run(declared(portal(mode='https://other.fa.us2.oraclecloud.com')))
+    assert result['backend_origin'] == BACKEND and result['server'] == 'unknown', result
+    assert result['state'] == 'save_response_unknown' and result['presses']['edit'] == 1, result
+
+
+def test_malformed_backend_declaration_refuses_all_actions(run):
+    result, _ = run(declared(portal(), fa='https://other.fa.us2.oraclecloud.com'))
+    assert result['state'] == 'refused' and result['presses'] == {'edit':0,'save':0,'cancel':0}, result
+
+
+@pytest.mark.parametrize('when', ['input', 'save'])
+def test_changing_the_declared_backend_stops_additional_actions(run, when):
+    event = 'input' if when=='input' else 'click'
+    condition = "e.target.name==='major'" if when=='input' else "e.target.matches('.save-btn')"
+    html = declared(portal(mode=BACKEND))
+    html = append_script(html, "document.addEventListener('"+event+"',e=>{if("+condition+") "
+        "document.querySelector('base').setAttribute('data-apibaseurl','https://other.fa.us2.oraclecloud.com');},true);")
+    result, _ = run(html)
+    assert result['state'] == 'backend_changed', result
+    assert result['presses']['save'] == (1 if when=='save' else 0), result
+    assert result['ui_readback'] != 'matched_on_reopen', result

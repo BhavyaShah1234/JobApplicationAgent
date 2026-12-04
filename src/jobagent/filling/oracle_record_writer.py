@@ -16,7 +16,8 @@ from dataclasses import replace
 
 from jobagent.filling import oracle_record_controller as C
 from jobagent.filling.facts import Fact
-from jobagent.tools import forms
+from jobagent.tools import forms, oracle_backend
+from jobagent.tools.portal_receipts import origin_of
 
 KEYS = {role: key for key, role in C.EDITOR_KEYS["education"].items()}
 ORDER = ("school", "degree", "field", "gpa", "graduated", "latest")
@@ -142,6 +143,7 @@ class _Write:
         self.audit.result["presses"]["save"] = 0
         self.page, self.posting, self.phase = page, posting, "edit"
         self.requests, self.objects = [], []
+        self.backend = None
 
     # passive record of every non-read request of the whole transaction, also outside the short press windows
     def seen(self, request):
@@ -152,9 +154,13 @@ class _Write:
                  "body_keys": C._body_keys(request), **hints, "status": None, "failed": False}
         if C._external_telemetry(request, hints, self.posting):
             entry["classification"] = "external_telemetry"
-        # Only the page's own origin: a separate backend host is not accepted until the page's own declaration of it is mapped.
-        elif entry["origin"] == C._shape(self.page.url)["origin"] and _operation(entry, hints):
-            entry["classification"] = "education_items"
+        elif _operation(entry, hints):
+            # The exact API base is read and held from this document, never
+            # inferred from a request, an asset URL or an Oraclecloud wildcard.
+            expected = self.backend.origin if self.backend is not None else origin_of(self.page.url)
+            current = self.backend is None or self.backend.valid()
+            if current and origin_of(request.url) == expected:
+                entry["classification"] = "education_items"
         self.requests.append(entry)
         self.objects.append(request)
 
@@ -229,6 +235,8 @@ class _Write:
             ok = False
         if not ok:
             raise _Halt("guard_failed", "a form submission was attempted, or the submit hold was lost; nothing more is done")
+        if self.backend is not None and not self.backend.valid():
+            raise _Halt("backend_changed", "the pinned API-base declaration changed; nothing more is done")
 
     def reading(self, editor, record, is_latest, result, records, source_record):
         values, unreadable = C.readback("education", editor["fields"])
@@ -271,6 +279,11 @@ class _Write:
         if any(card[0] != tile_id and _could_be(card, record, others) for card in before):
             raise _Halt("ambiguous_cards", "another card in this section could be the same study; nothing is pressed")
         invalid_card = next(r["invalid"] for r in blocks[0]["records"] if r["tile_id"] == tile_id)
+        try:
+            self.backend = oracle_backend.bind(audit.frame, self.posting)
+        except oracle_backend.Error:
+            raise _Halt("refused", "the page's API-base declaration is malformed or does not belong to this application") from None
+        result["backend_origin"] = self.backend.origin if self.backend is not None else None
         guard = audit.frame.evaluate_handle(_HOLD_ON)
         if not guard.evaluate("s => !!s"):
             raise _Halt("refused", "another guard is already installed")
@@ -379,7 +392,7 @@ def correct(page, facts, *, posting: str, tile_id: str, source_record: str, time
     """Correct the education card `tile_id` to the source record `source_record`; neither id grants anything by itself.
 
     Returns a private result: ``state`` is one of needs_source, refused, ambiguous_cards, matching_editor_open, entry_failed,
-    request_blocked, guard_failed, save_not_accepted, save_response_failed, save_response_unknown, saved_unverified,
+    request_blocked, guard_failed, backend_changed, save_not_accepted, save_response_failed, save_response_unknown, saved_unverified,
     readback_mismatch, readback_matched_but_request_followed, saved_reopen_matched_editor_open, save_outcome_unknown or stopped.
     ``server`` (HTTP statuses of the Save) is not_observed, none_observed, http_2xx, failed or unknown. ``server_operation`` and
     ``persistence`` are always not_established. Save is pressed at most once per call; Cancel never.
@@ -417,6 +430,8 @@ def correct(page, facts, *, posting: str, tile_id: str, source_record: str, time
         page.remove_listener("request", write.seen)
         page.remove_listener("response", write.answered)
         page.remove_listener("requestfailed", write.broke)
+        if write.backend is not None:
+            write.backend.close()
         if write.audit.result["presses"]["save"] and result["server"] == "not_observed":
             result["server"] = write.verdict()
         result["presses"] = dict(write.audit.result["presses"])
