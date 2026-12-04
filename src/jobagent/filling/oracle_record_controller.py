@@ -1,0 +1,661 @@
+"""Audit Oracle's saved Education / Experience / Skills records against the candidate's source records. AUDIT ONLY, not wired.
+
+For each saved record it presses that record's own Edit, reads the editor through `oracle_record_view`, and presses that editor's own
+Cancel. It never types, saves, adds, deletes, advances or submits, calls no framework code and fetches nothing. Both presses are the
+portal's submit-typed buttons, so each runs under a guard that cancels any form submission and records the attempt.
+
+`audit()` returns what it saw: readings, differences, unknowns, blockers and every non-GET request seen around its presses. The result
+describes that moment in that document. Nothing here accepts a result, a receipt or a flag as permission, and `trusted` only means this
+one run saw no reason to doubt: a caller that wants to rely on records has to audit again.
+"""
+import calendar
+import hashlib
+import json
+import re
+import time
+from contextlib import contextmanager
+from types import SimpleNamespace
+from urllib.parse import parse_qsl, urlsplit
+
+from jobagent.filling import oracle_record_view, sdk_records
+from jobagent.tools import application_handoff, challenge, forms
+
+SECTIONS = {"Education": "education", "Experience": "experience"}
+EDITOR_KEYS = {
+    "experience": {"employerName": "company", "jobTitle": "title", "startDate": "start", "endDate": "end", "currentJobFlag": "current"},
+    "education": {"educationalEstablishment": "school", "contentItemId": "degree", "major": "field", "gpa": "gpa",
+                  "graduatedFlag": "graduated", "trmnlDegDiscpFlag": "latest"},
+}
+_YES, _NO = {"yes", "true", "checked", "y"}, {"no", "false", "unchecked", "n"}
+_DIALOGS = "dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]"
+
+_NODE = r"""([blockId, tileId, kind]) => {
+  const all = (n, s) => [...(n === document ? Document.prototype.querySelectorAll : Element.prototype.querySelectorAll).call(n, s)];
+  const attr = (e, n) => Element.prototype.getAttribute.call(e, n);
+  const blocks = all(document, 'apply-flow-block').filter(b => attr(b, 'id') === blockId);
+  if (blocks.length !== 1) return null;
+  if (kind === 'cancel') {
+    const found = all(blocks[0], 'div.standard-apply-flow-profile-item > div.profile-item-footer > div.app-dialog__buttons-bar > button.cancel-btn');
+    return found.length === 1 ? found[0] : null;
+  }
+  if (kind === 'editor') {
+    const found = all(blocks[0], 'div.standard-apply-flow-profile-item > div.profile-item-content > div.profile-item-content--form > form-builder');
+    return found.length === 1 ? found[0] : null;
+  }
+  const tiles = all(blocks[0], 'article.apply-flow-profile-item-tile').filter(a => attr(a, 'id') === tileId);
+  if (tiles.length !== 1) return null;
+  if (kind === 'tile') return tiles[0];
+  const edit = all(tiles[0], 'button.apply-flow-profile-item-tile__edit-item-icon');
+  return edit.length === 1 ? edit[0] : null;
+}"""
+
+_EDITOR_FINGERPRINT = r"""e => JSON.stringify([...e.querySelectorAll('input,textarea,select,[role=radio]')].map(c =>
+  [c.tagName,c.id,c.getAttribute('name'),c.getAttribute('type'),c.value??null,!!c.checked,!!c.disabled,c.getAttribute('aria-checked')]))"""
+
+_ACTION_CHECK = r"""s => {
+  const [button, card, editor, doc, address, kind, expectedBind, expectedType, fingerprint] = s;
+  const attr = (e,n) => Element.prototype.getAttribute.call(e,n);
+  const all = (e,q) => [...Element.prototype.querySelectorAll.call(e,q)];
+  const up = (e,q) => Element.prototype.closest.call(e,q);
+  if (document !== doc || location.href !== address || !button.isConnected || !card.isConnected)
+    return 'the document or owned action changed';
+  const form = up(card,'form.apply-flow__content-form'), block = up(card,'apply-flow-block');
+  if (!form || !block || Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype,'form').get.call(button) !== form)
+    return 'the action left its application form';
+  const bind=(attr(button,'data-bind')||'').replace(/\s+/g,' ').trim();
+  const known=kind==='edit'?'click: $parent.editProfileItem.bind($parent)':
+    'click: cancel, event: { mousedown: preventBlurOnCancel }, clickBubble: false';
+  const editLabel=", i18nAttr: {'title': 'candidate-self-service.communication-channel.edit', 'aria-label' : {key: 'candidate-self-service.communication-channel.edit'}}";
+  const authored=kind==='edit'?(bind===known||bind===known+editLabel):bind===known;
+  const type=Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype,'type').get.call(button);
+  if (!authored || !(type==='button'||(type==='submit'&&attr(button,'type')===null)) ||
+      ['form','formaction','formmethod','formtarget'].some(n=>Element.prototype.hasAttribute.call(button,n)) ||
+      attr(button,'type') !== expectedType || bind !== expectedBind ||
+      Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype,'disabled').get.call(button) || attr(button,'aria-disabled')==='true')
+    return 'the action binding, type or state changed';
+  if (kind==='edit') {
+    if (!Node.prototype.contains.call(card,button) ||
+        all(card,'button.apply-flow-profile-item-tile__edit-item-icon').length!==1 ||
+        all(card,'button.apply-flow-profile-item-tile__edit-item-icon')[0]!==button)
+      return 'the Edit left its own card';
+  } else {
+    const active=all(block,'article.apply-flow-profile-item-tile--active');
+    const builders=all(block,'div.standard-apply-flow-profile-item > div.profile-item-content > div.profile-item-content--form > form-builder');
+    const cancels=all(block,'div.standard-apply-flow-profile-item > div.profile-item-footer > div.app-dialog__buttons-bar > button.cancel-btn');
+    if (!editor || !editor.isConnected || active.length!==1 || active[0]!==card ||
+        builders.length!==1 || builders[0]!==editor || cancels.length!==1 || cancels[0]!==button)
+      return 'the editor or its Cancel was replaced';
+    if ((__FINGERPRINT__)(editor)!==fingerprint) return 'the editor values changed before Cancel';
+  }
+  return '';
+}""".replace('__FINGERPRINT__', _EDITOR_FINGERPRINT)
+
+_GUARD_ON = r"""spec => {
+  const w = window, proto = HTMLFormElement.prototype;
+  if (w.__jobagentRecordGuard) return null;
+  const check = (__CHECK__);
+  const state = {attempts: [], rejected: [], submit: proto.submit, request: proto.requestSubmit};
+  state.check = () => check(spec);
+  state.listener = e => { e.preventDefault(); e.stopImmediatePropagation(); state.attempts.push('submit event'); };
+  state.before = e => {
+    const why = state.check();
+    if (why || !e.composedPath().includes(spec[0])) {
+      e.preventDefault(); e.stopImmediatePropagation(); state.rejected.push(why || 'another action received the click');
+    }
+  };
+  w.addEventListener('submit', state.listener, true);
+  for (const name of ['pointerdown','mousedown','click']) w.addEventListener(name,state.before,true);
+  state.ownSubmit = function () { state.attempts.push('form.submit'); };
+  state.ownRequest = function () { state.attempts.push('form.requestSubmit'); };
+  proto.submit = state.ownSubmit; proto.requestSubmit = state.ownRequest;
+  w.__jobagentRecordGuard = state;
+  return state;
+}""".replace('__CHECK__', _ACTION_CHECK)
+_GUARD_OFF = r"""s => {
+  const w = window;
+  if (!s) return {attempts:[],rejected:[],intact:false};
+  const proto = HTMLFormElement.prototype;
+  const intact=w.__jobagentRecordGuard===s && proto.submit===s.ownSubmit && proto.requestSubmit===s.ownRequest;
+  w.removeEventListener('submit', s.listener, true);
+  for (const name of ['pointerdown','mousedown','click']) w.removeEventListener(name,s.before,true);
+  if (proto.submit===s.ownSubmit) proto.submit=s.submit;
+  if (proto.requestSubmit===s.ownRequest) proto.requestSubmit=s.request;
+  if (w.__jobagentRecordGuard===s) delete w.__jobagentRecordGuard;
+  return {attempts:s.attempts,rejected:s.rejected,intact};
+}"""
+
+
+# --- the source records -------------------------------------------------------------------------------------------------------------
+
+def _text(value) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip()).casefold()
+
+
+def _same(shown, fact) -> bool:
+    """Exactly the sourced wording (or one of that record's own declared variants)."""
+    return fact is not None and _text(shown) in {_text(v) for v in [fact.value, *fact.variants] if _text(v)}
+
+
+def _degree_same(shown, fact) -> bool:
+    """Recognise an authored abbreviation/name wrapper, without equating different awards."""
+    if _same(shown, fact):
+        return True
+    match = re.fullmatch(r"([A-Za-z][A-Za-z.]{0,7})\s*-\s*(.+)", str(shown).strip())
+    if not match:
+        return False
+    code = match[1].replace('.', '').casefold()
+    words = [w.casefold() for w in re.findall(r"[A-Za-z]+", match[2]) if w.casefold() not in {'of', 'the', 'and', 'in'}]
+
+    def prefixes(left, remaining):
+        if not remaining:
+            return not left
+        return any(left.startswith(remaining[0][:n]) and prefixes(left[n:], remaining[1:])
+                   for n in range(1, min(len(left), len(remaining[0])) + 1))
+    # MS/MA must distinguish Science/Arts; an arbitrary subsequence of the
+    # whole name would incorrectly find the S of "Master" in Master of Arts.
+    return bool(words and len(words) <= 6 and prefixes(code, words) and
+                (_same(match[2], fact) or _same(match[1], fact)))
+
+
+def _month(value) -> str | None:
+    return forms.month_of(str(value or "")) or sdk_records._month(value) if str(value or "").strip() else None
+
+
+def source_records(facts, entity: str) -> tuple[dict, list[str]]:
+    """({record id: {role: Fact, "_authority", "_also": [record ids]}}, problems) for 'education' or 'experience', through the same
+    compiled-record contract the other record controllers use. A resume record that states the same job or study as an owner record,
+    without contradicting it, is the same record; contradicting or repeated records stay separate (and so stay ambiguous)."""
+    records, problems = {}, []
+    grouped = sdk_records.history_records(facts, entity)
+    for record_id, row in grouped.items():
+        entry, authority = {}, "owner"
+        for role, found in row.items():
+            if role == "note":
+                continue
+            if len(found) != 1 or found[0].instructions:
+                problems.append(f"{record_id}: the source {role} is not one plain value")
+                continue
+            entry[role] = found[0]
+        for role, authorities in (("gpa", {"owner", "resume"}), ("graduated", {"owner"})):
+            extra = [f for f in facts if f.id.rpartition("/")[0] == record_id and not f.record
+                     and role in {_text(a) for a in f.aliases} and f.authority in authorities]
+            if len(extra) == 1 and not extra[0].instructions:
+                entry[role] = extra[0]
+            elif extra:
+                problems.append(f"{record_id}: the source {role} is not one plain owner value")
+        start, end, current = entry.get("start"), entry.get("end"), entry.get("current")
+        if current is not None and _text(current.value):
+            stated = _text(current.value)
+            if stated not in _YES | _NO or end is None or (stated in _YES) != (_text(end.value) in sdk_records.ONGOING):
+                problems.append(f"{record_id}: the source current flag contradicts or cannot establish its end date")
+        if start is not None and end is not None:
+            a, b = _month(start.value), _month(end.value)
+            if a and b and a > b:
+                problems.append(f"{record_id}: the source start is after its end")
+        if any(f.authority == "resume" for f in entry.values()):
+            authority = "resume"
+        records[record_id] = {**entry, "_authority": authority, "_also": []}
+    identity = ("company", "title", "start") if entity == "experience" else ("school", "degree", "field")
+
+    def agrees(a, b):
+        shared = [r for r in a if r in b and not r.startswith("_")]
+        return all((_month(a[r].value) == _month(b[r].value)) if r in ("start", "end") and _month(a[r].value) else
+                   _text(a[r].value) == _text(b[r].value) for r in shared) and all(r in a and r in b for r in identity if r in a or r in b)
+    for resume_id in [i for i, r in records.items() if r["_authority"] == "resume"]:
+        twins = [i for i, r in records.items() if r["_authority"] == "owner" and agrees(r, records[resume_id])]
+        if len(twins) == 1:
+            records[twins[0]]["_also"].append(resume_id)
+            del records[resume_id]
+    return records, problems
+
+
+def allowed_skills(facts) -> set[str] | None:
+    """The skill names the candidate's own or resume records list; None when no such list exists."""
+    names, found = set(), False
+    for fact in facts:
+        if not fact.record or fact.authority not in ("owner", "resume") or "skills" not in {_text(a) for a in fact.aliases}:
+            continue
+        try:
+            value = json.loads(fact.value)
+        except ValueError:
+            continue
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            found = True
+            names |= {_text(v) for v in value if _text(v)}
+    return names if found else None
+
+
+def _latest(records) -> str | None:
+    """The one education record that is provably the most recent, from every record's own end date; None when that is not settled."""
+    ends = {}
+    for ident, row in records.items():
+        end = row.get("end")
+        if end is None:
+            return None
+        key = "9999-99" if _text(end.value) in sdk_records.ONGOING else _month(end.value)
+        if key is None:
+            return None
+        ends[ident] = key
+    if not ends:
+        return None
+    top = max(ends.values())
+    holders = [i for i, k in ends.items() if k == top]
+    return holders[0] if len(holders) == 1 else None
+
+
+# --- reading an editor ----------------------------------------------------------------------------------------------------------------
+
+def _pair(field) -> str:
+    """'MM/YYYY' of a month and year pair; '' when both are blank; '?' when it is not a readable month and year."""
+    parts = {p["part"]: p["value"].strip() for p in field.get("parts", [])}
+    month, year = parts.get("month", ""), parts.get("year", "")
+    if not month and not year:
+        return ""
+    names = {n.casefold(): i for i, n in enumerate(calendar.month_name) if n}
+    names.update({n.casefold(): i for i, n in enumerate(calendar.month_abbr) if n})
+    number = int(month) if month.isdigit() else names.get(month.casefold().rstrip("."), 0)
+    return f"{number:02d}/{year}" if 1 <= number <= 12 and re.fullmatch(r"\d{4}", year) else "?"
+
+
+def readback(entity: str, fields: list) -> tuple[dict, list[str]]:
+    """({role: shown value}, unknown editor fields) from the mapper's editor fields."""
+    values, unknown = {}, []
+    for field in fields:
+        role = EDITOR_KEYS[entity].get(field.get("key"))
+        if role is None:
+            unknown.append(f"unrecognised editor field {field.get('key')!r}")
+        elif field["kind"] == "month_year":
+            values[role] = _pair(field)
+        elif field["kind"] == "checkbox":
+            values[role] = "checked" if field.get("checked") else ""
+        else:
+            values[role] = field.get("value", "")
+        if role is not None and field.get("required") and (not values.get(role) or values.get(role) == "?"):
+            unknown.append(f"required editor field {field.get('label') or role} is empty or unreadable")
+    return values, unknown
+
+
+def compare(entity: str, values: dict, record: dict, latest: bool | None) -> tuple[list, list]:
+    """(differences, unknown roles) between one editor reading and one source record, over the roles this form shows."""
+    differences, unknown = [], []
+
+    def differs(role, expected):
+        differences.append({"role": role, "shown": values.get(role, ""), "expected": expected})
+    required = ("company", "title", "start", "current") if entity == "experience" else ("school", "degree", "field", "graduated", "latest")
+    unknown += [f"the editor does not show {role}" for role in required if role not in values]
+    if entity == "experience":
+        end = record.get("end")
+        ongoing = end is not None and _text(end.value) in sdk_records.ONGOING
+        for role in ("company", "title"):
+            if role in values and not _same(values[role], record.get(role)):
+                differs(role, record[role].value if role in record else "")
+        for role in ("start", "end"):
+            if role == "end" and ongoing:
+                if values.get("end", "") != "":
+                    differs("end", "")
+                continue
+            fact = record.get(role)
+            want = _month(fact.value) if fact else None
+            if want is None:
+                unknown.append(f"the source {role} does not state a month and year")
+                continue
+            if role not in values:
+                differs(role, want[5:] + "/" + want[:4])
+            elif not sdk_records.holds(role, values[role], want[5:] + "/" + want[:4]):
+                differs(role, want[5:] + "/" + want[:4])
+        if "current" in values and (values["current"] == "checked") != ongoing:
+            differs("current", "checked" if ongoing else "")
+        return differences, unknown
+    for role in ("school", "degree", "field"):
+        if role not in values:
+            continue
+        if role not in record:
+            if values[role].strip():
+                unknown.append(f"no source {role} for the shown value")
+        elif not (_degree_same(values[role], record[role]) if role == 'degree' else _same(values[role], record[role])):
+            differs(role, record[role].value)
+    if "gpa" in values:
+        fact, shown = record.get("gpa"), values["gpa"].strip()
+        if fact is None or not str(fact.value).strip():
+            if shown:
+                unknown.append("no source GPA for the shown value")
+        elif not shown:
+            differs("gpa", fact.value)
+        else:
+            try:
+                equal = float(shown) == float(fact.value)
+            except ValueError:
+                equal = _same(shown, fact)
+            if not equal:
+                differs("gpa", fact.value)
+    if "graduated" in values:
+        fact = record.get("graduated")
+        if fact is None or _text(fact.value) not in _YES | _NO:
+            unknown.append("whether this study was completed is not an explicit owner statement")
+        elif (values["graduated"] == "checked") != (_text(fact.value) in _YES):
+            differs("graduated", "checked" if _text(fact.value) in _YES else "")
+    if "latest" in values:
+        if latest is None:
+            unknown.append("which study is most recent is not settled by the source dates")
+        elif _text(values["latest"]) != ("yes" if latest else "no"):
+            differs("latest", "Yes" if latest else "No")
+    return differences, unknown
+
+
+def _identifies(entity: str, values: dict, record: dict) -> bool:
+    if entity == "experience":
+        start = record.get("start")
+        want = _month(start.value) if start else None
+        return (_same(values.get("company"), record.get("company")) and _same(values.get("title"), record.get("title")) and
+                bool(want) and sdk_records.holds("start", values.get("start", ""), want[5:] + "/" + want[:4]))
+    return _same(values.get("school"), record.get("school")) and (
+        _degree_same(values.get("degree"), record.get("degree")) or _same(values.get("field"), record.get("field")))
+
+
+def _digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+# --- the page ------------------------------------------------------------------------------------------------------------------------
+
+def _shape(url: str) -> dict:
+    parts = urlsplit(url)
+    path = "/".join("{id}" if re.search(r"\d{3,}|@", s) or len(s) > 32 or re.fullmatch(r"[0-9A-Fa-f-]{12,}", s) else s
+                    for s in parts.path.split("/"))
+    return {"origin": f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else ""), "path": path[:200]}
+
+
+def _body_keys(request) -> list[str]:
+    """Names of the root keys of a JSON or form body, only to classify a request; never a value."""
+    try:
+        body = request.post_data or ""
+        kind = (request.headers.get("content-type") or "").lower()
+        if "json" in kind:
+            value = json.loads(body)
+            names = list(value) if isinstance(value, dict) else []
+        elif "x-www-form-urlencoded" in kind:
+            names = [k for k, _ in parse_qsl(body, keep_blank_values=True)]
+        else:
+            return []
+        return sorted({n for n in names if re.fullmatch(r"[A-Za-z0-9_.\[\]-]{1,40}", str(n))})[:20]
+    except Exception:
+        return []
+
+
+class _Stop(Exception):
+    pass
+
+
+class _Audit:
+    def __init__(self, page, posting, timeout_s):
+        self.page, self.posting, self.timeout_s = page, posting, timeout_s
+        self.result = {"posting": challenge.safe_url(posting), "trusted": False, "stopped": "", "blockers": [], "records": [], "unmatched_sources": [],
+                       "skills": None, "unknown": [], "requests": [], "submit_attempts": [], "presses": {"edit": 0, "cancel": 0},
+                       "editor_left_open": False}
+
+    def view(self):
+        return SimpleNamespace(frames={i: frame for i, frame in enumerate(self.page.frames)
+                                      if application_handoff.same_application(frame.url, frame.url, self.posting)})
+
+    def gate(self):
+        if not application_handoff.same_application(self.page.url, self.page.url, self.posting):
+            raise _Stop("the open page is not an application route of the requested posting")
+        if challenge.detect(self.page) is not None:
+            raise _Stop("human verification is showing")
+        if self.page.locator(_DIALOGS).filter(visible=True).count():
+            raise _Stop("a dialog is open")
+        if hasattr(self, "document"):
+            if (not application_handoff.same_application(self.frame.url, self.frame.url, self.posting) or
+                    self.frame.url != self.frame_address or self.page.url != self.address or
+                    not self.frame.evaluate("old => document === old", self.document)):
+                raise _Stop("the document or address changed")
+
+    def mapped(self):
+        frames = oracle_record_view.map_records(self.view())["frames"]
+        if len(frames) != 1:
+            raise _Stop(f"application frames holding records: {len(frames)}")
+        return frames[0]
+
+    def block(self, block_id):
+        found = [b for b in self.mapped()["blocks"] if b["block_id"] == block_id]
+        if len(found) != 1:
+            raise _Stop("the record block is no longer exactly one block")
+        return found[0]
+
+    def node(self, block_id, tile_id, kind):
+        handle = self.frame.evaluate_handle(_NODE, [block_id, tile_id, kind])
+        element = handle.as_element()
+        if element is None:
+            raise _Stop(f"the record's {kind} node is not exactly one node")
+        return element
+
+    def pinned(self, block_id, tile_id):
+        """The very article node bound at the start; a re-created look-alike is not it."""
+        fresh = self.node(block_id, tile_id, "tile")
+        if not self.frame.evaluate("([a, b]) => a === b && a.isConnected", [self.nodes[(block_id, tile_id)], fresh]):
+            raise _Stop("a record card was replaced")
+        return fresh
+
+    @contextmanager
+    def guarded(self, phase, button, block_id, tile_id, editor=None, fingerprint=None):
+        def seen(request):
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                self.result["requests"].append({"phase": phase, "method": request.method, "resource": request.resource_type,
+                                                **_shape(request.url), "body_keys": _body_keys(request)})
+        card = self.pinned(block_id, tile_id)
+        block = self.block(block_id)
+        metadata = (next(r for r in block['records'] if r['tile_id']==tile_id)['edit'] if phase=='edit'
+                    else block['editor']['cancel'] if block['editor'] else {})
+        if block['problems'] or not metadata.get('actionable_now'):
+            raise _Stop('the mapped action is no longer the authored one')
+        bind = button.get_attribute('data-bind') or ''
+        guard = self.frame.evaluate_handle(_GUARD_ON,
+            [button,card,editor,self.document,self.frame_address,phase,re.sub(r'\s+',' ',bind).strip(),
+             button.get_attribute('type'),fingerprint])
+        if not guard.evaluate('s=>!!s'):
+            raise _Stop("a submit guard is already installed")
+        self.page.on("request", seen)
+        try:
+            if why := guard.evaluate('s=>s.check()'):
+                raise _Stop(why)
+            yield
+            self.page.wait_for_timeout(400)               # what the press starts a moment later is still seen and still guarded
+        finally:
+            self.page.remove_listener("request", seen)
+            try:
+                state = self.frame.evaluate(_GUARD_OFF,guard)
+            except Exception:
+                state = {'attempts':['unreadable: the document changed'],'rejected':[],'intact':False}
+            self.result["submit_attempts"] += [f"{phase}: {a}" for a in state['attempts']]
+            if not state['intact']:
+                self.result['submit_attempts'].append(phase+': the submit guard changed or disappeared')
+                raise _Stop('the submit guard changed or disappeared')
+            if state['rejected']:
+                raise _Stop('the owned action was refused at dispatch: '+state['rejected'][0])
+
+    def wait(self, block_id, ready):
+        until = time.monotonic() + self.timeout_s
+        while True:
+            block = self.block(block_id)
+            if ready(block) or time.monotonic() >= until:
+                return block
+            self.page.wait_for_timeout(200)
+
+    def cards(self, block):
+        return [(r["tile_id"], r["title"], r["subtitle"]) for r in block["records"]]
+
+    def open_and_read(self, block_id, tile_id, entity, before):
+        """Edit -> read -> Cancel for one pinned card. Returns the editor fields."""
+        self.gate()
+        block = self.block(block_id)
+        if block["editor"] or block["problems"] or self.cards(block) != before:
+            raise _Stop("the section changed or is not clean before Edit")
+        article = self.pinned(block_id, tile_id)
+        article.hover(timeout=5000)                        # the card shows its own actions on mouseover
+        self.page.wait_for_timeout(150)
+        record = next(r for r in self.block(block_id)["records"] if r["tile_id"] == tile_id)
+        if record["read_only"] or not record["edit"].get("actionable_now"):
+            raise _Stop("the card's own Edit is not usable")
+        button = self.node(block_id, tile_id, "edit")
+        with self.guarded("edit",button,block_id,tile_id):
+            self.gate()
+            self.pinned(block_id, tile_id)
+            self.result["presses"]["edit"] += 1
+            self.result["editor_left_open"] = True
+            button.click(timeout=5000)
+            block = self.wait(block_id, lambda b: b["editor"] is not None)
+        editor = block["editor"]
+        if editor is None:
+            raise _Stop("no editor appeared after Edit")
+        self.gate()
+        if not editor["pinned"]:
+            raise _Stop("the editor that appeared is not the recognised one; it is left open: " + "; ".join(block["problems"])[:200])
+        wrong = editor["active_tile_id"] != tile_id
+        fields = None if wrong else editor["fields"]
+        editor_node = self.node(block_id, editor['active_tile_id'], 'editor')
+        fingerprint = editor_node.evaluate(_EDITOR_FINGERPRINT)
+        fresh = self.block(block_id)
+        if (not fresh['editor'] or not fresh['editor']['pinned'] or fresh['editor']['fields'] != editor['fields'] or
+                fresh['editor']['active_tile_id'] != editor['active_tile_id'] or
+                editor_node.evaluate(_EDITOR_FINGERPRINT) != fingerprint):
+            raise _Stop('the editor changed while its values were read')
+        # Bind the actual editor before looking up its Cancel. A later rerender
+        # or a look-alike editor is not this unchanged saved-record inspection.
+        if not editor["cancel"].get("actionable_now"):
+            raise _Stop("the editor's own Cancel is not usable; it is left open")
+        button = self.node(block_id, tile_id, "cancel")
+        with self.guarded("cancel",button,block_id,editor['active_tile_id'],editor_node,fingerprint):
+            self.gate()
+            self.result["presses"]["cancel"] += 1
+            button.click(timeout=5000)
+            block = self.wait(block_id, lambda b: b["editor"] is None)
+        if block["editor"] is not None:
+            raise _Stop("the editor did not close after its Cancel")
+        self.result["editor_left_open"] = False
+        self.gate()
+        if self.cards(block) != before or block["problems"]:
+            raise _Stop("Cancel did not leave the saved cards as they were")
+        for ident, _, _ in before:
+            self.pinned(block_id, ident)
+        if wrong:
+            raise _Stop("Edit opened another record's editor; it was cancelled")
+        return fields
+
+    def run(self, facts):
+        self.gate()
+        self.frame = None
+        for frame in self.page.frames:
+            if not application_handoff.same_application(frame.url, frame.url, self.posting):
+                continue
+            if oracle_record_view.map_records(SimpleNamespace(frames={0: frame}))["frames"]:
+                if self.frame is not None:
+                    raise _Stop("more than one application frame holds records")
+                self.frame = frame
+        if self.frame is None:
+            raise _Stop("no recognised record page")
+        self.document, self.address = self.frame.evaluate_handle("document"), self.page.url
+        self.frame_address = self.frame.url
+        first = self.mapped()
+        if first["problems"]:
+            raise _Stop("the record page is not clean: " + "; ".join(first["problems"]))
+        blocks = first["blocks"]
+        if any(b["editor"] for b in blocks):
+            raise _Stop("a record editor is already open")
+        self.nodes = {(b["block_id"], r["tile_id"]): self.node(b["block_id"], r["tile_id"], "tile") for b in blocks for r in b["records"]}
+        shown = {b["entity"] for b in blocks}
+        for title, entity in SECTIONS.items():
+            if title not in shown and source_records(facts, entity)[0]:
+                self.result["blockers"].append(f"no {title} section is shown although source records exist")
+        for block in blocks:
+            title = block["entity"]
+            if block["required"] and not block["records"]:
+                self.result["blockers"].append(f"{title or 'untitled'}: the required record section is empty")
+            if block["problems"]:
+                self.result["blockers"].append(f"{title}: the section is not understood: " + "; ".join(block["problems"]))
+            elif ((title in SECTIONS and block['variant'] != 'tiles') or
+                  (title == 'Skills' and block['variant'] != 'skills')):
+                self.result['blockers'].append(f'{title}: the section has an unsupported widget shape')
+            elif title in SECTIONS and block["variant"] == "tiles":
+                self.history(block, SECTIONS[title], facts)
+            elif title == "Skills" and block["variant"] == "skills":
+                self.skills(block, facts)
+            elif block["records"]:
+                self.result["blockers"].append(f"{title or 'untitled'}: saved records of a kind that cannot be audited")
+
+    def skills(self, block, facts):
+        allowed = allowed_skills(facts)
+        names = [_text(r["title"]) for r in block["records"]]
+        extra = [r["title"] for r in block["records"] if allowed is not None and _text(r["title"]) not in allowed]
+        repeated = sorted({n for n in names if names.count(n) > 1})
+        self.result["skills"] = {"shown": len(names), "not_in_source": extra, "repeated": repeated, "source_known": allowed is not None}
+        if allowed is None and names:
+            self.result["unknown"].append("Skills: no source skill list to compare with")
+        if extra:
+            self.result["blockers"].append(f"Skills: {len(extra)} saved skill(s) are not in the source lists")
+        if repeated or any(not n or r["invalid"] for n, r in zip(names, block["records"])):
+            self.result["blockers"].append("Skills: repeated, blank or invalid skill entries")
+
+    def history(self, block, entity, facts):
+        title, block_id = block["entity"], block["block_id"]
+        records, problems = source_records(facts, entity)
+        self.result["unknown"] += [f"{title}: {p}" for p in problems]
+        latest = _latest(records) if entity == "education" else None
+        before, claimed = self.cards(block), {}
+        for tile in list(block["records"]):
+            fields = self.open_and_read(block_id, tile["tile_id"], entity, before)
+            values, unknown = readback(entity, fields)
+            matches = [i for i, row in records.items() if _identifies(entity, values, row)]
+            entry = {"entity": title, "block_id": block_id, "tile_id": tile["tile_id"], "title": tile["title"],
+                     "subtitle": tile["subtitle"], "invalid_card": tile["invalid"], "readback": values,
+                     "readback_sha256": _digest(values), "source_record": None, "source_also": [], "source_fact_ids": [],
+                     "expected_sha256": None, "differences": [], "unknown": unknown, "candidates": []}
+            self.result["records"].append(entry)
+            if len(matches) != 1:
+                anchor = "company" if entity == "experience" else "school"
+                entry["candidates"] = matches or [i for i, row in records.items() if _same(values.get(anchor), row.get(anchor))]
+                self.result["blockers"].append(f"{title}: a saved record " + ("fits several source records" if matches else
+                                               "is blank or matches no source record"))
+                continue
+            ident = matches[0]
+            row = records[ident]
+            claimed.setdefault(ident, []).append(entry)
+            roles = {r: f for r, f in row.items() if not r.startswith("_")}
+            differences, more = compare(entity, values, row, None if latest is None else ident == latest)
+            entry.update(source_record=ident, source_also=row["_also"], source_fact_ids=sorted(f.id for f in roles.values()),
+                         expected_sha256=_digest({r: f.value for r, f in roles.items()}), differences=differences, unknown=unknown + more,
+                         not_shown=sorted(set(roles) - set(values) - ({"end"} if values.get("current") == "checked" else set())))
+            if tile["invalid"]:
+                self.result["blockers"].append(f"{title}: the portal marks a saved record as invalid")
+        for ident, entries in claimed.items():
+            if len(entries) > 1:
+                self.result["blockers"].append(f"{title}: one source record is saved {len(entries)} times")
+        missing = sorted(set(records) - set(claimed))
+        self.result["unmatched_sources"] += missing
+        if missing:
+            self.result["blockers"].append(f"{title}: {len(missing)} source record(s) are not saved")
+
+
+def audit(page, facts, *, posting: str, timeout_s: float = 8.0) -> dict:
+    """Audit the saved records of the open application of `posting`. Always returns its readings; never raises for a portal surprise.
+
+    The result holds the candidate's history: keep it private. `trusted` is True only when this run read every record, matched each to
+    exactly one source record with no difference or unknown, saw no request but reads and no submit attempt, and left no editor open.
+    """
+    run = _Audit(page, posting, timeout_s)
+    result = run.result
+    try:
+        run.run(facts)
+    except _Stop as stop:
+        result["stopped"] = str(stop)
+    except Exception as exc:
+        result["stopped"] = f"the audit failed ({type(exc).__name__})"
+    if result["stopped"]:
+        result["blockers"].append("saved records could not be audited: " + result["stopped"])
+    if result["requests"]:
+        result["blockers"].append("a request other than a read was seen around Edit or Cancel and is not classified")
+    if result["submit_attempts"]:
+        result["blockers"].append("a form submission was attempted around Edit or Cancel (it was cancelled)")
+    result["blockers"] = list(dict.fromkeys(result["blockers"]))
+    result["trusted"] = not (result["blockers"] or result["unknown"] or result["editor_left_open"] or
+                             any(r["differences"] or r["unknown"] for r in result["records"]))
+    return result
