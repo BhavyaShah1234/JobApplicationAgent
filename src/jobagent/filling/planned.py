@@ -977,6 +977,10 @@ class PlannedFiller:
                 if view.errors:return self.result('blocked',records,started,view.errors)
                 if not view.coverage.complete:return self.result('blocked',records,started,view.coverage.problems())
                 def represented(item):
+                    if item.get('choice_ref') and any(
+                            f.kind==('radio' if item.get('type')=='radio' else 'checkboxes') and
+                            f.frame_identity==item.get('frame_identity') and f.locator_ref==item['choice_ref']
+                            for f in view.fields):return True
                     if item.get('composite_ref') and any(f.kind=='date_parts' and
                             f.frame_identity==item.get('frame_identity') and f.locator_ref==item['composite_ref']
                             for f in view.fields):return True

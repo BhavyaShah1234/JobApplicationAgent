@@ -21,6 +21,17 @@ for(let i=0;i<roots.length;i++) for(const e of roots[i].querySelectorAll('*')) {
  const composite=e.matches('[data-automation-id^=dateSection][data-automation-id$=-input]') &&
    ['Month','Day','Year'].includes(e.getAttribute('aria-label'))
    ? e.closest('[data-automation-id=dateInputWrapper][data-jf-ref]') : null;
+ // The reader represents a native choice group by one control. Its other
+ // styled, hidden inputs are members of that question, not new questions.
+ // Trust only the reader's current group markers in the same scope/form.
+ const choice=(()=>{
+   if(!e.matches('input[type=radio],input[type=checkbox]') || !e.hasAttribute('data-jf-opt') || !e.hasAttribute('data-jf'))return null;
+   const scope=e.closest('fieldset,[role=group],[role=radiogroup],[data-automation-id^=formField-],.application-question')||e.getRootNode();
+   const peers=[...scope.querySelectorAll('input[data-jf][data-jf-opt][data-jf-ref]')].filter(x=>
+     x.type===e.type && x.form===e.form && x.getAttribute('data-jf')===e.getAttribute('data-jf') &&
+     (e.type!=='radio'||x.name===e.name));
+   return peers.length===1?peers[0]:null;
+ })();
  if(!composite && !['file','radio','checkbox'].includes(e.type) &&
     e.getAttribute('role')!=='combobox' && concealed(e))continue;
  // A control inside a dialog that is not open (a modal shown only after an action, e.g. a consent that follows Submit) cannot be
@@ -35,7 +46,7 @@ for(let i=0;i<roots.length;i++) for(const e of roots[i].querySelectorAll('*')) {
  if(lab) out.push({label:lab.trim(), type:e.type||e.getAttribute('role')||e.tagName.toLowerCase(),
    visible:rect.width>1&&rect.height>1&&s.visibility!=='hidden'&&s.display!=='none',
    required:e.required||e.getAttribute('aria-required')==='true',format:e.placeholder||'',source:'DOM',locator_ref:e.getAttribute('data-jf-ref')||'',native_id:e.id||'',frame_identity:window.__jobagentFieldNodes?.epoch||'',
-   composite_ref:composite?.getAttribute('data-jf-ref')||''});
+   composite_ref:composite?.getAttribute('data-jf-ref')||'',choice_ref:choice?.getAttribute('data-jf-ref')||''});
 } return out;
 }'''.replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS)
 
