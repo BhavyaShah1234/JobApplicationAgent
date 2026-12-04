@@ -404,7 +404,7 @@ class _Write:
             raise _Halt("entry_failed", f"{role} could not be entered ({type(exc).__name__})")
         self.page.wait_for_timeout(150)
 
-    def run(self, facts, tile_id, source_record, result, save_matching=False):
+    def run(self, facts, tile_id, source_record, result, save_matching=False, check_only=False):
         audit = self.audit
         records, _ = C.source_records(facts, "education")
         record, latest = records[source_record], C._latest(records)
@@ -441,6 +441,12 @@ class _Write:
             result["differences"], result["unknown"] = differences, unknown
             if unknown:
                 raise _Halt("refused", "the editor holds something the sources cannot settle; nothing was typed")
+            if check_only and (differences or invalid_card):
+                self.held(block_id, tile_id, node)
+                self.intact(guard)
+                result.update(state="differences_found_editor_open", ui_readback="different_or_invalid",
+                              reason="the check-only inspection found differences or an invalid card; nothing was typed or saved")
+                return
             if not differences and not invalid_card and not save_matching:
                 self.held(block_id, tile_id, node)
                 self.intact(guard)
@@ -538,7 +544,7 @@ class _Write:
 
 
 def correct(page, facts, *, posting: str, tile_id: str, source_record: str, timeout_s: float = 8.0,
-            save_matching: bool = False) -> dict:
+            save_matching: bool = False, check_only: bool = False) -> dict:
     """Correct the education card `tile_id` to the source record `source_record`; neither id grants anything by itself.
 
     ``save_matching`` explicitly requests catalogue re-selection and one local
@@ -546,12 +552,18 @@ def correct(page, facts, *, posting: str, tile_id: str, source_record: str, time
     source identity, complete facts, ownership and all dispatch guards still
     apply. False keeps a matching editor read-only and open.
 
+    ``check_only`` opens and inspects the held record but never changes answers
+    or presses Save, including when differences or an invalid card are found.
+    It cannot be combined with ``save_matching``.
+
     Returns a private result: ``state`` is one of needs_source, refused, ambiguous_cards, matching_editor_open, entry_failed,
     request_blocked, guard_failed, backend_changed, save_not_accepted, save_response_failed, save_response_unknown, saved_unverified,
-    readback_mismatch, readback_matched_but_request_followed, saved_reopen_matched_editor_open, save_outcome_unknown or stopped.
+    readback_mismatch, readback_matched_but_request_followed, saved_reopen_matched_editor_open, save_outcome_unknown, differences_found_editor_open or stopped.
     ``server`` is not_observed, none_observed, http_2xx, validation_passed, failed or unknown. ``server_operation`` is
     validation_only for the exact Oracle validation marker, otherwise not_established. ``persistence`` is always not_established. Save is pressed at most once per call; Cancel never.
     """
+    if check_only and save_matching:
+        raise ValueError("check_only cannot be combined with save_matching")
     result = {"state": "stopped", "reason": "", "source_record": source_record, "tile_id": tile_id, "saved_tile_id": None,
               "questions": [], "differences": [], "unknown": [], "ui_readback": "not_attempted", "server": "not_observed",
               "server_operation": "not_established", "persistence": "not_established", "presses": {"edit": 0, "save": 0, "cancel": 0}, "editor_left_open": False,
@@ -574,7 +586,7 @@ def correct(page, facts, *, posting: str, tile_id: str, source_record: str, time
     page.on("requestfinished", write.finished)
     page.on("requestfailed", write.broke)
     try:
-        write.run(facts, tile_id, source_record, result, save_matching=save_matching)
+        write.run(facts, tile_id, source_record, result, save_matching=save_matching, check_only=check_only)
     except _Halt as halt:
         result.update(state=halt.state, reason=str(halt))
     except C._Stop as stop:
