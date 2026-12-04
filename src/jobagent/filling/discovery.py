@@ -32,8 +32,11 @@ for(let i=0;i<roots.length;i++) for(const e of roots[i].querySelectorAll('*')) {
      (e.type!=='radio'||x.name===e.name));
    return peers.length===1?peers[0]:null;
  })();
- if(!composite && !['file','radio','checkbox'].includes(e.type) &&
-    e.getAttribute('role')!=='combobox' && concealed(e))continue;
+ // Hidden later-step comboboxes are no more answerable than hidden text
+ // inputs. Re-discover them when revealed; native validation of the active
+ // form is checked separately before Next or readiness. Styled file/choice
+ // backing controls retain their existing explicit coverage handling.
+ if(!composite && !['file','radio','checkbox'].includes(e.type) && concealed(e))continue;
  // A control inside a dialog that is not open (a modal shown only after an action, e.g. a consent that follows Submit) cannot be
  // answered or required on this page: it is not a missing field of the current page.
  const closedDialog=(()=>{for(let a=e;a;a=a.parentElement||(a.getRootNode&&a.getRootNode().host)){
