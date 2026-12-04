@@ -701,6 +701,11 @@ class PlannedFiller:
                 from jobagent.tools import disclosures
                 if disclosures.expand(page,view,getattr(self,'log',lambda _:None)):
                     continue  # opening a section changes neither facts nor answers
+                from . import oracle_records
+                if unsupported := oracle_records.blockers(view):
+                    # Imported saved cards can appear between rounds. Do not
+                    # treat zero editable rows as missing owner records.
+                    return self.result('blocked',records,started,unsupported)
                 if self.prepare_sources:self.facts=self.prepare_sources(view.fields)
                 self.observe_view(view)
                 if self.referral_context is not None:

@@ -126,3 +126,41 @@ def test_approval_checks_the_live_page_again(world, monkeypatch):  # noqa: F811
     assert sum("cannot be verified" in b for b in S.live_blockers(world.page, view)) == 3
     view = show(world, monkeypatch, page_html(component=""))
     assert not any("cannot be verified" in b for b in S.live_blockers(world.page, view))
+
+
+@pytest.mark.parametrize('strategy',['original','experimental'])
+def test_unsupported_cards_stop_before_either_filler_can_open_an_unbound_add(world,monkeypatch,strategy):
+    """The pre-Next gate is too late: the filler can open Add Education first."""
+    from jobagent.filling import adapter
+    show(world,monkeypatch,page_html())
+    def must_not_fill(*a,**k):
+        pytest.fail('saved histories must block before any filler, field planning or Add')
+    monkeypatch.setattr(A,'fill_page',must_not_fill)
+    monkeypatch.setattr(adapter,'fill_page',must_not_fill)
+    result=A.run(world.page,world.job,'fixture',model=SourceModel(),filling_strategy=strategy,log=lambda _:None)
+    assert result['state']=='blocked' and result['blocked_by']=='page'
+    assert not result['ready_to_submit'] and result['saved_record_sections']
+    assert world.page.evaluate('window.clicks.length===0 && !window.sent')
+
+
+def test_planned_round_rechecks_saved_cards_before_generic_add_or_any_answer(world,monkeypatch):
+    """Records may appear during a fill after an import; guard each fresh round."""
+    from jobagent.filling.planned import PlannedFiller
+    from jobagent.filling.facts import Fact
+    html=page_html().replace('type=button>Add Education</button>',
+        'type=button onclick="this.insertAdjacentHTML(\'beforebegin\',\'<fieldset id=unbound><legend>Education 3</legend><label>School<input required></label></fieldset>\')">Add Education</button>')
+    show(world,monkeypatch,html)
+    facts=[Fact('owner.school',['School'],'Fixture University','profile',section='Education 1',authority='owner')]
+    filler=PlannedFiller(facts,ask=lambda *a:pytest.fail('unsupported histories must not request field answers'),model=SourceModel())
+    filler.ROW_ADD_TIMEOUT_S=0.05
+    result=filler.fill(world.page,advance_pages=False)
+    assert result['state']=='blocked' and any('cannot be verified' in b for b in result['blockers'])
+    assert world.page.evaluate('window.clicks.length===0 && !window.sent && !document.querySelector(\"#unbound\")')
+
+
+def test_original_round_rechecks_saved_cards_before_planning_or_generic_add(world,monkeypatch):
+    view=show(world,monkeypatch,page_html())
+    monkeypatch.setattr(A,'plan',lambda *a,**k:pytest.fail('unsupported histories must stop before planning'))
+    with pytest.raises(A.PlannerFailed,match='saved Education entries'):
+        A.fill_page(world.page,{'_applicant':{}},{},SourceModel(),lambda _:None,[],1)
+    assert world.page.evaluate('window.clicks.length===0 && !window.sent')

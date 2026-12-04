@@ -1390,6 +1390,11 @@ def fill_page(page: Page, ctx: dict, files: dict, model, log, record: list, page
 
     for rnd in range(4):
         view = forms.read_page(page)
+        from jobagent.filling import oracle_records
+        if unsupported := oracle_records.blockers(view):
+            # An import can reveal saved cards during this fill. Their absence
+            # from editable-field counts is not permission to click Add.
+            raise PlannerFailed('; '.join(unsupported))
         todo = [f for f in view.fields if _key(f) not in done]
         if not todo:
             break
@@ -2101,6 +2106,18 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
             view = forms.read_page(page)
         if registration_credentials is not None and _account_with_application(view) and registration_credentials(view):
             view = forms.read_page(page)
+        from jobagent.filling import oracle_records
+        if saved := oracle_records.unverified_sections(view):
+            # Stop BEFORE a filler counts editable rows or queues Add. Existing
+            # saved cards are not represented by those counts, and the later
+            # pre-Next gate alone would allow an unbound duplicate editor.
+            result.update(state='blocked', blocked_by='page', resumable=True,
+                          reason='; '.join(dict.fromkeys(s['reason'] for s in saved)), saved_record_sections=saved)
+            result['pages'].append({'page': page_no, 'headings': view.headings[:4], 'errors': view.errors,
+                                    'buttons': view.buttons, 'extraction': view.coverage.summary()})
+            log('apply: ' + result['reason'])
+            checkpoint()
+            break
         starting_questions={(f.frame,f.kind,f.label,f.section) for f in view.fields}
         try:
             if strategy in ('experimental','adaptive'):
