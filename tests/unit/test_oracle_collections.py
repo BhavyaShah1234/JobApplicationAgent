@@ -127,4 +127,4 @@ def test_normal_planner_never_adds_rows_again_to_verified_collapsed_education(pa
     filler=PlannedFiller(facts(),unexpected,unexpected)
     result=filler.fill(page,advance_pages=False,max_rounds=1)
     assert page.evaluate('counts.add')==page.evaluate('counts.save')==0,result
-    assert result['state']=='complete',result
+    assert result['state']=='page_complete',result
