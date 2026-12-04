@@ -1,0 +1,220 @@
+"""Oracle's saved Resume / Cover Letter: a declared upload component that already holds a file and has no file input.
+
+Reuse only: the component's own Download action must hand the browser the supplied document's exact bytes. A filename, a success
+message or a parser's receipt proves nothing, and this module never presses Remove (its lifecycle is not yet verified).
+"""
+import hashlib
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from jobagent.tools import application_handoff
+
+_HOSTS = "resume-upload-button,cover-letter-upload-button"
+MAX_BYTES = 5_000_000
+EXTRA_DOWNLOAD_WAIT_S = 0.7
+MISMATCH = "the saved file's bytes differ from the supplied document"
+
+# (host) => the filled slot of one declared component, or null. Every part of the shape is required; used by the page reader too.
+SLOT_JS = r"""(host) => {
+  const specs = {'RESUME-UPLOAD-BUTTON': ['resume', 'model:resumeUploadButtonViewModel', 'Upload Resume'],
+                 'COVER-LETTER-UPLOAD-BUTTON': ['cover_letter', 'model:coverLetterUploadButtonViewModel', 'Upload Cover Letter']};
+  const spec = specs[host.tagName];
+  if (!spec || (host.getAttribute('params') || '').replace(/\s+/g, '') !== spec[1] ||
+      host.ownerDocument.querySelectorAll(host.localName).length !== 1) return null;
+  const one = (root, selector) => { const found = root.querySelectorAll(selector); return found.length === 1 ? found[0] : null; };
+  const widget = one(host, '.attachment-upload-button'), box = one(host, '.attachment-upload-button__container'),
+        filled = one(host, '.attachment-upload-button__filled');
+  if (!widget || !box || !filled || widget.getAttribute('role') !== 'application' || !widget.contains(box) || !box.contains(filled) ||
+      !widget.classList.contains('attachment-upload-button--filled') || widget.classList.contains('attachment-upload-button--required'))
+    return null;
+  if (host.querySelector('input,select,textarea,[contenteditable=true],.input-row--invalid,[aria-invalid=true],[aria-busy=true],' +
+                         '[role=progressbar],progress,[role=alert]') ||
+      [...host.querySelectorAll('[id^="file-upload-errors"]')].some(e => e.textContent.trim())) return null;
+  const download = one(filled, 'button.attachment-upload-button__download'),
+        remove = one(filled, 'button.attachment-upload-button__bottom-button');
+  if (!download || !remove || download === remove || host.querySelectorAll('button,a,[role=button]').length !== 2 ||
+      [download, remove].some(b => b.type !== 'button' || b.disabled)) return null;
+  // the component's own captured bindings: a similarly styled button wired to anything else is not pressed
+  const bound = (b, action) => new RegExp('(?:^|,)\\s*click:\\s*' + action + '\\s*(?:,|$)').test(b.getAttribute('data-bind') || '');
+  if (!bound(download, 'downloadAttachment') || !bound(remove, 'removeFile')) return null;
+  const region = host.closest('[role=region][aria-label]'), filename = download.textContent.trim();
+  if (!region || !filename || /[\r\n\/\\]/.test(filename)) return null;
+  return {role: spec[0], label: spec[2], filename, box, download, section: region.getAttribute('aria-label').replace(/\s+/g, ' ').trim()};
+}"""
+
+
+def owner(element):
+    """The declared component handle, when `element` is the container of its filled slot; else None."""
+    handle = element.evaluate_handle(
+        "(e, hosts) => { const host = e.closest(hosts); if (!host || !e.matches('.attachment-upload-button__container')) return null;"
+        " const slot = (" + SLOT_JS + ")(host); return slot && slot.box === e ? host : null; }", _HOSTS)
+    found = handle.as_element()
+    if found is None:
+        handle.dispose()
+    return found
+
+
+def adapter_for(widget):
+    """A reuse adapter when `widget` is a declared component with a filled slot; else None."""
+    try:
+        if not widget.evaluate("(e, hosts) => e.matches(hosts) && !!(" + SLOT_JS + ")(e)", _HOSTS):
+            return None
+    except Exception:
+        return None
+    return SlotAttachment(widget)
+
+
+def filled_resume(frame) -> dict | None:
+    """The one declared, filled Resume component of this document (shown or on a later step). Presence only: never a proof."""
+    return frame.evaluate("() => { const found = [...document.querySelectorAll('resume-upload-button')];"
+                          " const slot = found.length === 1 ? (" + SLOT_JS + ")(found[0]) : null;"
+                          " return slot ? {role: slot.role, label: slot.label} : null; }")
+
+
+class SlotAttachment:
+    """Binds one component node in one document of one posting's application."""
+
+    def __init__(self, widget):
+        self.host = widget
+        self.frame = widget.owner_frame()
+        self.bound = self.frame.url
+        self.document = self.frame.evaluate_handle("document")
+        self.caption = widget.evaluate("e => (" + SLOT_JS + ")(e).label")
+        self.refused = False
+        self.failure_reason = ""
+
+    @property
+    def route(self) -> str:
+        """The current address while it is still the bound application (its steps change the path), else the bound one."""
+        now = self.frame.url
+        return now if now == self.bound or application_handoff.same_application(self.bound, now) else self.bound
+
+    def current_widget(self):
+        if (self.document is None or self.frame.url != self.route or
+                not self.frame.evaluate("old => document === old", self.document)):
+            return None
+        return self.host if self.host.evaluate("e => e.isConnected && !!(" + SLOT_JS + ")(e)") else None
+
+    def _state(self, name):
+        """(download button handle, shown) of the bound slot holding `name`, or (None, False)."""
+        host = self.current_widget()
+        if host is None:
+            return None, False
+        handle = host.evaluate_handle("(e, name) => { const s = (" + SLOT_JS + ")(e); return s && s.filename === name ? s.download : null; }",
+                                      name)
+        button = handle.as_element()
+        if button is None:
+            handle.dispose()
+            return None, False
+        return button, button.is_visible()
+
+    def owns(self, element, name) -> bool:
+        button, _ = self._state(name)
+        if button is None:
+            return False
+        return bool(element.evaluate("(e, host) => e === host || host.contains(e)", self.host))
+
+    def _refuse(self, reason: str) -> bool:
+        self.refused, self.failure_reason = True, reason
+        return False
+
+    def _blocked(self) -> str:
+        from jobagent.tools import challenge
+        page = self.frame.page
+        if policy := getattr(page.context, "jobagent_policy", None):
+            policy(page)
+        if challenge.detect(page) is not None:
+            return "human verification is showing"
+        if self.frame.locator("dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]").filter(visible=True).count():
+            return "a dialog is open"
+        return ""
+
+    def verify(self, name, expected, size) -> bool:
+        """Press the owned Download once and compare the bytes of that very download with the supplied document."""
+        if self.refused:
+            return False
+        popups, downloads = [], []
+        try:
+            if why := self._blocked():
+                self.failure_reason = why
+                return False
+            button, shown = self._state(name)
+            if button is None or not shown:                    # hidden on another step: unproven now, nothing was tried
+                self.failure_reason = "the saved attachment is not shown as one filled slot"
+                return False
+            page = self.frame.page
+
+            def opened(popup):                    # Playwright needs a plain function, not a bound built-in
+                popups.append(popup)
+
+            def started(item):
+                downloads.append(item)
+            page.on("popup", opened)
+            page.on("download", started)          # every download the press causes, not only the first one awaited
+            try:
+                with page.expect_download(timeout=8000) as event:
+                    button.click(timeout=5000)
+                download = event.value
+                until = time.monotonic() + EXTRA_DOWNLOAD_WAIT_S
+                while time.monotonic() < until and len(downloads) < 2:
+                    page.wait_for_timeout(100)
+            finally:
+                page.remove_listener("popup", opened)
+                page.remove_listener("download", started)
+            if len(downloads) != 1:
+                return self._refuse("the press did not cause exactly one download")
+            address, here = download.url, urlsplit(self.frame.url)
+            target = urlsplit(address)
+            own = address.startswith(f"blob:{here.scheme}://{here.netloc}/") or (
+                target.scheme in ("http", "https") and (target.scheme, target.netloc) == (here.scheme, here.netloc))
+            if popups or not own:
+                return self._refuse("the download did not come from this page's own origin")
+            if download.suggested_filename != name:
+                return self._refuse("the download names another file")
+            # save_as streams this Download's own bytes in both local and
+            # attached browsers; path() is unavailable on remote connections.
+            with TemporaryDirectory(prefix="jobagent-slot-download-") as folder:
+                saved = Path(folder) / "attachment"
+                download.save_as(str(saved))
+                if saved.stat().st_size > MAX_BYTES:
+                    return self._refuse("the download exceeds the size limit")
+                content = saved.read_bytes()
+            if len(content) != size or hashlib.sha256(content).hexdigest() != expected:
+                return self._refuse(MISMATCH)
+            if why := self._blocked():            # the press itself may have raised a check or a dialog
+                self.failure_reason = why + " after the download"
+                return False
+            after, _ = self._state(name)
+            if after is None or not after.evaluate("(e, old) => e === old", button):
+                return self._refuse("the attachment component changed during the download")
+            self.failure_reason = ""
+            return True
+        except Exception as exc:
+            return self._refuse("attachment download " + type(exc).__name__)
+        finally:
+            for item in downloads:
+                try:
+                    item.delete()
+                except Exception:
+                    pass
+
+    def prepare(self, proof) -> bool:
+        """Reuse the saved file when it is the supplied document; otherwise stop. Nothing is ever removed or dispatched."""
+        keep = "replacing it is not yet verified, so nothing was removed"
+        button, _ = self._state(proof.name)
+        if button is None:
+            raise ValueError(f"The saved {self.caption} is another file or no longer one filled slot; {keep}")
+        if self.verify(proof.name, proof.expected, proof.size):
+            proof.method, proof.reused_existing = "current owned attachment download bytes", True
+            return True
+        raise ValueError(f"The saved {self.caption} was not proven to be the supplied document ({self.failure_reason}); {keep}")
+
+    def close(self):
+        if self.document is not None:
+            try:
+                self.document.dispose()
+            except Exception:
+                pass
+        self.document = None

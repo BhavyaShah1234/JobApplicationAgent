@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 from .component_uploads import ComponentUploadReceipt
+from jobagent.filling import slot_attachment
 from jobagent.tools.attachment_menu import OWNER_JS as ATTACHMENT_OWNER_JS
 from jobagent.tools.fabric_widgets import UPLOAD_OWNER_JS as FABRIC_UPLOAD_OWNER_JS
 
@@ -292,11 +293,12 @@ class UploadProof:
             self.form=trigger.evaluate_handle('e=>e.form||e.closest("form")').as_element()
         self.before=self.widget.inner_text() if self.widget else ''
         if self.widget:
-            try:self.attachment_download=_AttachmentDownload(self.widget)
+            try:self.attachment_download=slot_attachment.adapter_for(self.widget) or _AttachmentDownload(self.widget)
             except Exception:pass
 
     @staticmethod
     def widget_for(element):
+        if saved:=slot_attachment.owner(element):return saved
         handle=element.evaluate_handle(r'''e=>{
             // SuccessFactors keeps the acknowledgement and progress next to
             // attachActions, not inside it. Bind only this exact component.
@@ -332,6 +334,7 @@ class UploadProof:
         """
         if not self.widget:return
         if self.attachment_download and self.attachment_download.caption:
+            if isinstance(self.attachment_download,slot_attachment.SlotAttachment):return self.attachment_download.prepare(self)
             if self._prepare_existing_attachment():return True
         for _ in range(9):
             if not self.widget.evaluate('box=>box.isConnected'):

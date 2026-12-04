@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import Frame, Page, Error as PlaywrightError
 from rapidfuzz import fuzz, process
+from jobagent.filling import slot_attachment
 from jobagent.tools.shadow import locator as shadow_locator, field_element
 from jobagent.tools.form_scope import UTILITY_CONTROL_JS, FORM_OWNER_JS, CONCEALED_CONTROL_JS
 from jobagent.tools.attachment_menu import OWNER_JS as ATTACHMENT_OWNER_JS
@@ -1012,6 +1013,15 @@ FIELDS_JS = r"""(start) => {
     const caption=clean(labels[0].textContent);
     add(box,{kind:'file',label:caption,required:required(box,caption),value:clean(names[0].textContent),accept:''});
   }
+  // Oracle's saved Resume / Cover Letter: a declared component with no file input. Its identity is the component's role.
+  for (const host of all('resume-upload-button,cover-letter-upload-button')) {
+    const slot=(__JOBAGENT_SAVED_SLOT__)(host);
+    if(!slot||!vis(slot.box)||!shown(slot.box)||slot.box.hasAttribute('data-jf'))continue;
+    add(slot.box,{kind:'file',label:slot.label,required:false,value:slot.filename,accept:''});
+    const f=out[out.length-1];
+    f.section=slot.section;f.identity='slot:'+slot.role;f.locator_ref=f.frame_identity+':'+f.identity;
+    slot.box.setAttribute('data-jf-ref',f.locator_ref);
+  }
   // Jobvite's Select -> File source menu is portaled to the document body.
   // Its hidden inputs have no document role until this specific slot opens it.
   for (const button of all('button[jv-add-attachment]')) {
@@ -1103,7 +1113,7 @@ FIELDS_JS = r"""(start) => {
     }).length;
   })();
   return {nativeInvalid, shadowRoots: roots.length - 1, shadowFields, opaque: [...new Set(opaque)].slice(0, 10), fields: out, next: n, adds, collections, sdk, buttons: [...new Set(buttons)].slice(0, 60), errors: [...new Set(errors)].slice(0, 20), headings};
-}""".replace('__FABRIC_SELECT__', FABRIC_SELECT_JS).replace('__FABRIC_UPLOAD__', FABRIC_UPLOAD_LABEL_JS).replace('__JOBAGENT_ATTACHMENT_OWNER__', ATTACHMENT_OWNER_JS).replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_RADIO_DESCENDANTS__', RADIO_DESCENDANTS_JS).replace('__JOBAGENT_ARIA_RADIO_LABEL__', ARIA_RADIO_LABEL_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS).replace('__JOBAGENT_SDK__', json.dumps(SDK_RECORD_SPECS)).replace('__JOBAGENT_SDK_EMPTY__', SDK_EMPTY_ENTRY_JS).replace('__JOBAGENT_ADVANCE__', json.dumps(NEXT.pattern.replace('(?i)', ''))).replace('__JOBAGENT_SEND__', json.dumps(SUBMIT.pattern.replace('(?i)', '')))
+}""".replace('__JOBAGENT_SAVED_SLOT__', slot_attachment.SLOT_JS).replace('__FABRIC_SELECT__', FABRIC_SELECT_JS).replace('__FABRIC_UPLOAD__', FABRIC_UPLOAD_LABEL_JS).replace('__JOBAGENT_ATTACHMENT_OWNER__', ATTACHMENT_OWNER_JS).replace('__JOBAGENT_GENERIC_UPLOAD__', json.dumps(GENERIC_UPLOAD_CAPTION.pattern)).replace('__JOBAGENT_WIDGET_VALUE__', WIDGET_VALUE_JS).replace('__JOBAGENT_CAPTION__', CAPTION_JS).replace('__JOBAGENT_RADIO_DESCENDANTS__', RADIO_DESCENDANTS_JS).replace('__JOBAGENT_ARIA_RADIO_LABEL__', ARIA_RADIO_LABEL_JS).replace('__JOBAGENT_UTILITY__', UTILITY_CONTROL_JS).replace('__JOBAGENT_CONCEALED__', CONCEALED_CONTROL_JS).replace('__JOBAGENT_SDK__', json.dumps(SDK_RECORD_SPECS)).replace('__JOBAGENT_SDK_EMPTY__', SDK_EMPTY_ENTRY_JS).replace('__JOBAGENT_ADVANCE__', json.dumps(NEXT.pattern.replace('(?i)', ''))).replace('__JOBAGENT_SEND__', json.dumps(SUBMIT.pattern.replace('(?i)', '')))
 
 
 @dataclass

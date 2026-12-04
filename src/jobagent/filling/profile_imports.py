@@ -18,6 +18,14 @@ _SEPARATE_RESUME = r'''e => {
 }'''
 
 
+# The component fallback applies only to the same optional importer, and only when no native resume input competes with it.
+_NO_NATIVE_RESUME = r'''e => {
+  if(!e.matches('input[type=file]') || e.required || e.getAttribute('aria-required')==='true' || e.disabled)return false;
+  return ![...e.ownerDocument.querySelectorAll('input[type=file]')].some(x=>x!==e &&
+    /^(?:upload\s+)?(?:resume|cv|cv\s*\/\s*resume)\s*[*:]?$/i.test((x.getAttribute('aria-label')||x.labels?.[0]?.textContent||'').replace(/\s+/g,' ').trim()));
+}'''
+
+
 def deferred_resume(view,field):
     """Read a distinct required CV slot before declining the optional parser.
 
@@ -27,8 +35,14 @@ def deferred_resume(view,field):
     if field.kind!='file' or field.required or not field.frame_identity or not _IMPORT.search(field.label):
         return None
     from jobagent.tools import forms
+    from jobagent.filling import slot_attachment
     try:
-        found=forms.locate(view,field).evaluate(_SEPARATE_RESUME)
+        control=forms.locate(view,field)
+        found=control.evaluate(_SEPARATE_RESUME)
+        if not found and control.evaluate(_NO_NATIVE_RESUME):
+            # A saved resume leaves no file input at all: its declared, filled component is the separate slot.
+            if saved:=slot_attachment.filled_resume(view.frames[field.frame]):
+                found={**saved,'component':'resume-upload-button','source':'declared filled resume component in the same parser document'}
         return {**found,'frame_identity':field.frame_identity} if found else None
     except Exception:
         return None  # Unknown structure retains the ordinary upload path.
