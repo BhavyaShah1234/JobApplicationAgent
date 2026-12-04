@@ -131,11 +131,43 @@ class SlotAttachment:
             return "a dialog is open"
         return ""
 
+    def _download_helper(self, popup) -> bool:
+        """Only the direct child downloader in this application's exact site namespace.
+
+        This is not an application page and may own no editable form or human
+        check. Its URL never supplies the file: only its actual browser Download
+        can supply bytes. A different window or namespace is left untouched.
+        """
+        from jobagent.tools import challenge
+        try:
+            page = self.frame.page
+            here, there = urlsplit(self.frame.url), urlsplit(popup.url)
+            namespace, separator, _ = here.path.rpartition('/job/')
+            if (not separator or popup.opener() is not page or
+                    (there.scheme, there.netloc, there.path, there.query, there.fragment) !=
+                    (here.scheme, here.netloc, namespace+'/downloader', '', '')):
+                return False
+            block = challenge.detect(popup)
+            # This observed helper intentionally has an empty body after it
+            # sends the file. Only the detector's definite blank-body result
+            # is expected here; provider frames and inspection errors refuse.
+            empty_helper = bool(block and block.kind == 'unknown' and
+                                block.excerpt == 'Page is blank or transitioning')
+            if block is not None and not empty_helper:
+                return False
+            return popup.evaluate("""() => !document.querySelector(
+                'form,[role=form],input:not([type=hidden]),select,textarea,[contenteditable=true],[role=combobox]') &&
+                ![...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]')]
+                  .some(e=>{const r=e.getBoundingClientRect();return r.width&&r.height})""")
+        except Exception:
+            return False
+
     def verify(self, name, expected, size) -> bool:
         """Press the owned Download once and compare the bytes of that very download with the supplied document."""
         if self.refused:
             return False
-        popups, downloads = [], []
+        popups, created, downloads, listeners = [], [], [], []
+        owned_sources = set()
         try:
             if why := self._blocked():
                 self.failure_reason = why
@@ -145,31 +177,64 @@ class SlotAttachment:
                 self.failure_reason = "the saved attachment is not shown as one filled slot"
                 return False
             page = self.frame.page
+            owned_sources.add(page)
 
             def opened(popup):                    # Playwright needs a plain function, not a bound built-in
                 popups.append(popup)
 
-            def started(item):
-                downloads.append(item)
+            def listen(source):
+                def started(item):
+                    downloads.append((source, item))
+                source.on('download', started)
+                listeners.append((source, started))
+
+            def new_page(popup):
+                created.append(popup)
+                listen(popup)  # context emits before popup: do not miss an immediate child download
+
+            for source in page.context.pages:
+                listen(source)
+            page.context.on('page', new_page)
             page.on("popup", opened)
-            page.on("download", started)          # every download the press causes, not only the first one awaited
             try:
-                with page.expect_download(timeout=8000) as event:
-                    button.click(timeout=5000)
-                download = event.value
+                button.click(timeout=5000)
+                deadline = time.monotonic()+8
+                while not downloads and time.monotonic() < deadline:
+                    page.wait_for_timeout(100)
+                if not downloads:
+                    raise TimeoutError('the owned action produced no browser download')
                 until = time.monotonic() + EXTRA_DOWNLOAD_WAIT_S
                 while time.monotonic() < until and len(downloads) < 2:
                     page.wait_for_timeout(100)
             finally:
                 page.remove_listener("popup", opened)
-                page.remove_listener("download", started)
+                page.context.remove_listener('page', new_page)
+                for source, listener in listeners:
+                    source.remove_listener('download', listener)
             if len(downloads) != 1:
                 return self._refuse("the press did not cause exactly one download")
+            source, download = downloads[0]
+            helper = None
+            if created or popups:
+                if (len(created)!=1 or len(popups)!=1 or created[0] is not popups[0] or
+                        source is not created[0] or not self._download_helper(source)):
+                    return self._refuse("the download did not come from this page's own origin and owned helper")
+                helper = source
+                owned_sources.add(helper)
+                if policy := getattr(page.context, 'jobagent_policy', None):
+                    policy(helper)  # attached-browser policy may forbid ancillary windows; never bypass it
+            elif source is not page:
+                return self._refuse("the download belongs to another page")
             address, here = download.url, urlsplit(self.frame.url)
             target = urlsplit(address)
             own = address.startswith(f"blob:{here.scheme}://{here.netloc}/") or (
                 target.scheme in ("http", "https") and (target.scheme, target.netloc) == (here.scheme, here.netloc))
-            if popups or not own:
+            # Oracle's observed child downloader emits data:text/plain bytes.
+            # Accept only that actual owned Download, never an arbitrary data
+            # URL, refetch, or file inferred from the helper's mere presence.
+            data = bool(helper is not None and address.startswith('data:') and
+                        ',' in address and len(address) <= MAX_BYTES*4+1024)
+            if not own and not data:
                 return self._refuse("the download did not come from this page's own origin")
             if download.suggested_filename != name:
                 return self._refuse("the download names another file")
@@ -183,6 +248,10 @@ class SlotAttachment:
                 content = saved.read_bytes()
             if len(content) != size or hashlib.sha256(content).hexdigest() != expected:
                 return self._refuse(MISMATCH)
+            if helper is not None:
+                if not self._download_helper(helper):
+                    return self._refuse('the owned downloader changed during the download')
+                helper.close()  # only this action's verified, noneditable helper; preserve the application
             if why := self._blocked():            # the press itself may have raised a check or a dialog
                 self.failure_reason = why + " after the download"
                 return False
@@ -194,11 +263,19 @@ class SlotAttachment:
         except Exception as exc:
             return self._refuse("attachment download " + type(exc).__name__)
         finally:
-            for item in downloads:
+            for source, item in downloads:
+                if source not in owned_sources:
+                    continue
                 try:
                     item.delete()
                 except Exception:
                     pass
+            for popup in created:
+                if self._download_helper(popup):
+                    try:
+                        popup.close()
+                    except Exception:
+                        pass
 
     def prepare(self, proof) -> bool:
         """Reuse the saved file when it is the supplied document; otherwise stop. Nothing is ever removed or dispatched."""
