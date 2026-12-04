@@ -374,51 +374,7 @@ class _Write:
                     self.intact(guard)
                     if self.foreign():
                         raise _Halt("request_blocked", "a request other than a read was sent while typing; nothing is saved")
-            editor = self.held(block_id, tile_id, node)
-            node_now, fingerprint = audit.hold_editor(block_id, editor)
-            values, unreadable = C.readback("education", editor["fields"])
-            differences, unknown = C.compare("education", values, record, latest == source_record)
-            result["differences"], result["unknown"] = differences, unknown + unreadable
-            if differences or unknown or unreadable or node_now.evaluate(_INVALID):
-                raise _Halt("entry_failed", "the typed editor does not read back as the source record, or a field is invalid; "
-                                            "Save was not pressed")
-            if self.foreign():
-                raise _Halt("request_blocked", "a request was sent before Save; Save was not pressed")
-            self.held(block_id, tile_id, node)
-            self.intact(guard)
-            self.phase = "save"
-            after = audit.press_footer("save", block_id, editor, node_now, fingerprint)
-            self.settle()
-            result["server"] = self.verdict()
-            if result["server"] == "validation_passed":
-                result["server_operation"] = "validation_only"
-            self.intact(guard)
-            if after["editor"] is not None:
-                raise _Halt("save_not_accepted", "the editor did not close after one Save; it was not pressed again")
-            if result["server"] in ("failed", "unknown"):
-                raise _Halt("save_response_" + result["server"], "the editor closed, but the observed server response does not "
-                                                                  "accept the change; nothing is reopened or pressed again")
-            saved = self.saved_card(block_id, tile_id, before)
-            result["saved_tile_id"] = saved
-            audit.settled = len(audit.result["requests"])
-            self.phase = "readback"
-            sent = len(self.requests)
-            editor, halt = audit.open_editor(block_id, saved, audit.cards(audit.block(block_id)))
-            if editor["active_tile_id"] != saved:
-                raise _Halt("readback_mismatch", "another record's editor opened for the check; it is left open")
-            if not halt:
-                node, _ = audit.hold_editor(block_id, editor)
-                self.held(block_id, saved, node)
-            matched = self.reading(editor, record, latest == source_record, result, records, source_record)
-            result["ui_readback"] = "matched_on_reopen" if matched else "mismatch_on_reopen"
-            self.settle()
-            self.intact(guard)
-            if not matched:
-                raise _Halt("readback_mismatch", "the reopened record is not the source record; it is left open")
-            if halt or [r for r in self.requests[sent:] if r.get("classification") != "external_telemetry"]:
-                raise _Halt("readback_matched_but_request_followed", "the record read back as the source, but reopening it sent "
-                                                                     "a request other than a read")
-            result["state"] = "saved_reopen_matched_editor_open"
+            self.commit(guard, block_id, tile_id, node, record, records, source_record, latest, result, before)
         finally:
             try:
                 state = audit.frame.evaluate(_HOLD_OFF, guard)
@@ -427,6 +383,58 @@ class _Write:
             result["submit_attempts"] += state["attempts"] + ([] if state["intact"] else ["the transaction guard changed"])
             if not state["intact"] or state["attempts"]:
                 result["guard_lost_or_submission_attempted"] = True
+
+    def commit(self, guard, block_id, tile_id, node, record, records, source_record, latest, result, before, require=()):
+        """From a fully typed editor: read it all back, press its own Save once, then reopen and read the saved card once.
+        ``require`` names the only server verdicts after which the card is reopened (any accepted one when empty)."""
+        audit = self.audit
+        editor = self.held(block_id, tile_id, node)
+        node_now, fingerprint = audit.hold_editor(block_id, editor)
+        values, unreadable = C.readback("education", editor["fields"])
+        differences, unknown = C.compare("education", values, record, latest == source_record)
+        result["differences"], result["unknown"] = differences, unknown + unreadable
+        if differences or unknown or unreadable or node_now.evaluate(_INVALID):
+            raise _Halt("entry_failed", "the typed editor does not read back as the source record, or a field is invalid; "
+                                        "Save was not pressed")
+        if self.foreign():
+            raise _Halt("request_blocked", "a request was sent before Save; Save was not pressed")
+        self.held(block_id, tile_id, node)
+        self.intact(guard)
+        self.phase = "save"
+        after = audit.press_footer("save", block_id, editor, node_now, fingerprint)
+        self.settle()
+        result["server"] = self.verdict()
+        if result["server"] == "validation_passed":
+            result["server_operation"] = "validation_only"
+        self.intact(guard)
+        if after["editor"] is not None:
+            raise _Halt("save_not_accepted", "the editor did not close after one Save; it was not pressed again")
+        if result["server"] in ("failed", "unknown"):
+            raise _Halt("save_response_" + result["server"], "the editor closed, but the observed server response does not "
+                                                              "accept the change; nothing is reopened or pressed again")
+        if require and result["server"] not in require:
+            raise _Halt("save_not_validated", "the editor closed without the required validation answer; nothing is reopened")
+        saved = self.saved_card(block_id, tile_id, before)
+        result["saved_tile_id"] = saved
+        audit.settled = len(audit.result["requests"])
+        self.phase = "readback"
+        sent = len(self.requests)
+        editor, halt = audit.open_editor(block_id, saved, audit.cards(audit.block(block_id)))
+        if editor["active_tile_id"] != saved:
+            raise _Halt("readback_mismatch", "another record's editor opened for the check; it is left open")
+        if not halt:
+            node, _ = audit.hold_editor(block_id, editor)
+            self.held(block_id, saved, node)
+        matched = self.reading(editor, record, latest == source_record, result, records, source_record)
+        result["ui_readback"] = "matched_on_reopen" if matched else "mismatch_on_reopen"
+        self.settle()
+        self.intact(guard)
+        if not matched:
+            raise _Halt("readback_mismatch", "the reopened record is not the source record; it is left open")
+        if halt or [r for r in self.requests[sent:] if r.get("classification") != "external_telemetry"]:
+            raise _Halt("readback_matched_but_request_followed", "the record read back as the source, but reopening it sent "
+                                                                 "a request other than a read")
+        result["state"] = "saved_reopen_matched_editor_open"
 
     def saved_card(self, block_id, tile_id, before):
         """The one card that now stands for the saved record; every other card must be the same node with the same text."""
