@@ -2039,6 +2039,36 @@ def _choice_label(control):
     return label
 
 
+def _hold_aria_radio(control):
+    """(the control, its own radio group, its document) of a custom ``role=radio`` element; None for a native input or a loose one."""
+    handle = control.evaluate_handle("""e => { if (e.tagName === 'INPUT' || e.getAttribute('role') !== 'radio') return null;
+        const group = e.closest('[role=radiogroup]'); return group ? {control: e, group, owner: e.ownerDocument} : null; }""")
+    if handle.evaluate("held => !!held"):
+        return handle
+    handle.dispose()
+    return None
+
+
+def _aria_radio_became_checked(page: Page, held, attempts: int = 12) -> bool:
+    """A component may update ``aria-checked`` shortly after the click that reported no change. Look again, read-only and briefly, at
+    that SAME control. False when it still is not checked; FillError when the control, its group or the document is no longer the one
+    that was clicked, because nothing else may then be clicked in its place."""
+    for attempt in range(attempts + 1):
+        try:
+            state = held.evaluate("""h => (!h.control.isConnected || !h.group.isConnected || h.control.ownerDocument !== h.owner ||
+                h.control.getAttribute('role') !== 'radio' ||
+                h.control.closest('[role=radiogroup]') !== h.group) ? 'changed' : h.control.getAttribute('aria-checked')""")
+        except PlaywrightError:
+            state = 'changed'
+        if state == 'changed':
+            raise FillError('The radio choice or its group was replaced after the click; nothing else is clicked')
+        if state == 'true':
+            return True
+        if attempt < attempts:
+            page.wait_for_timeout(50)
+    return False
+
+
 def _open_options(frame: Frame, loc, page: Page) -> list[str]:
     _scroll_to_control(loc)
     loc.click(timeout=8000)
@@ -2907,7 +2937,9 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
             if box.is_checked() == on or (f.kind == "radio" and not on):
                 continue
             label = _choice_label(box)
+            custom = None
             try:
+                custom = _hold_aria_radio(box) if f.kind == "radio" else None  # bound before anything is dispatched
                 if label is not None and (not box.is_visible() or box.evaluate("e=>getComputedStyle(e).opacity==='0'")):
                     _scroll_to_control(label)
                     label.click(timeout=3000)
@@ -2915,7 +2947,10 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
                 try:
                     box.set_checked(on, timeout=4000)
                 except Exception:  # read back before another action: the first may have taken effect
-                    if box.is_checked() == on:
+                    if custom is not None:
+                        if _aria_radio_became_checked(page, custom):
+                            continue
+                    elif box.is_checked() == on:
                         continue
                     if label is not None:
                         _scroll_to_control(label)
@@ -2931,6 +2966,8 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
             finally:
                 if label is not None:
                     label.dispose()
+                if custom is not None:
+                    custom.dispose()
         return "; ".join(chosen)
     if f.kind == "combobox" and loc.evaluate("e => e.matches('a.dropdown-select[role=combobox]')"):
         # These are explicitly sourced variants (for example a school's long

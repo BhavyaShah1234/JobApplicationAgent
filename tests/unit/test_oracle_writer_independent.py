@@ -45,3 +45,32 @@ def test_replaced_card_identity_stops_remaining_field_changes(run):
     assert page.evaluate('window.replacedCard'), 'fixture must actually replace the card'
     assert page.evaluate('window.afterCardReplacement') == [], result
     assert result['presses']['save'] == 0, result
+
+
+def test_a_radio_that_replaces_its_buttons_after_selection_is_rebound_before_reporting_failure(run):
+    old = "if(pill){pill.closest('ul').querySelectorAll('button').forEach(b=>b.setAttribute('aria-checked',String(b===pill)));return;}"
+    new = """if(pill){
+      const group=pill.closest('ul'), index=[...group.querySelectorAll('button')].indexOf(pill);
+      const replacement=group.cloneNode(true); group.replaceWith(replacement);
+      replacement.querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-checked',String(i===index)));
+      return;
+    }"""
+    html = portal()
+    assert old in html
+    result, page = run(html.replace(old, new))
+    assert result['state'] == 'saved_reopen_matched_editor_open', result
+    assert result['presses']['save'] == 1 and result['ui_readback'] == 'matched_on_reopen', result
+    assert page.evaluate("model['tile-e0'].latest") == 'Yes'
+
+
+def test_a_radio_that_updates_checked_state_asynchronously_is_not_clicked_again(run):
+    old = "if(pill){pill.closest('ul').querySelectorAll('button').forEach(b=>b.setAttribute('aria-checked',String(b===pill)));return;}"
+    new = """if(pill){
+      setTimeout(()=>pill.closest('ul').querySelectorAll('button').forEach(b=>b.setAttribute('aria-checked',String(b===pill))),120);
+      return;
+    }"""
+    html = portal()
+    assert old in html
+    result, _ = run(html.replace(old, new))
+    assert result['state'] == 'saved_reopen_matched_editor_open', result
+    assert result['presses']['save'] == 1 and result['ui_readback'] == 'matched_on_reopen', result
