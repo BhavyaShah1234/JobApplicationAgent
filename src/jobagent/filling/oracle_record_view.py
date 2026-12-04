@@ -290,6 +290,23 @@ _MAP = r"""(binds) => {
     if (!builders.length) {
       if (active.length) problems.push('a record is marked active but no editor is shown');
       if (tiles.length && concealed(lists[0])) problems.push('saved cards are concealed without an owned editor');
+      // Description only, for the captured closed nonempty Education shape. Existing rows remain unverified.
+      const wraps = kids(holder, 'div.profile-add-item');
+      const add = wraps.length === 1 ? kids(wraps[0], 'button.apply-flow-profile-item-tile__new-tile')[0] : null;
+      const bind = "enable: canAddProfileItem, attr: { id: addButtonId, 'data-qa': qaAttributeAdd, " +
+        "'data-profile-item-invalid': $component.isNidBlock || $component.isCitizenshipBlock ? !$component.isValid() : " +
+        "!isRequiredValidation() || customJsValidation?.showMessage?.()}, click: addProfileItem";
+      if (education && tiles.length && !problems.length && !entry.list_disabled &&
+          kids(holder, '*').length === 2 && wraps.length === 1 && kids(wraps[0], '*').length === 1 &&
+          !marked(wraps[0], 'profile-add-item--disabled') && add &&
+          kids(add, '*').length === 1 && is(kids(add, '*')[0], 'span.button__label') &&
+          all(block, 'button.apply-flow-profile-item-tile__new-tile').length === 1 &&
+          flat(attr(add, 'data-bind')) === bind && text(add) === 'Add Education' &&
+          native(HTMLButtonElement, 'type', add) === 'button' && native(HTMLButtonElement, 'form', add) === form &&
+          !['form', 'formaction', 'formmethod', 'formtarget'].some(n => has(add, n)) &&
+          shown(add) && !native(HTMLButtonElement, 'disabled', add) && attr(add, 'aria-disabled') !== 'true')
+        entry.add = {caption: text(add), type: 'button', id: attr(add, 'id') || '', owned_by_application_form: true,
+                     shown: true, disabled: false};
       continue;
     }
     const authored = kids(holder, 'div.profile-item-content > div.profile-item-content--form > form-builder')

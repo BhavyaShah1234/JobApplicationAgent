@@ -1,11 +1,13 @@
-"""Create ONE sourced education record in an Oracle Education section the page itself declares empty. Off every default path.
+"""Create ONE sourced education record in an empty or internally checked Oracle Education section. Off every default path.
 
 Pressing the portal's Add already changes the application (its draft is saved on a timer), so everything is settled first: all source
 and record-bound facts, an empty declared section, and a durable intent file written BEFORE the one Add. An existing intent file
 refuses another Add whatever happened to the first: it prevents duplicates and is never permission to fill some later blank card.
 The new editor must be the recognised one, alone and empty apart from the two yes/no defaults; it is typed with the writer's own entry
 step and finished with the writer's own Save, validation and reopen step. It never presses Cancel, Delete, Next or the application's
-Submit. It reports what it saw and grants nothing: validation is not storage, and persistence is never established here.
+Submit. The separate append_checked entry point first verifies and closes every existing, uniquely attributed study within the same
+held transaction; only then can one missing study be added beside those retained cards. Both entry points report what they saw and
+grant nothing: validation is not storage, and persistence is never established here.
 """
 import json
 import os
@@ -31,7 +33,7 @@ _ADD_NODE = r"""blockId => {
 }"""
 # Armed only around the one Add press: rechecked at dispatch; anything else that receives the press is refused.
 _ADD_GUARD_ON = r"""spec => {
-  const [button, doc, address, bind, hold] = spec, w = window;
+  const [button, doc, address, bind, hold, retained = []] = spec, w = window;
   if (w.__jobagentAddGuard) return null;
   const attr = (e, n) => Element.prototype.getAttribute.call(e, n);
   const up = (e, q) => Element.prototype.closest.call(e, q);
@@ -53,11 +55,17 @@ _ADD_GUARD_ON = r"""spec => {
         attr(button, 'aria-disabled') === 'true' || wrap.classList.contains('profile-add-item--disabled') ||
         button.textContent.replace(/\s+/g, ' ').trim() !== 'Add Education')
       return 'the Add binding, type, caption or state changed';
-    if ([...Element.prototype.querySelectorAll.call(block, 'button,[role=button]')].some(b => b !== button) ||
+    const articles = [...Element.prototype.querySelectorAll.call(block, 'article')];
+    if (articles.length !== retained.length || retained.some(([node, html, edit, del], i) =>
+        articles[i] !== node || !node.isConnected ||
+        Object.getOwnPropertyDescriptor(Element.prototype, 'outerHTML').get.call(node) !== html ||
+        !node.contains(edit) || !node.contains(del))) return 'the verified cards changed';
+    const allowed = [button, ...retained.flatMap(r => [r[2], r[3]])];
+    if ([...Element.prototype.querySelectorAll.call(block, 'button,[role=button]')].some(b => !allowed.includes(b)) ||
         Element.prototype.querySelectorAll.call(block, 'button.apply-flow-profile-item-tile__new-tile').length !== 1)
-      return 'the Add is no longer unique in its section';
-    if (Element.prototype.querySelectorAll.call(block, 'article,form-builder,input,textarea,select,iframe,[contenteditable]').length)
-      return 'the section is no longer empty';
+      return 'the Add is no longer unique beside its verified cards';
+    if (Element.prototype.querySelectorAll.call(block, 'form-builder,input,textarea,select,iframe,[contenteditable]').length)
+      return 'an editor or another control appeared';
     return '';
   };
   const state = {rejected: [], check};
@@ -124,7 +132,7 @@ class _Create(W._Write):
             for ident, _, _ in cards:
                 self.audit.pinned(block_id, ident)
 
-    def new_editor(self, block_id: str, facts_of_record: dict):
+    def new_editor(self, block_id: str, facts_of_record: dict, before=()):
         """(tile id, editor node) of the one new card and its recognised, still empty editor."""
         audit = self.audit
         block = audit.block(block_id)
@@ -133,7 +141,10 @@ class _Create(W._Write):
             raise W._Halt("unrecognised_editor", "Add did not open the one recognised editor; it is left as it is: "
                                                   + "; ".join(block["problems"])[:200])
         tile = editor["active_tile_id"]
-        if audit.frame.evaluate(_CARDS, [block_id]) != [tile] or [r["tile_id"] for r in block["records"]] not in ([], [tile]):
+        old_ids = [c[0] for c in before]
+        actual = audit.frame.evaluate(_CARDS, [block_id])
+        shown = [r["tile_id"] for r in block["records"]]
+        if tile in old_ids or len(actual) != len(old_ids) + 1 or set(actual) != set(old_ids + [tile]) or any(i not in actual for i in shown):
             raise W._Halt("unrecognised_editor", "the section does not hold exactly the one new card")
         roles = [C.EDITOR_KEYS["education"].get(f["key"]) for f in editor["fields"]]
         needed = {"school", "degree", "field", "graduated", "latest"} | ({"gpa"} if "gpa" in facts_of_record else set())
@@ -147,19 +158,23 @@ class _Create(W._Write):
         node, _ = audit.hold_editor(block_id, editor)
         return tile, node
 
-    def add(self, block_id: str, transaction_guard):
+    def add(self, block_id: str, transaction_guard, retained=()):
         """The one native Add press, rechecked at dispatch."""
         audit = self.audit
         button = audit.frame.evaluate_handle(_ADD_NODE, block_id).as_element()
         if button is None:
             raise W._Halt("refused", "the section does not hold exactly its one Add")
-        guard = audit.frame.evaluate_handle(_ADD_GUARD_ON, [button, audit.document, audit.frame_address, ADD_BIND, transaction_guard])
+        guard = audit.frame.evaluate_handle(_ADD_GUARD_ON, [button, audit.document, audit.frame_address, ADD_BIND, transaction_guard, list(retained)])
         if not guard.evaluate("s => !!s"):
             raise W._Halt("refused", "another guard is already installed")
         try:
-            if guard.evaluate("s => s.check()"):
-                raise W._Halt("refused", "the Add is not the authored one")
+            why = guard.evaluate("s => s.check()")
+            if why:
+                raise W._Halt("refused", "the Add is not the authored one: " + why)
             audit.gate()
+            self.intact(transaction_guard)
+            if self.foreign():
+                raise W._Halt("request_blocked", "an unaccounted request preceded Add; nothing is pressed")
             self.phase = "add"
             audit.result["presses"]["add"] += 1
             audit.result["editor_left_open"] = True
@@ -236,6 +251,148 @@ class _Create(W._Write):
             result["submit_attempts"] += state["attempts"] + ([] if state["intact"] else ["the transaction guard changed"])
 
 
+class _Append(_Create):
+    """One transaction: inspect/close attributed old studies, then append one missing sourced study."""
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.accounted = []                 # actual completed validation objects, never caller receipts
+
+    def foreign(self):
+        return [r for r in super().foreign() if not any(r is old for old in self.accounted)]
+
+    def retained_unchanged(self, retained):
+        for held, html, _, _ in retained:
+            if not held.evaluate("(n, html) => n.isConnected && n.outerHTML === html", html):
+                raise W._Halt("stopped", "a previously verified card changed; nothing more is entered or saved")
+
+    def create(self, facts, source_record, intent_path, intent, result):
+        audit = self.audit
+        records, _ = C.source_records(facts, "education")
+        record, latest = records[source_record], C._latest(records)
+        blocks = audit.bind()
+        found = [b for b in blocks if b["entity"] == "Education"]
+        if (len(found) != 1 or found[0]["variant"] != "tiles" or not found[0].get("add") or
+                found[0]["editor"] or found[0]["problems"] or not found[0]["records"]):
+            raise W._Halt("refused", "there is no single closed nonempty Education section with its own Add")
+        section = found[0]
+        if any(r["invalid"] or r["read_only"] or r["active"] for r in section["records"]):
+            raise W._Halt("refused", "an existing study is invalid, read-only or active")
+        block_id, before, assignments = section["block_id"], audit.cards(section), []
+        for card in before:
+            candidates = [ident for ident, row in records.items()
+                          if W._could_be(card, row, [other for key, other in records.items() if key != ident])]
+            if len(candidates) != 1:
+                raise W._Halt("refused", "an existing card cannot be attributed to one source study")
+            assignments.append((card[0], candidates[0]))
+        if source_record in [ident for _, ident in assignments]:
+            raise W._Halt("already_present", "a card could already be this study; no Add is intended")
+        if len({ident for _, ident in assignments}) != len(assignments):
+            raise W._Halt("refused", "multiple existing cards could be the same source study")
+        try:
+            self.backend = oracle_backend.bind(audit.frame, self.posting)
+        except oracle_backend.Error:
+            raise W._Halt("refused", "the API-base declaration is malformed or belongs to another application") from None
+        result["backend_origin"] = self.backend.origin if self.backend is not None else None
+        snapshot = self.sections(block_id)
+        guard = audit.frame.evaluate_handle(W._HOLD_ON)
+        if not guard.evaluate("s => !!s"):
+            snapshot["nodes"].dispose()
+            raise W._Halt("refused", "another guard is already installed")
+        retained = []
+        try:
+            for tile, ident in assignments:
+                self.intact(guard)
+                self.unchanged(snapshot, block_id, "before")
+                current = audit.block(block_id)
+                if current["problems"] or current["editor"] or audit.cards(current) != before:
+                    raise W._Halt("refused", "the closed Education cards changed before inspection")
+                for old, *_ in before:
+                    audit.pinned(block_id, old)
+                editor, halt = self.own_edit(block_id, tile, before, guard)
+                self.intact(guard)
+                if halt or self.foreign():
+                    raise W._Halt("request_blocked", halt or "an unaccounted request followed Edit")
+                node, _ = audit.hold_editor(block_id, editor)
+                if (editor["active_tile_id"] != tile or node.evaluate(W._INVALID) or
+                        not self.reading(editor, records[ident], latest == ident, result, records, ident)):
+                    raise W._Halt("refused", "the existing editor does not fully match its one source study; it is left open")
+                self.close_matching(guard, block_id, tile, node, records[ident], records, ident, latest, result, current, snapshot)
+                # close_matching requires exactly one completed bound validation. Retain its object identity, not a flag supplied
+                # by a caller. Subsequent checks still see every new/unknown request; all observations remain in the result.
+                accepted = self.foreign()
+                if len(accepted) != 1 or accepted[0].get("validation_result") != "validation_passed":
+                    raise W._Halt("request_blocked", "the closed study has no single accounted validation")
+                self.accounted.extend(accepted)
+                audit.settled = len(audit.result["requests"])
+                result["checked_existing"].append({"tile_id": tile, "source_record": ident, "ui_readback": "matched_before_cancel"})
+            result.update(state="stopped", ui_readback="not_attempted")
+            self.intact(guard)
+            self.unchanged(snapshot, block_id, "before")
+            current = audit.block(block_id)
+            if current["problems"] or current["editor"] or audit.cards(current) != before or not current.get("add"):
+                raise W._Halt("refused", "the verified closed section changed before Add")
+            for tile, *_ in before:
+                node = audit.pinned(block_id, tile)
+                delete = node.evaluate_handle("n => { const a = Element.prototype.querySelectorAll.call(n, 'button.apply-flow-profile-item-tile__delete-icon'); return a.length === 1 ? a[0] : null; }").as_element()
+                if delete is None:
+                    raise W._Halt("refused", "an existing card has no single owned Delete control")
+                retained.append([node, node.evaluate("n => n.outerHTML"), audit.node(block_id, tile, "edit"), delete])
+            if self.foreign():
+                raise W._Halt("request_blocked", "an unaccounted request preceded Add")
+            try:
+                record_intent(intent_path, intent)
+            except FileExistsError:
+                raise W._Halt("intent_exists", "an Add was already intended; nothing is added") from None
+            result["intent"] = "recorded"
+            self.add(block_id, guard, retained)
+            self.intact(guard)
+            if self.foreign():
+                raise W._Halt("request_blocked", "an unaccounted request followed Add")
+            tile, node = self.new_editor(block_id, record, before)
+            result["tile_id"] = tile
+            self.retained_unchanged(retained)
+            self.unchanged(snapshot, block_id, "before")
+            update_intent(intent_path, {**intent, "state": "card_opened", "tile_id": tile})
+            wanted = {r: record[r].value for r in ("school", "degree", "field", "gpa") if r in record}
+            wanted["graduated"] = "Yes" if C._text(record["graduated"].value) in C._YES else "No"
+            wanted["latest"] = "Yes" if latest == source_record else "No"
+            self.phase = "typing"
+            for role in W.ORDER:
+                if role in wanted:
+                    self.intact(guard)
+                    self.retained_unchanged(retained)
+                    self.unchanged(snapshot, block_id, "before")
+                    self.enter(block_id, tile, node, role, record.get(role), wanted[role])
+                    self.intact(guard)
+                    if self.foreign():
+                        raise W._Halt("request_blocked", "an unaccounted request followed source entry")
+            self.unchanged(snapshot, block_id, "before")
+            self.retained_unchanged(retained)
+            self.commit(guard, block_id, tile, node, record, records, source_record, latest, result,
+                        before + [(tile, "", "")], require=("validation_passed",))
+            self.retained_unchanged(retained)
+            self.unchanged(snapshot, block_id, "after")
+        finally:
+            try:
+                state = audit.frame.evaluate(W._HOLD_OFF, guard)
+            except Exception:
+                state = {"attempts": ["unreadable: the document changed"], "intact": False}
+            result["submit_attempts"] += state["attempts"] + ([] if state["intact"] else ["the transaction guard changed"])
+            try:
+                snapshot["nodes"].dispose()
+            except Exception:
+                pass
+
+
+def append_checked(page, facts, *, posting: str, source_record: str, intent_path, timeout_s: float = 8.0) -> dict:
+    """OFF DEFAULT: inspect and close every existing sourced study, then append one missing study. No submit or default authority.
+
+    Existing rows must identify distinct source records and fully match all exposed fields. One transaction holds their actual nodes
+    across inspection, Add, entry, validation and reopen. A durable intent precedes the sole Add; it is never automatically retried.
+    """
+    return _run(page, facts, posting=posting, source_record=source_record, intent_path=intent_path, timeout_s=timeout_s, append=True)
+
+
 def create(page, facts, *, posting: str, source_record: str, intent_path, timeout_s: float = 8.0) -> dict:
     """Add, type, validate and reopen the education record `source_record` in an empty declared section. Returns a private diagnostic.
 
@@ -244,19 +401,25 @@ def create(page, facts, *, posting: str, source_record: str, intent_path, timeou
     readback_mismatch, readback_matched_but_request_followed, saved_reopen_matched_editor_open, outcome_unknown or stopped. Once
     ``intent`` is recorded another call with the same ``intent_path`` does nothing, whatever this one ended with.
     """
+    return _run(page, facts, posting=posting, source_record=source_record, intent_path=intent_path, timeout_s=timeout_s)
+
+
+def _run(page, facts, *, posting, source_record, intent_path, timeout_s, append=False):
     intent_path = Path(intent_path)
     result = {"state": "stopped", "reason": "", "source_record": source_record, "intent": "none", "tile_id": None,
               "saved_tile_id": None, "questions": [], "differences": [], "unknown": [], "ui_readback": "not_attempted",
               "server": "not_observed", "server_operation": "not_established", "persistence": "not_established",
               "presses": {"add": 0, "edit": 0, "save": 0, "cancel": 0}, "editor_left_open": False, "requests": [],
               "submit_attempts": []}
+    if append:
+        result["checked_existing"] = []
     ready = W.prepare(facts)
     result["questions"] = ready["questions"]
     if source_record not in ready["records"]:
         result.update(state="refused", reason="that is not a sourced study")
-    elif any(q["record"] == source_record for q in ready["questions"]):
+    elif any(append or q["record"] == source_record for q in ready["questions"]):
         result.update(state="needs_source", reason="the sources do not state every component of this study")
-    elif any(p.startswith(source_record + ":") for p in ready["problems"]):
+    elif any(append or p.startswith(source_record + ":") for p in ready["problems"]):
         result.update(state="refused", reason="the sources of this study contradict each other")
     elif ready["latest"] is None:
         result.update(state="refused", reason="the source dates do not settle which study is most recent")
@@ -264,7 +427,7 @@ def create(page, facts, *, posting: str, source_record: str, intent_path, timeou
         result.update(state="intent_exists", reason="an Add was already intended for this application; nothing is pressed")
     if result["reason"]:
         return result
-    write = _Create(page, posting, timeout_s)
+    write = (_Append if append else _Create)(page, posting, timeout_s)
     write.audit.result["presses"]["add"] = 0
     intent = {"source_record": source_record, "posting": challenge.safe_url(posting), "state": "add_pending",
               "created": datetime.now(timezone.utc).isoformat()}
