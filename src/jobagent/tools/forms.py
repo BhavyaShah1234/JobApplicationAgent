@@ -2749,7 +2749,14 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
         loc.select_option(**({'value':values[0]} if values else {'label':opt}),timeout=8000)
         return opt
     if f.kind == "checkbox":
+        from jobagent.tools import terms_checkbox
         want = _norm(answer) in ("checked", "yes", "true", "agree", "i agree", "accept")
+        intent = terms_checkbox.begin(loc, f.label, want)
+        def finish_terms():
+            try:
+                return terms_checkbox.finish(loc, intent)
+            except terms_checkbox.TermsError as exc:
+                raise FillError(str(exc)) from exc
         if loc.evaluate("e => e.tagName==='INPUT' && e.type==='checkbox' && getComputedStyle(e).opacity==='0'"):
             # Bootstrap-style checkboxes remain geometrically visible, while
             # their associated label receives pointer events. Never force a
@@ -2762,12 +2769,21 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
             }''').as_element()
             if label is not None:
                 if loc.is_checked()!=want:label.click(timeout=8000)
+                finish_terms()
                 return "checked" if want else ""
         if loc.is_visible():
-            loc.set_checked(want, timeout=8000)
+            try:
+                loc.set_checked(want, timeout=8000)
+            except PlaywrightError:
+                # The first check may have opened its own terms dialog. Never
+                # click the now-covered background control a second time.
+                if not finish_terms():
+                    raise
+                return "checked"
         else:  # styled box: its label takes the click
             if loc.is_checked() != want:
                 shadow_locator(frame, f'label:has([data-jf="{f.id}"])').first.click(timeout=8000)
+        finish_terms()
         return "checked" if want else ""
     if f.kind == "buttons":  # press the button that is the answer (Ashby Yes / No)
         opt = close_option(answer, f.options) if close else _choose(f.label, answer, f.options, tie_break)
