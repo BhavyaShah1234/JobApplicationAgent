@@ -582,6 +582,9 @@ def compile_facts(data, raw_jd, reference_date=''):
                             variants=[f'{city}, {county}, {code}']
                         elif component=='county' and county and code:
                             variants=[county,f'{county}, {code}']
+                        elif component=='postal_code' and city and code and re.fullmatch(r'\d{5}(?:-\d{4})?',str(v)):
+                            variants=[f'{v}, {city}, {code}']
+                            if county:variants.insert(0,f'{v}, {city}, {county}, {code}')
                     if q == 'Phone' and component == 'country_code' and value.get('country'):
                         variants = [f"{value['country']} ({v})", str(value['country'])]
                     facts.append(Fact(source+'/'+component, aliases, str(v), source+'/'+component,
