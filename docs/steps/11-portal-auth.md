@@ -169,3 +169,21 @@ three-portal new/existing-account, reuse and mailbox acceptance remains **partia
 Adobe Workday check signed in in 41.5 seconds without registration or an application submission. Amazon's earlier
 run reached its profile but failed its terminal proof; a later observation fix exposes ordinary visible header
 text to the model and still requires live verification. See the dated run records before treating that as fixed.
+
+
+## Work-authorization source scope (3 December 2026, unreleased)
+
+Application answers after sign-in are separate from account authentication. The observed wording
+“Are you legally allowed to work in the US?” now routes to the saved US authorization declaration.
+A declaration for one country cannot answer another or a multi-country question. Generic current
+authorization also cannot answer permanent, unrestricted or any-employer rights, nor can a No to
+those narrower questions answer No to ordinary current authorization. An exact owner declaration
+is preserved; otherwise country and rights qualifiers must match. Citizenship, a generated mailing
+address and the usual location of queued jobs are not authorization evidence. A question about an
+unnamed job country remains for the owner unless its exact saved declaration exists.
+
+The final independent routing gate passed247 cases in18.33s with no skips. Claude's separate80-case
+filling/salary integration gate passed before the parent added the any-employer qualifier; the
+final247-case gate includes that extension. These are frozen offline fixture checks, not evidence
+that the three-provider signup/login/mail-cleanup acceptance is complete. No canonical answers
+were changed. Private proof: `outputs/verification/current-image-smokes-20261203/work-authorization-focused-acceptance.json`.

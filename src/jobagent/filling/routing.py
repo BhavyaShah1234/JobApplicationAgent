@@ -175,7 +175,8 @@ def family(text):
       ('privacy_consent',r'privacy|data processing'),
       ('on_site',r'on site|onsite|work (?:from|in|at).*office'),
       ('work_documentation',r'\b(?:can|could|will|would) you (?:provide|present|produce|supply|furnish|show)\b.*\b(?:documentation|documents?|proof|evidence)\b.*\b(?:identity|identification|right to work|eligibility to work|work eligibility|employment eligibility|work authorization)\b'),
-      ('sponsorship',r'sponsor'),('work_authorization',r'legally authorized|eligible to work|authorized to work|valid (?:work|employment) authori[sz]ation|authori[sz]ation to work'),
+      ('sponsorship',r'sponsor'),('work_authorization',r'legally authorized|eligible to work|authorized to work|valid (?:work|employment) authori[sz]ation|authori[sz]ation to work|'
+                            r'^are you legally allowed to work in (?:the )?(?:us|u s|usa|u s a|united states(?: of america)?)$'),   # United States only: no other place
       ('citizenship_status',r'\bcitizen(?:ship)?\b|\bnational\b|permanent resident|\brefugee\b|\basylee\b'),
       ('residency',r'(?:resident|reside|live) (?:of|in) (?:the )?(?:state|california|arizona|new york|texas|united states)|resident of|'
                    r'\b(?:located|based|reside|live)\b.*\b(?:east coast|west coast|time ?zones?)\b|'
@@ -504,6 +505,70 @@ def _current_employment_candidates(field,facts,kind):
             entity_scope(x.section)==chosen and component in x.aliases]
 
 
+# --- which country a work-authorization question is about -------------------------------------------------------------------------
+# A declaration about one country must never answer for another. No country list and no inference (address, citizenship, "jobs are
+# usually US"): the question's own words decide, and anything that cannot be established goes to the owner.
+_US_MENTION = re.compile(r'(?i:\bunited states(?: of america)?\b)|\b[Uu]\.[Ss]\.(?:[Aa]\.)?|\bUSA\b|\bUS\b|\bU\.S\b')   # never the pronoun "us"
+_PLACE_AFTER = re.compile(r'\b(?:work|working|employment|employed|authori[sz]ation|authori[sz]ed|eligible|allowed)(?: (?:legally|lawfully))?'
+                          r'(?: (?:with|for) (?:any|all) employers?)? (?:in|within) (.*?)'
+                          r'(?=$| (?:for|with|without|note|now|if|please|on|as|e g)\b)')       # deliberately not cut at "and" / "or"
+_US_PLACE = re.compile(r'(?:the )?usjur(?: (?:permanently|currently|today|lawfully|legally))*')
+# What may follow the place phrase without changing which country is asked about. Anything else (", if not, Canada", "as well as Canada",
+# "for a role in Toronto") is not silently dropped: the question then goes to the owner.
+_BENIGN_TAIL = re.compile(
+    r'(?:\s*(?:for (?:any|all) employers?|for (?:this|our|the) (?:company|employer|role|position)|now|currently|today|'
+    r'without (?:any )?restrictions?|on an? (?:unrestricted|permanent) basis|'
+    r'note respond yes only if your work authorization is effective as of the date you complete this questionnaire))*'
+    r'(?:\s*for (?!(?:a|an|the|our|this|any|all|role|position|office|remote|work)\b)[a-z0-9]+(?: (?:inc|llc|corp|company))?)?'     # "for Garmin"
+    r'(?:\s*(?:now|currently|today))?\s*')
+
+
+def work_jurisdiction(text):
+    """('us'|'named'|'job'|'unspecified', places) for the wording of a work-authorization question or declaration."""
+    q = norm(_US_MENTION.sub(' usjur ', str(text)))
+    found = [m for m in _PLACE_AFTER.finditer(q) if m.group(1).strip()]
+    places = [m.group(1).strip() for m in found]
+    if not places:
+        return 'unspecified', ()
+    foreign = [p for p in places if not _US_PLACE.fullmatch(p)]
+    if foreign and all(re.match(r'(?:(?:the|this|that) )?(?:country|location|region)\b', p) for p in foreign):
+        return 'job', ()
+    for index, match in enumerate(found):                       # the words after each place, up to the next place phrase
+        tail = q[match.end(1):found[index + 1].start() if index + 1 < len(found) else len(q)]
+        if not _BENIGN_TAIL.fullmatch(tail):
+            return 'unspecified', ()
+    if not foreign:
+        return 'us', ()
+    return 'named', tuple(sorted({re.sub(r'^the ', '', p) for p in places}))
+
+
+# Permanent, unrestricted and any-employer rights are claims of their own: a general authorization does not prove them, and a "No" to them says nothing
+# about ordinary current authorization.
+_RIGHTS = (('permanent', r'\bpermanent(?:ly)?\b|\bindefinite(?:ly)?\b'),
+           ('unrestricted', r'\bunrestricted\b|\bwithout (?:any )?restrictions?\b'),
+           ('any_employer', r'\b(?:any|all) employers?\b'))
+
+
+def rights_qualifiers(text):
+    q = norm(text)
+    return frozenset(name for name, pattern in _RIGHTS if re.search(pattern, q))
+
+
+def jurisdiction_allows(field, fact):
+    """May this declaration answer this work-authorization question? Only an owner's declaration: for the owner's exact wording, or
+    otherwise only for the very jurisdiction the question names and the same rights qualifiers (permanence, restrictions and employer scope). A question about the job's (unnamed) country, or naming no place,
+    takes no other wording's answer; a model's or a posting's wording is never authorization evidence."""
+    if fact.authority != 'owner' or fact.record:
+        return False
+    if norm(field.label) in map(norm, fact.aliases):
+        return True
+    asked = work_jurisdiction(field.label)
+    if asked[0] not in ('us', 'named'):
+        return False
+    qualified = rights_qualifiers(field.label)
+    return any(work_jurisdiction(alias) == asked and rights_qualifiers(alias) == qualified for alias in fact.aliases)
+
+
 def candidates(field,facts):
     kind=field_family(field)
     current=_current_employment_candidates(field,facts,kind)
@@ -512,6 +577,8 @@ def candidates(field,facts):
     if projected is not None:return projected
     allowed=[x for x in facts if scope_allows(field,x) and
              (kind=='postal_address' or not x.id.endswith('/Current address/answer/formatted'))]
+    if kind=='work_authorization':
+        allowed=[x for x in allowed if jurisdiction_allows(field,x)]
     if kind=='postal_address':
         context=norm(field.label+' '+field.help)
         third_party=re.search(r'\b(?:school|university|employer|company)(?: s)? (?:address|location|city|region|country)\b|'
