@@ -5,8 +5,9 @@ Cancel. It never types, saves, adds, deletes, advances or submits, calls no fram
 portal's submit-typed buttons, so each runs under a guard that cancels any form submission and records the attempt.
 
 `audit()` returns what it saw: readings, differences, unknowns, blockers, and every non-GET request seen around its presses with the
-status of its response when one arrived in time. Opening or cancelling a record is NOT assumed to write nothing: after the first such
-request nothing more is pressed. The result
+status of its response when one arrived in time. Opening or cancelling a record is NOT assumed to write nothing: after the first
+unclassified request nothing more is pressed. One known analytics call of another company (see `_external_telemetry`) is labelled
+`external_telemetry`: it stays listed, it is not called write-free and it says nothing about any record. The result
 describes that moment in that document. Nothing here accepts a result, a receipt or a flag as permission, and `trusted` only means this
 one run saw no reason to doubt: a caller that wants to rely on records has to audit again.
 """
@@ -407,6 +408,19 @@ def _operation_hints(request) -> dict:
     return hints
 
 
+def _external_telemetry(request, hints: dict, posting: str) -> bool:
+    """Exactly LinkedIn's documented tracking call, seen from another portal: POST by fetch to https://www.linkedin.com/li/track (no
+    user information, no other port) with no operation override, upsert or unreadable headers. It is analytics outside the portal:
+    kept in the result, never evidence about a record. Everything else, and everything when the posting is LinkedIn's own, is unknown."""
+    try:
+        parts, own = urlsplit(request.url), (urlsplit(posting).hostname or "").rstrip(".")
+        return (bool(own) and own != "linkedin.com" and not own.endswith(".linkedin.com") and parts.scheme == "https" and
+                parts.netloc in ("www.linkedin.com", "www.linkedin.com:443") and parts.path == "/li/track" and
+                request.method == "POST" and request.resource_type == "fetch" and not hints)
+    except Exception:
+        return False
+
+
 class _Stop(Exception):
     pass
 
@@ -468,8 +482,10 @@ class _Audit:
         def seen(request):
             if request.method not in ("GET", "HEAD", "OPTIONS"):
                 observed.append((request, len(self.result["requests"])))
+                hints = _operation_hints(request)
+                known = {"classification": "external_telemetry"} if _external_telemetry(request, hints, self.posting) else {}
                 self.result["requests"].append({"phase": phase, "method": request.method, "resource": request.resource_type,
-                                                **_shape(request.url), "body_keys": _body_keys(request), **_operation_hints(request)})
+                                                **_shape(request.url), "body_keys": _body_keys(request), **hints, **known})
 
         def answered(response):                             # status only: never a body or header, nothing fetched again
             for request, index in observed:
@@ -527,6 +543,9 @@ class _Audit:
         except Exception:
             pass                                            # unknown stays "left open"
 
+    def unclassified(self) -> bool:
+        return any(r.get("classification") != "external_telemetry" for r in self.result["requests"])
+
     def cards(self, block):
         return [(r["tile_id"], r["title"], r["subtitle"]) for r in block["records"]]
 
@@ -577,7 +596,7 @@ class _Audit:
             button.click(timeout=5000)
             block = self.wait(block_id, lambda b: b["editor"] is not None)
         editor = block["editor"]
-        if self.result["requests"]:
+        if self.unclassified():
             why = "a request other than a read followed Edit; nothing more was pressed and any editor is left open"
             if editor and editor["pinned"] and editor["active_tile_id"] == tile_id:
                 return editor["fields"], why                # already on the page: reading it presses nothing
@@ -621,7 +640,7 @@ class _Audit:
             self.pinned(block_id, ident)
         if wrong:
             raise _Stop("Edit opened another record's editor; it was cancelled")
-        return fields, ("a request other than a read followed Cancel; nothing more was pressed" if self.result["requests"] else "")
+        return fields, ("a request other than a read followed Cancel; nothing more was pressed" if self.unclassified() else "")
 
     def run(self, facts):
         self.gate()
@@ -725,7 +744,7 @@ def audit(page, facts, *, posting: str, timeout_s: float = 8.0) -> dict:
     """Audit the saved records of the open application of `posting`. Always returns its readings; never raises for a portal surprise.
 
     The result holds the candidate's history: keep it private. `trusted` is True only when this run read every record, matched each to
-    exactly one source record with no difference or unknown, saw no request but reads and no submit attempt, and left no editor open.
+    exactly one source record with no difference or unknown, saw no unclassified request but reads and no submit attempt, and left no editor open.
     """
     run = _Audit(page, posting, timeout_s)
     result = run.result
@@ -737,7 +756,7 @@ def audit(page, facts, *, posting: str, timeout_s: float = 8.0) -> dict:
         result["stopped"] = f"the audit failed ({type(exc).__name__})"
     if result["stopped"]:
         result["blockers"].append("saved records could not be audited: " + result["stopped"])
-    if result["requests"]:
+    if run.unclassified():
         result["blockers"].append("a request other than a read was seen around Edit or Cancel and is not classified")
     if result["submit_attempts"]:
         result["blockers"].append("a form submission was attempted around Edit or Cancel (it was cancelled)")

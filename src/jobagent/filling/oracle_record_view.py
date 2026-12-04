@@ -203,6 +203,30 @@ _MAP = r"""(binds) => {
     const holder = holders[0], form = up(holder, 'form.apply-flow__content-form');
     if (!form) problems.push('the records are not inside the application form');
     const lists = kids(holder, 'div.profile-item-list');
+    if (!lists.length && form && !entry.required && entity === 'Licenses and Certificates') {
+      // Captured optional-empty shape: no list/editor/record, only the owned Add
+      // button and empty native wrappers. This grants no action or licence claim.
+      const adds = all(holder, 'button.apply-flow-profile-item-tile__new-tile');
+      const add = adds.length === 1 ? adds[0] : null;
+      const bind = "enable: canAddProfileItem, attr: { id: addButtonId, 'data-qa': qaAttributeAdd, " +
+        "'data-profile-item-invalid': $component.isNidBlock || $component.isCitizenshipBlock ? !$component.isValid() : " +
+        "!isRequiredValidation() || customJsValidation?.showMessage?.()}, click: addProfileItem";
+      const nodes = all(holder, '*');
+      const unsupported = [holder, ...nodes].some(n => native(Element, 'shadowRoot', n) || window.__jobagentRoot?.(n) ||
+        !['DIV', 'SPAN', 'BUTTON'].includes(tagOf.call(n)) ||
+        (tagOf.call(n) === 'BUTTON' && n !== add) || has(n, 'contenteditable') ||
+        (attr(n, 'role') && !(add && holds(add, n))));
+      const walker = Document.prototype.createTreeWalker.call(document, holder, NodeFilter.SHOW_TEXT);
+      let outsideText = false;
+      while (walker.nextNode()) if (flat(walker.currentNode.nodeValue) && (!add || !holds(add, walker.currentNode))) outsideText = true;
+      if (add && !unsupported && !outsideText && !all(block, 'article,form-builder,input,textarea,select,iframe').length &&
+          flat(attr(add, 'data-bind')) === bind && text(add) === 'Add License' &&
+          native(HTMLButtonElement, 'type', add) === 'button' && native(HTMLButtonElement, 'form', add) === form &&
+          !['form', 'formaction', 'formmethod', 'formtarget'].some(n => has(add, n))) {
+        entry.empty_declared = true;
+        continue;
+      }
+    }
     if (lists.length !== 1) { problems.push('the block does not hold one record list'); continue; }
     entry.list_disabled = marked(lists[0], 'profile-item-list--disabled');
     const tiles = kids(lists[0], 'article.apply-flow-profile-item-tile');
