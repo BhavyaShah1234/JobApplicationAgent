@@ -829,6 +829,18 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
         if "NEW_PASSWORD_FORM" in view and typed and not state["alt_password_used"] and \
                 any(h.startswith(("click", "press_enter")) for h in recent[typed[-1] + 1:]):
             pw_submitted = True
+        # After an actual credential/code dispatch, the next screen may already
+        # be the application. Do not ask an account model to fill its fields or
+        # wait for it to choose Next before handing it to the application agent.
+        # This is application evidence only: account/mail proof stays separate.
+        if goal=='sign_in' and any(p.get('credentials') is True or p.get('selected_code') is True for p in posts):
+            from jobagent.tools import application_handoff
+            opened, proof=application_handoff.open_application(page,url)
+            if opened:
+                state['state'],state['application_proof']='application_open',proof
+                history.append('The requested application is open after an authentication dispatch; no application field was answered by the account agent')
+                log(f'portal {host}: the requested application is open; handing it to the application filler without another account-model call')
+                break
         msgs = [SystemMessage({"sign_in": PROMPT, "register": REGISTER_PROMPT, "sign_out": SIGN_OUT_PROMPT, "reset_password": RESET_PROMPT}[goal]),
                 HumanMessage(f"PORTAL: {host}\nURL: {page.url[:150]}\n"
                              + (f"NOTES FROM EARLIER VISITS: {notes_for_prompt(notes, page.url)}\n" if notes else "")
