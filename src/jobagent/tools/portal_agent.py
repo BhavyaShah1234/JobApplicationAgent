@@ -17,7 +17,7 @@ from typing import Literal
 from uuid import uuid4
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from playwright.sync_api import Error as PlaywrightError, Page
+from playwright.sync_api import Error as PlaywrightError, Page, TimeoutError as PlaywrightTimeoutError
 from pydantic import BaseModel, Field
 
 from jobagent import db, llm
@@ -29,6 +29,28 @@ from jobagent.tools.form_scope import UTILITY_CONTROL_JS
 
 MAX_STEPS = 30
 MAX_UNCHANGED_WAITS = 4
+PRE_ACTION_MS = 2000          # how long any look at an observed control may wait before the observation counts as gone
+# The control's own facts, read from one pinned element in one go: nothing here waits for a replacement to appear.
+TARGET_FACTS_JS = """e => ({connected: e.isConnected, tag: e.tagName, type: e.getAttribute('type'), href: e.getAttribute('href'),
+    filled: 'value' in e && !!e.value,
+    options: e.tagName === 'SELECT' ? [...e.options].map(o => o.text.trim()).filter(Boolean) : []})"""
+_GONE = ('execution context was destroyed', 'frame was detached', 'frame has been detached', 'element is not attached',
+         'element was detached', 'can be evaluated only in the context', 'cannot find context')
+
+
+def _target_gone(exc: Exception) -> bool:
+    """A wait that ran out, or the observed control's document or element going away. Anything else (a closed browser, a script
+    error) stays an error."""
+    return isinstance(exc, PlaywrightTimeoutError) or any(reason in str(exc).lower() for reason in _GONE)
+
+
+def _still_connected(pinned) -> bool:
+    try:
+        return bool(pinned.evaluate("e => e.isConnected"))
+    except PlaywrightError as exc:
+        if _target_gone(exc):
+            return False
+        raise
 CAPTCHA_FRAME = re.compile(r"(?i)hcaptcha|recaptcha|google\.com/recaptcha|challenges\.cloudflare|arkoselabs|funcaptcha")
 
 AUTH_LABEL_JS = r"""e => {
@@ -440,17 +462,16 @@ def _target(frames: dict, a: AuthAction):
                 return None
             ref = f'{frames.epochs[a.frame]}:{a.element}'
             loc = f.locator(f'[data-agent-auth-ref="{ref}"]')
-            if loc.count() != 1 or not loc.is_visible() or loc.is_disabled():
+            if loc.count() != 1 or not loc.is_visible() or loc.is_disabled(timeout=PRE_ACTION_MS):
                 return None
-            if not loc.evaluate(TARGET_MATCH_JS, frames.items_by_frame[a.frame][a.element]):
+            if not loc.evaluate(TARGET_MATCH_JS, frames.items_by_frame[a.frame][a.element], timeout=PRE_ACTION_MS):
                 return None
             return loc
         if f.evaluate(ACTION_JS, [a.element, a.action, a.value]) != "ok":
             return None
         return f.locator('[data-agent-target="1"]').last
     except PlaywrightError as exc:
-        if any(reason in str(exc).lower() for reason in
-               ('execution context was destroyed', 'frame was detached', 'frame has been detached')):
+        if _target_gone(exc):
             return None          # next turn reads the destination instead of crashing
         raise
 
@@ -998,7 +1019,20 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
         if loc is None:
             history.append(f"{a.action} on F{a.frame}[{a.element}] discarded: the observed control is no longer available; read the page again")
             continue
-        if a.action in ('click', 'press_enter') and (why := application_action_refusal(loc)):
+        changed = f"{a.action} on F{a.frame}[{a.element}] discarded: the observed control changed before it could be used; read the page again"
+        try:                    # one pinned element: a page that moves on now costs this action, never the run
+            pinned = loc.element_handle(timeout=PRE_ACTION_MS)
+            facts = pinned.evaluate(TARGET_FACTS_JS)
+            sends_application = application_action_refusal(pinned) if a.action in ('click', 'press_enter') else None
+        except PlaywrightError as exc:
+            if not _target_gone(exc):
+                raise
+            history.append(changed)
+            continue
+        if not facts['connected']:
+            history.append(changed)
+            continue
+        if why := sends_application:
             state['reason'] = why
             history.append(why)
             log(f'portal {host}: {why}')
@@ -1010,7 +1044,7 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                     log(f'portal {host}: the requested application is open; account sign-in stays unconfirmed')
             break
         if a.action in ('click', 'press_enter') and (why := recovery_refusal(
-                goal, label=_label(frames, a), url=loc.get_attribute('href') or '')):
+                goal, label=_label(frames, a), url=facts['href'] or '')):
             state['reason'] = why
             history.append(why)
             log(f'portal {host}: {why}')
@@ -1046,26 +1080,26 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
             history.append(state['reason'])
             log(f"portal {host}: {state['reason']}")
             break
-        if a.action == "fill" and loc.evaluate("e => e.tagName") == "SELECT":
+        if a.action == "fill" and facts['tag'] == "SELECT":
             # a native list is chosen from, not typed into (e.g. a phone country code): pick the matching option
             from jobagent.tools import forms
-            options = loc.evaluate("e => [...e.options].map(o => o.text.trim()).filter(Boolean)")
+            options = facts['options']
             opt, _ = forms.match_option(value, options)
             if opt is None:
                 history.append(f"refused: \"{_label(frames, a)}\" is a list; use action select with one of {options[:20]}")
                 continue
             a = a.model_copy(update={"action": "select", "value": opt})
             value = opt
-        if a.action == "fill" and not a.value and (loc.input_value() if loc.evaluate("e => 'value' in e") else ""):
+        if a.action == "fill" and not a.value and facts['filled']:
             history.append(f"refused: an empty fill would clear \"{_label(frames, a)}\"; click the button instead")
             continue
-        if a.action == 'fill' and (why := credential_fill_refusal(a.value, (loc.get_attribute('type') or '').lower())):
+        if a.action == 'fill' and (why := credential_fill_refusal(a.value, (facts['type'] or '').lower())):
             history.append(why)
             continue
         if a.action == "click":
             nav_label = _label(frames, a)
             try:
-                choices = open_account_menu_choices(loc) if goal in ('sign_in', 'register') else []
+                choices = open_account_menu_choices(pinned) if goal in ('sign_in', 'register') else []
             except PlaywrightError:
                 history.append('Account menu changed before inspection; read its current controls again')
                 continue
@@ -1096,17 +1130,20 @@ def _run(page: Page, url: str, values: dict, inbox, hitl, host: str, log, model,
                 login_candidate = {"posts": len(posts), "banner_before": bool(REJECTED.search(shown_text)),
                                    "submit_like": a.action == "press_enter" or (
                                        bool(SUBMIT_LABEL.search(label_now)) and not NOT_A_SUBMIT.search(label_now))}
+        # one labelled box per digit: the code is distributed over the whole group, whether {CODE} or {CODE[n]} was asked for
+        split = bool(a.action == 'fill' and code and re.fullmatch(r"\{CODE(?:\[\d+\])?\}", a.value) and email_code.is_digit_box(pinned))
+        if not _still_connected(pinned):          # before any receipt, code or dispatch bookkeeping
+            history.append(changed)
+            continue
         if receipt_watch.receipt is not None:
             if a.action == 'click':
-                receipt_watch.receipt.allow_profile_action(loc, page.url)
+                receipt_watch.receipt.allow_profile_action(pinned, page.url)
             else:
                 receipt_watch.clear('a non-profile action followed the code submission')
         submitting_code = a.action == 'fill' and code and '{CODE' in a.value
         code_posts = len(posts)
         if submitting_code:
             receipt_watch.begin(code, page.url)
-        # one labelled box per digit: the code is distributed over the whole group, whether {CODE} or {CODE[n]} was asked for
-        split = bool(a.action == 'fill' and code and re.fullmatch(r"\{CODE(?:\[\d+\])?\}", a.value) and email_code.is_digit_box(loc))
         entered = ""
         try:
             if split:
