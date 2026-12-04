@@ -36,10 +36,14 @@ If the smoke test fails it **goes back to the previous image by itself** and exi
 
 ## Backup and restore
 `scripts/agentctl backup` writes `backups/agent-<time>.tar.gz` (mode 600, with a checksum) holding `data/` and `state/`; `--with-outputs` adds `outputs/`.
-It leaves out `.env`, the browser profile and the logs. **The VAULT_KEY is not in the archive on purpose**: an archive next to its own key would make the
+Run backup with all jobs and other state writers idle, preferably after `scripts/agentctl down`; backup does not quiesce SQLite itself.
+It leaves out `.env`, browser/desktop profiles, logs, HITL state (including presence/pending answers), and lock files. **The VAULT_KEY is not in the archive on purpose**: an archive next to its own key would make the
 encryption pointless. Store the key somewhere safe (a password manager); without it `state/vault.enc` cannot be read.
-`scripts/agentctl restore FILE --yes` puts an archive back, but only while the container is stopped, after checking its checksum, and the folders it replaces
+`scripts/agentctl restore FILE --yes` puts an archive back, but only while the container is stopped, checking its checksum if a `.sha256` sidecar is present, and the folders it replaces
 are moved to `data.before-restore-<time>` / `state.before-restore-<time>`, not deleted.
+Excluded sessions/HITL files are therefore absent from the restored `state/`; in an in-place recovery the originals remain in the moved-aside folder.
+Recover wanted browser profiles deliberately while Chrome is stopped, and do not blindly replay old HITL requests. Restore does not start the service;
+run `scripts/agentctl up` afterward. `rollback` changes the image, not `data/` or `state/`.
 
 ## Secrets: where each one lives
 | Secret | Where | Never in |

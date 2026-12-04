@@ -9,14 +9,14 @@ account exists for that email. Password recovery requires the applicable owner a
 
 Oracle Cloud and iCIMS can create a candidate profile while entering an application. A login-only screen may have no signup route. The account agent stops at application/profile actions; the application filler handles authorized intermediate profile saves with final application submission disabled. A saved profile is not evidence that the application reached review.
 
-The observed Oracle code-only identity screen belongs to the account agent. A complete group of four to eight explicitly numbered verification-code boxes is filled one character per owned box, without relying on focus or `maxlength`. The agent checks the values and uses only that code screen's Verify/Confirm control; it avoids a second click when the page has already submitted the code. Ambiguous groups and mixed application forms do not qualify. This repair still needs current-image live acceptance. Entering a code alone does not authorize mail cleanup: the existing submission and identity proof must confirm acceptance.
+The observed Oracle code-only identity screen belongs to the account agent. A complete group of four to eight explicitly numbered verification-code boxes is filled one character per owned box, without relying on focus or `maxlength`. The agent checks the values and uses only that code screen's Verify/Confirm control; it avoids a second click when the page has already submitted the code. Ambiguous groups and mixed application forms do not qualify. Installed native Oracle runs now prove six-box entry, same-posting application handoff and continuation through the delayed loading shell. This establishes application access, not verified account identity or mail cleanup. Entering a code alone does not authorize mail cleanup: the existing submission and identity proof must confirm acceptance.
 
 The code-entry repair has now reached Oracle's live application form. When the account agent stops at that form's Next action, it can report `application_ready` without claiming `signed_in`, account creation or verified mail. Both the account wrapper and application coordinator freshly check that one form owns the candidate's name/email and a document control, under the original posting's HTTPS job/application route. Generic sign-in failures, another job, talent-network forms and model claims do not qualify. The coordinator preserves the open application instead of reloading it. This continuation passes independent regression checks; its complete live filling validation is still pending.
 
 ## Run it
 
 ```bash
-jobagent portal-login <posting or career-site URL>          # sign in (register the first time)
+jobagent portal-login <posting or career-site URL>          # sign in; register only after no-account evidence
 jobagent portal-login --fresh <URL>                        # forget the site's session first: a real sign-in
 jobagent portal-logout <URL>                               # sign out (confirmed: the site no longer shows the account)
 ```
@@ -191,3 +191,9 @@ filling/salary integration gate passed before the parent added the any-employer 
 final247-case gate includes that extension. These are frozen offline fixture checks, not evidence
 that the three-provider signup/login/mail-cleanup acceptance is complete. No canonical answers
 were changed. Private proof: `outputs/verification/current-image-smokes-20261203/work-authorization-focused-acceptance.json`.
+
+
+The December 4 Oracle capture separates code-post transport from account proof: the selected code returned HTTP201 from the backend declared by the site, while the frontend had no same-origin POST. `8ebdc67` corrects the refusal reason (40 source checks; included in the 111-check installed `abdb84b` scope), without accepting a new receipt or consuming mail. A separate API origin still needs an explicit two-origin receipt design and independent account-identity proof. Public asset references alone are insufficient; the newer record writer binds an actual BASE API declaration for its own response classification, not for account/mail acceptance.
+
+
+A fresh Oracle application exposed a separate stale-target race after its code POST: the form mounted while the account agent was inspecting the old code control. `e9029aa` bounds and pins pre-action metadata reads and discards vanished targets before receipt/code bookkeeping. The original regression fails at the real 30-second missing-control read; the corrected authentication scope passes 59 tests in 51.78 s. The `f03ef8d` image passes 75 installed authentication/writer-intent checks in 115.26 s and the subsequent native retry reaches contact filling without that crash. This does not prove that the exact race occurred again live, nor does application access establish account identity or mail cleanup. Oracle's empty-history creation flow remains incomplete.

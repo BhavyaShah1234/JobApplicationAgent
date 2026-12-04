@@ -10,11 +10,15 @@ specific application.** Human challenges (CAPTCHA, Cloudflare, phone/Google chec
 
 **Release verification — 3 December 2026:** source `a247371` passed the quiet fast tier (**3,628 tests**) and full non-e2e suite (**5,889 tests**, one network-e2e deselected), with zero failures/errors/skips. All **157 runtime files/assets** and copied private inputs remained unchanged. The release image is tied to this source by runtime/dependency parity; its production health proof includes headed Chrome/read-only DOM, canonical mounts, current `resume.tex`, vault access, dashboard routes and the configured model endpoint. Private evidence: `outputs/verification/portal-queue-completion-20261202/`. The checkout tested by pytest was a frozen full repository with complete private data/config copies; it was not a source-free image-only test. Its disposable /tmp was RAM-backed, with SQLite settings unchanged; timings are not an application-speed comparison.
 
-**Completion:** 22 of 35 numbered/lettered steps are checked off in their recorded scope; six of the eight latest named completion targets pass. The detailed tables and remaining work are in [`PROJECT_STATUS.md`](PROJECT_STATUS.md). SAP’s two roles and ServiceNow meet the bounded SmartRecruiters matrix, alongside accepted Dayforce/Workable/Workday cases. Fresh SAP Palo Alto verifies 84/87 (all required) plus 85 saved-date checks; corrected ServiceNow screening verifies 21/21 plus 50 final checks joined to 85 earlier history checks. Earlier unsupported-source failures are retained. Private synthetic choices and borrowed PDFs are explicit: no application was submitted or new job documents generated in these tests.
+**Completion:** 22 of 35 numbered/lettered steps are checked off in their recorded scope; six of the eight latest named completion targets pass. Step 12’s bounded acceptance is restored after the native checkbox revalidation. The detailed tables and remaining work are in [`PROJECT_STATUS.md`](PROJECT_STATUS.md). SAP’s two roles and ServiceNow meet the bounded SmartRecruiters matrix, alongside accepted Dayforce/Workable/Workday cases. Fresh SAP Palo Alto verifies 84/87 (all required) plus 85 saved-date checks; corrected ServiceNow screening verifies 21/21 plus 50 final checks joined to 85 earlier history checks. Earlier unsupported-source failures are retained. Private synthetic choices and borrowed PDFs are explicit: no application was submitted or new job documents generated in these tests.
 
 The ATS panel remains **4/5, average unavailable**; account validation, iCIMS’s expanded matrix and UKG remain incomplete. Dashboard core functionality is accepted, while notification delivery on the owner’s desktop remains unconfirmed, so parent step 17 is partial in the strict count. Accepted portal matrices retain their revisions and supervised limits; latest-image live smokes across all accepted services are a separate pending follow-up. Explicit access restrictions still stop a site. These results establish neither universal autonomy nor improved ATS scores/interview rates.
 
-**Unreleased portal hardening:** BambooHR mpathic Back End118 (`2a7cb6b`) and Front End120 (`a1b897a`) each reach review with **16/17 fields verified and all required fields complete**. These are supervised no-submit tests using existing borrowed documents. The different-employer LemonEdge119 test exposed a textual-month date bug; its repair (`f9ace3a`) passed a 77-case independent date/agreement gate, and the rerun retains the corrected date but still awaits human verification. Candidate `f9ace3a` matches all 162 installed runtime files and is not deployed. The separate terms-checkbox dialog repair (`af0c668`) passed 82 focused checks; its Oracle live acceptance is pending. Signup/login, BambooHR, Jobvite and Oracle are not service-wide checked off. The new dashboard design is committed and bundled, with production deployment and a fresh full quiet suite still pending. See [Step 11](docs/steps/11-portal-auth.md) and [portal validation](PORTAL_VALIDATION.md) for evidence and limits.
+**Unreleased portal hardening:** BambooHR meets the bounded supervised matrix (two mpathic roles and LemonEdge). Jobvite has two Internet Brands roles and Uplight at review; iboss retains a known renderer crash. Shared checkbox intent/readback now distinguishes nondisclosure from a verified No; the installed Uplight recheck verifies all required fields and both supplied PDFs (23 independent checks).
+
+Oracle has native proof for code entry, application handoff, contact/geography and retained-file bytes. Imported histories remain blocked before generic planning/Add and before review/approval. A separate source-bound education writer has entered all six intended values on both real degree editors, but those initial attempts pressed no Save because a delayed radio-state update caused the widget handler to report failure. Later diagnostics pressed one local Save each. The latest capture proves that Oracle’s HTTP 400 was its explicit education-validation success response, not evidence of a rejected record. Validation is separate from persistent storage; that proof and normal-flow integration remain incomplete. That shared race now has an independently reproduced correction (71 source / 111 installed integration checks on `abdb84b`). The new backend binding reads the current page's API declaration; it supports the two captured frontend layouts and never infers authority from asset links or a wildcard host. The validation correction passes 103 focused source checks; the separate terms-render readiness correction passes 45 browser checks. Installed/live acceptance of these latest changes is pending. The new writer remains off the default path and Oracle is not checked off.
+
+Exact candidate revisions, image IDs and runtime-byte parity are recorded in the [local candidate manifest](outputs/verification/portal-queue-completion-20261202/latest-verified-candidate.json). The candidate has not replaced production. The quiet full suite at the top of this page belongs to its stated earlier revision; a fresh full suite, deployment and all-service current-image follow-up remain pending. Tests use borrowed documents and private ordinary answers, generate no new job documents and never submit applications. See [portal validation](PORTAL_VALIDATION.md) and [Step 11](docs/steps/11-portal-auth.md) for each test scope, later fixes and remaining limits.
 
 ## Contents
 1. [How it works](#how-it-works) · 2. [Install](#install) · 3. [Your files](#your-files-what-is-mounted) · 4. [Models and VPN](#models-and-vpn)
@@ -57,6 +61,9 @@ scripts/agentctl setup                       # creates .env with a NEW random VA
 if [ ! -f data/applicant.yaml ]; then
   cp data/applicant.example.yaml data/applicant.yaml
 fi                                             # fill your actual files before running jobs
+if [ ! -f data/master_profile.yaml ]; then
+  cp data/master_profile.example.yaml data/master_profile.yaml
+fi                                             # replace every example fact with your own
 if [ ! -e asu_contacts.csv ]; then
   printf 'company,contact_name,contact_email,referral_consent\n' > asu_contacts.csv
 fi                                             # optional contacts; Compose still requires a file to mount
@@ -83,6 +90,8 @@ Runtime inputs and artifacts stay in host-mounted paths. Committed examples are 
 | `outputs/` | `/app/outputs` | One folder per job: `jd.*`, `resume.tex/pdf`, `cover_letter.tex/pdf`, `documents.json`, `ats_summary.json` and ATS reports, `application/` (readback table, per-page screenshots, `questions.json`), `workflow.json`. |
 | `config/` | `/app/config` (read-only) | Behaviour settings by concern: `models`, `browser`, `forms`, `documents`, `ats`, `queue`, `skills`, `learning`, `logging`. `jobagent config show` prints effective values and provenance. Environment > `.env` > YAML > defaults; supported CLI flags override the relevant operation. |
 
+Edits to host-mounted `data/applicant.yaml` and templates are visible in the running container without an image rebuild. Start a fresh command to reload the profile; an active run may already hold a snapshot. Private validation runs copy the current canonical inputs at their start.
+
 Your resume template is edited by section comments: `% This remains as is` (locked, checked byte-for-byte), `% This can be modified`
 (rewritten per job), `% This can be added to` (skills: add-only). The resume must always compile to exactly one page.
 The root `asu_contacts.csv` is mounted read-only at `/app/data/asu_contacts.csv`; referral matching uses company identity/aliases and actual offered options. Keep named contacts out of reports committed to Git. Check `git status` before committing: ignore rules do not protect a file already tracked or explicitly force-added.
@@ -104,11 +113,19 @@ Defaults to know: request timeout 120 s, one structured call at most 180 s total
 
 ## Everyday commands
 
-The verification checkpoint above records the deployment state; while the production container is absent, complete the tested build/start steps before using these commands. Host commands use `docker exec -it jobagent jobagent ...`. For the shorter commands below, first open the container shell with `scripts/agentctl shell`. Replace `URL`, `COMPANY` and `outputs/COMPANY/JOB_ID` with real inputs. The company argument is its research-profile slug.
+Check the release checkpoint above and `scripts/agentctl status` before using these commands. Host commands use `docker exec -it jobagent jobagent ...`. For the shorter commands below, first open the container shell with `scripts/agentctl shell`. Replace `URL`, `COMPANY` and `outputs/COMPANY/JOB_ID` with real inputs. The company argument is its research-profile slug.
 
 ```bash
 # Entire pipeline, ending before submission (generates documents and normally uses ATS sites):
 jobagent run 'URL' --through apply
+
+# Several openings or companies, processed serially:
+jobagent run 'URL1' 'URL2' --through apply
+jobagent run 'Company A, Company B' --through apply --limit 3
+
+# Save inputs now, then process the waiting queue:
+jobagent queue add 'URL1' 'URL2' 'Company A'
+jobagent queue process --through apply --limit 5
 
 # Separate stages; use the actual job folder printed by scrape:
 jobagent scrape 'URL'
@@ -125,6 +142,17 @@ jobagent submit outputs/COMPANY/JOB_ID COMPANY
 # This opens/fills/reviews and waits for typed approve; it is not a no-submit test.
 ```
 
+Host maintenance commands (outside the container):
+```bash
+scripts/agentctl backup                         # private data/ and state/ backup
+scripts/agentctl backup --with-outputs          # include generated artifacts
+scripts/agentctl restore BACKUP_FILE --yes      # requires the container stopped; replaced folders move aside
+scripts/agentctl rollback                       # previous image after an update
+```
+Take a backup with no jobs or other state writers running, preferably after `scripts/agentctl down`; the backup command does not quiesce the database itself. Backups omit `.env`, the vault-decryption key, browser/desktop profiles, logs, HITL state (including presence and pending answers), and lock files. Preserve the key separately so an encrypted vault backup remains usable.
+
+Restore moves the entire previous `data/` and `state/` aside. Consequently, omitted browser sessions and HITL state are absent from the restored folders; in an in-place recovery they remain in `state.before-restore-<time>`. Restore any wanted browser profiles deliberately while Chrome is stopped; do not blindly replay old pending HITL requests. Restore does not start the container: run `scripts/agentctl up` afterward. Rollback changes the image only; it does not roll back `data/` or `state/`.
+
 | Goal | In-container command | Effect / limit |
 |---|---|---|
 | Inspect routing | `jobagent route 'Intel, Amazon'` | Dry run; no applications. |
@@ -132,7 +160,7 @@ jobagent submit outputs/COMPANY/JOB_ID COMPANY
 | Mixed-input pipeline | `jobagent run 'Company name' /app/data/asu_contacts.csv --through scrape --limit 1` | Discovery/queue processing only through scrape; files must be mounted inside the container. |
 | List queue / uncertain matches | `jobagent queue --status all` / `jobagent queue --review` | There is no `queue list` subcommand. |
 | Decide uncertain match | `jobagent queue approve 123` / `jobagent queue reject 123` | Queue decisions, not submission approval. |
-| Save links and companies | `jobagent queue add 'URL' 'URL' 'Company name'` / `jobagent queue add -f list.txt` | Durable queue; adding also works while a run is active. |
+| Save links and companies | `jobagent queue add 'URL1' 'URL2' 'Company name'` / `jobagent queue add -f /app/data/list.txt` | Durable queue; adding also works while a run is active. Put the host input file in mounted `data/`. |
 | Process saved queue | `jobagent queue process --through apply --limit 5` | At most five postings in total; serial; never submits. |
 | Queue worker status / retry | `jobagent queue status` / `jobagent queue requeue 123` | Retry is explicit; filled, sent or possibly sent applications are protected. |
 | Process one employer | `jobagent queue run --company COMPANY --through apply --limit 1` | Legacy employer-filtered queue runner; never submits. |
@@ -143,7 +171,11 @@ jobagent submit outputs/COMPANY/JOB_ID COMPANY
 
 Use `jobagent --help` and `jobagent COMMAND --help` for exact arguments. `run` supports `--through scrape|tailor|apply|submit`; `submit` still requires approval and company/file batches stop at apply. `--no-ats` skips external scoring during generation; it does not make an invalid document valid. `--force` refreshes/regenerates stages and can consume model time and site quotas.
 
-When a portal rejects credentials, stop repeated password attempts. `apply --register-account` is for a known absent account. `apply --forget-portal` clears that portal's saved browser state; it does not clear a server lockout. `portal-reset` is a password-changing recovery action and needs the applicable owner authorization.
+`queue --review` lists uncertain discovery matches; `queue approve` accepts a match for processing. `review-queue` lists filled applications awaiting review. Sending a filled application uses `submit JOB_DIR COMPANY` and its separate typed approval; accepting a discovery match never approves submission.
+
+`portal-login` uses the vault identity and agent mailbox and may register a new account. It exits **1** unless sign-in is proven; reaching an open application form alone is reported separately. `apply --register-account` starts registration directly and is for a known absent account. `portal-logout 'URL'` signs out. When credentials are rejected, stop repeated password attempts. `portal-forget 'URL'` and `apply --forget-portal` clear local browser state, not a server lockout; `portal-forget --attempts` also clears the local rejection count and is only for known-good credentials. `portal-reset 'URL'` changes the password and requires the applicable owner authorization for that portal.
+
+`apply` does not submit (`--submit` is refused); `--ask-minutes N` bounds its wait for an answer. `queue process` never submits. Direct `run --through submit` and the separate `submit` command still require application-specific typed approval. The legacy `queue run` stops at scrape unless `--through` is supplied. `queue add --retry` can requeue unfinished work; `--restore-removed` handles intentionally removed items.
 
 ## Filling strategies and document strategies
 **Form filling** (`--filling-strategy` on `run`, `apply`, `submit` or `queue process`; alternatively `FILLING_STRATEGY`): `experimental` is the **default**: every field is routed to a source
@@ -234,6 +266,7 @@ Links added to the queue are paced under the employer read from the posting befo
 a killed run resumes. `jobagent run` with company names/files discovers, queues and works jobs under per-company pacing
 (`pacing_max_per_company`, `pacing_window_days` in `config/queue.yaml`; 0 turns it off). `eligibility_mode` is `warn` by default:
 U.S.-citizenship, clearance and no-sponsorship conflicts are reported without stopping under `warn`; `stop` enforces the configured eligibility checks. An explicit URL can bypass discovery filters, not source or approval guards.
+`run --ignore-eligibility` explicitly bypasses a configured eligibility stop for that run; it has no effect under `warn` and does not bypass answer verification or submission approval.
 Company/CSV inputs apply only to US roles; a URL you paste is always scraped (a non-US location is flagged only). The queue never submits.
 Workflow detail: [`docs/workflow.md`](docs/workflow.md).
 
