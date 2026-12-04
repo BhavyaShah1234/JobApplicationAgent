@@ -269,7 +269,7 @@ class _Write:
             raise _Halt("entry_failed", f"{role} could not be entered ({type(exc).__name__})")
         self.page.wait_for_timeout(150)
 
-    def run(self, facts, tile_id, source_record, result):
+    def run(self, facts, tile_id, source_record, result, save_matching=False):
         audit = self.audit
         records, _ = C.source_records(facts, "education")
         record, latest = records[source_record], C._latest(records)
@@ -305,7 +305,7 @@ class _Write:
             result["differences"], result["unknown"] = differences, unknown
             if unknown:
                 raise _Halt("refused", "the editor holds something the sources cannot settle; nothing was typed")
-            if not differences and not invalid_card:
+            if not differences and not invalid_card and not save_matching:
                 self.held(block_id, tile_id, node)
                 self.intact(guard)
                 result.update(state="matching_editor_open", ui_readback="matched_in_open_editor")
@@ -390,8 +390,14 @@ class _Write:
         return new[0]
 
 
-def correct(page, facts, *, posting: str, tile_id: str, source_record: str, timeout_s: float = 8.0) -> dict:
+def correct(page, facts, *, posting: str, tile_id: str, source_record: str, timeout_s: float = 8.0,
+            save_matching: bool = False) -> dict:
     """Correct the education card `tile_id` to the source record `source_record`; neither id grants anything by itself.
+
+    ``save_matching`` explicitly requests catalogue re-selection and one local
+    Save even when the visible values already match. It grants no authority:
+    source identity, complete facts, ownership and all dispatch guards still
+    apply. False keeps a matching editor read-only and open.
 
     Returns a private result: ``state`` is one of needs_source, refused, ambiguous_cards, matching_editor_open, entry_failed,
     request_blocked, guard_failed, backend_changed, save_not_accepted, save_response_failed, save_response_unknown, saved_unverified,
@@ -420,7 +426,7 @@ def correct(page, facts, *, posting: str, tile_id: str, source_record: str, time
     page.on("response", write.answered)
     page.on("requestfailed", write.broke)
     try:
-        write.run(facts, tile_id, source_record, result)
+        write.run(facts, tile_id, source_record, result, save_matching=save_matching)
     except _Halt as halt:
         result.update(state=halt.state, reason=str(halt))
     except C._Stop as stop:

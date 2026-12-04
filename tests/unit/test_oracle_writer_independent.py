@@ -1,6 +1,6 @@
 """Independent adversarial transaction checks for the off-default Oracle writer."""
 import pytest
-from test_oracle_record_writer import browser, portal, run  # noqa: F401
+from test_oracle_record_writer import GOOD, browser, facts, portal, run, STUDIES  # noqa: F401
 
 
 def append_script(html, script):
@@ -114,3 +114,17 @@ def test_changing_the_declared_backend_stops_additional_actions(run, when):
     assert result['state'] == 'backend_changed', result
     assert result['presses']['save'] == (1 if when=='save' else 0), result
     assert result['ui_readback'] != 'matched_on_reopen', result
+
+
+
+def test_explicitly_finishing_matching_imported_values_still_normalises_and_saves_once(run):
+    result, page = run(portal(models=GOOD), save_matching=True)
+    assert result['state']=='saved_reopen_matched_editor_open' and result['ui_readback']=='matched_on_reopen',result
+    assert result['presses']=={'edit':2,'save':1,'cancel':0},result
+    assert page.evaluate("model['tile-e0']")==GOOD[0]
+
+
+def test_explicit_save_intent_does_not_supply_missing_record_facts(run):
+    source=facts(studies=[{k:v for k,v in row.items() if k!='graduated'} for row in STUDIES])
+    result,_=run(portal(),source=source,save_matching=True)
+    assert result['state']=='needs_source' and result['presses']=={'edit':0,'save':0,'cancel':0},result

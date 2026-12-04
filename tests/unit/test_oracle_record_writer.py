@@ -108,7 +108,7 @@ def run(browser):  # noqa: F811
     context = browser.new_context()
     page = context.new_page()
 
-    def go(html, tile_id="tile-e0", school=STUDIES[0]["school"], source=None, answer=200, native=True):
+    def go(html, tile_id="tile-e0", school=STUDIES[0]["school"], source=None, answer=200, native=True, save_matching=False):
         def serve(route):
             if route.request.method == "OPTIONS":
                 return route.fulfill(status=204, headers={"access-control-allow-origin": "*", "access-control-allow-headers": "*"})
@@ -122,7 +122,7 @@ def run(browser):  # noqa: F811
         context.route("**/*", serve)
         page.goto(URL)
         source = facts() if source is None else source
-        result = W.correct(page, source, posting=POSTING, tile_id=tile_id, source_record=record(source, school), timeout_s=3.0)
+        result = W.correct(page, source, posting=POSTING, tile_id=tile_id, source_record=record(source, school), timeout_s=3.0,save_matching=save_matching)
         counts = page.evaluate("window.counts")
         assert [counts[k] for k in ("del", "add", "next", "sent")] == [0, 0, 0, 0], counts
         assert counts["save"] <= 1 and counts["cancel"] == 0 == result["presses"]["cancel"]
