@@ -1,6 +1,7 @@
 """A requested agreement checkbox may open its own acceptance dialog."""
 import pytest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import ElementHandle, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from jobagent.tools import forms
 
 
@@ -148,3 +149,52 @@ def test_unknown_nested_component_is_not_assumed_to_be_a_policy_viewer(page):
     view,target=fixture(page,extra='<custom-verifier></custom-verifier>')
     with pytest.raises(forms.FillError): forms.fill_field(page,view,target,'checked',{})
     assert page.evaluate('window.accepts')==0
+
+
+def failing_label_click(monkeypatch, dispatched=True):
+    """The styled box's label click reports a timeout, after really clicking (or without clicking at all). Other clicks are real."""
+    real, calls = ElementHandle.click, []
+
+    def click(self, *args, **kwargs):
+        if self.evaluate('e=>e.tagName') != 'LABEL':
+            return real(self, *args, **kwargs)
+        calls.append(1)
+        if dispatched:
+            real(self, *args, **kwargs)
+        raise PlaywrightTimeoutError('synthetic label click timeout')
+    monkeypatch.setattr(ElementHandle, 'click', click)
+    return calls
+
+
+def test_a_label_click_that_opens_its_terms_dialog_then_times_out_is_completed_once(page, monkeypatch):
+    view,target=fixture(page)
+    calls=failing_label_click(monkeypatch)
+    assert forms.fill_field(page,view,target,'checked',{})=='checked'
+    assert len(calls)==1 and page.evaluate('window.accepts')==1
+    assert page.locator('#terms').is_checked()
+    assert not page.evaluate('!!window.sent')
+
+
+def test_a_label_click_that_times_out_before_any_dialog_accepts_nothing(page, monkeypatch):
+    view,target=fixture(page)
+    calls=failing_label_click(monkeypatch,dispatched=False)
+    with pytest.raises(Exception): forms.fill_field(page,view,target,'checked',{})
+    assert len(calls)==1 and page.evaluate('window.accepts')==0
+    assert not page.locator('#terms').is_checked() and not page.locator('[role=dialog]').is_visible()
+    assert not page.evaluate('!!window.sent')
+
+
+def test_a_failing_label_click_never_accepts_an_unrelated_dialog(page, monkeypatch):
+    view,target=fixture(page,heading='Arbitration Agreement')
+    failing_label_click(monkeypatch)
+    with pytest.raises(forms.FillError,match='unsupported dialog'): forms.fill_field(page,view,target,'checked',{})
+    assert page.evaluate('window.accepts')==0
+    assert not page.locator('#terms').is_checked()
+    assert not page.evaluate('!!window.sent')
+
+
+def test_a_failing_label_click_of_another_checkbox_keeps_its_error(page, monkeypatch):
+    view,target=fixture(page,label='Subscribe to our newsletter')
+    calls=failing_label_click(monkeypatch)
+    with pytest.raises(Exception,match='synthetic label click timeout'): forms.fill_field(page,view,target,'checked',{})
+    assert len(calls)==1 and page.evaluate('window.accepts')==0

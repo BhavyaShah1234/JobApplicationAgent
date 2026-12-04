@@ -2864,7 +2864,14 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
                 return labels.length===1?labels[0]:null;
             }''').as_element()
             if label is not None:
-                if loc.is_checked()!=want:label.click(timeout=8000)
+                if loc.is_checked()!=want:
+                    try:
+                        label.click(timeout=8000)
+                    except PlaywrightError:
+                        # The label may have opened its own terms dialog before the click reported failure.
+                        if not finish_terms():
+                            raise
+                        return "checked"
                 finish_terms()
                 return "checked" if want else ""
         if loc.is_visible():
