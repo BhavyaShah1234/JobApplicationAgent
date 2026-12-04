@@ -1,5 +1,6 @@
 """Incremental form execution; a structural change invalidates the captured view."""
 from dataclasses import replace
+from playwright.sync_api import Error as PlaywrightError
 from jobagent.tools import forms
 
 WATCH = r'''() => {
@@ -74,10 +75,24 @@ class LiveView:
         self.page=page;self.reader=reader;self.view=None;self.reads=0;self.catalogues={}
 
     def capture(self):
-        self.view=self.reader(self.page);self.reads+=1
-        for frame in self.view.frames.values():
-            frame.evaluate(WATCH)
-            frame.evaluate('()=>{const s=window.__jobagentFormWatch;s.observer.takeRecords();s.dirty=false}')
+        # A select may navigate after its successful readback. Re-read only;
+        # replaying that action could advance the replacement form twice.
+        for attempt in range(3):
+            try:
+                self.reads+=1
+                view=self.reader(self.page)
+                for frame in view.frames.values():
+                    frame.evaluate(WATCH)
+                    frame.evaluate('()=>{const s=window.__jobagentFormWatch;s.observer.takeRecords();s.dirty=false}')
+                self.view=view
+                break
+            except PlaywrightError as exc:
+                self.view=None
+                self.catalogues.clear()
+                if attempt==2 or not any(message in str(exc) for message in (
+                        'Execution context was destroyed', 'Cannot find context with specified id')):
+                    raise
+                self.page.wait_for_timeout(100)
         for f in self.view.fields:
             cached=self.catalogues.get(f.locator_ref)
             if f.kind=='combobox' and cached and not f.options:
