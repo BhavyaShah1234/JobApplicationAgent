@@ -35,7 +35,14 @@ def test_incomplete_or_cross_frame_groups_are_not_guessed():
     assert checkbox_facts(fs,[owner()])==[]
 
 
-def test_a_factual_no_or_stale_learned_refusal_does_not_trigger_privacy_projection():
-    assert checkbox_facts(fields(),[owner('No')])==[]
+def test_the_owners_own_no_or_yes_selects_that_box_only():
+    assert [x.value for x in checkbox_facts(fields(),[owner('No')])]==['No','Yes','No']
+    assert [x.value for x in checkbox_facts(fields(),[owner('No, I do not have a disability and have not had one in the past')])]==['No','Yes','No']
+    assert [x.value for x in checkbox_facts(fields(),[owner('Yes')])]==['Yes','No','No']
+
+
+def test_an_unclear_disagreeing_or_stale_learned_declaration_projects_nothing():
+    assert checkbox_facts(fields(),[owner('Epilepsy')])==[]
+    assert checkbox_facts(fields(),[owner('No'),owner('Prefer not to say')])==[]
     stale=Fact('old',['Disability status'],'Prefer not to say','learned:fixture:Disability status')
     assert checkbox_facts(fields(),[stale])==[]

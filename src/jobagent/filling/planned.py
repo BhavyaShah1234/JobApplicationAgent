@@ -9,6 +9,7 @@ import time
 from pydantic import BaseModel, Field
 from langchain_core.messages import HumanMessage, SystemMessage
 from jobagent import llm
+from jobagent.tools import checkbox_answer
 from jobagent.tools import forms, wizard
 from .facts import Decision, Fact, choice, key, norm, resolve, from_fact, date_component, scope_allows, owner_only, entity_scope
 from .discovery import Discovery
@@ -292,6 +293,7 @@ class PlannedFiller:
         self.narrative_sources=narrative_sources or {}
         self.facts=facts;self.ask=ask;self.model=model;self.cache={};self.events=[];self.model_calls=0
         self.human_wait_s=0.;self.questions=0;self.batches=0;self.failures={};self.step=0;self.human_answers={}
+        self.boxes={};self.box_ticks={}   # checkbox ownership of the page being planned; ticks by shared facts
         self.declined=set()
         self.upload_observer=None
         self.record_state={};self.rendered={}
@@ -393,6 +395,42 @@ class PlannedFiller:
         if not matches:return None
         value,fact=next(iter(matches.items()))
         return Decision(value,fact.source,fact.id,'company-specific owner source fallback')
+
+    def _judge_checkboxes(self,fields,answers,missing):
+        """A proposed checkbox answer that does not say what to do with THIS box becomes a question instead of a silent untick.
+        A tick named by caption needs the candidate's own authority; one source's bare "yes" never ticks several boxes."""
+        boxes=getattr(self,'boxes',{})
+        ticked=[]
+        for f in fields:
+            d=answers.get(f.id)
+            if f.kind!='checkbox' or d is None or d.value is None:continue
+            box=boxes.get(f.id) or checkbox_answer.Box(f.label,required=f.required)
+            intent=checkbox_answer.interpret(d.value,box,list(boxes.values()))
+            bound=[x for x in self.facts if x.id in d.fact_id.split(',')]
+            why=''
+            if intent.action==checkbox_answer.UNRESOLVED:why=intent.reason
+            elif intent.action==checkbox_answer.TICK and norm(d.value) not in checkbox_answer.AFFIRMATIVE:
+                if d.source!='human' and not (bound and all(x.authority=='owner' for x in bound)):
+                    why='only the candidate may select a box by its wording'
+            elif intent.action==checkbox_answer.TICK:
+                if not (bound and all(x.target_key==key(f) for x in bound)):ticked.append((f,d))
+            if why:self._unanswer(f,answers,missing,why)
+        # Whatever the layout says about grouping, one source's plain "yes" ticks at most one box of a page.
+        for f,d in ticked:
+            shared=set(d.fact_id.split(','))-{''}
+            peers=[other for other,e in ticked if other is not f and shared&set(e.fact_id.split(','))]
+            earlier=[k for k,(step,ids) in self.box_ticks.items() if k!=key(f) and step==self.step and shared&ids]
+            if peers or earlier:
+                self._unanswer(f,answers,missing,'one plain "yes" would tick several boxes')
+            else:self.box_ticks[key(f)]=(self.step,shared)
+
+    def _declines(self,f,value):
+        box=self.boxes.get(f.id) or checkbox_answer.Box(f.label,required=f.required)
+        return checkbox_answer.interpret(value,box,list(self.boxes.values())).action==checkbox_answer.DECLINED
+
+    def _unanswer(self,f,answers,missing,why):
+        answers[f.id]=Decision(None,'checkbox',reason=why)
+        if f not in missing:missing.append(f)
 
     def plan(self, fields, allow_human=True):
         if self.prepare_sources:self.facts=self.prepare_sources(fields)
@@ -597,6 +635,7 @@ class PlannedFiller:
                         answers[f.id]=Decision(d.value,'; '.join(provenance),
                                                ','.join(x.id for x in bound), 'independently source checked')
         self.reconcile_choices(fields,answers,missing)
+        self._judge_checkboxes(fields,answers,missing)
         unresolved=[f for f in missing if answers[f.id].value is None and
                     answers[f.id].reason!='waiting for selected education record' and
                     (self.step,key(f)) not in self.declined and key(f) not in self.technical_failures]
@@ -788,6 +827,7 @@ class PlannedFiller:
                     live.remember_options(todo)
                     self.observe_view(view)
                     nonfiles=[f for f in todo if f.kind!='file']
+                    self.boxes=forms.checkbox_boxes(view)
                     decisions=self.plan([*nonfiles,*potential])
                     for future in potential:
                         if decisions[future.id].value is not None:self.prepared[self.question_key(future)]=decisions[future.id]
@@ -929,6 +969,14 @@ class PlannedFiller:
                                 self.uploaded_labels[(self.step,f.label)]=proof
                             self.trace(ev='field',ok=True,label=f.label[:40],kind=f.kind,secs=round(time.monotonic()-_t0,1))
                             self.failures.pop(key(f),None)
+                            if f.kind=='checkbox' and self._declines(f,value):
+                                self.declined.add((self.step,key(f)));changed=True
+                                self.cache[key(f)]=Decision(None,d.source,d.fact_id,'optional disclosure left blank by choice')
+                                row={'step':self.step,'field_key':key(f),'identity':f.identity,'label':f.label,'section':f.section,
+                                     'answer':value,'readback':readback,'frame':f.frame,'kind':f.kind,'slot':f.slot,
+                                     'required':f.required,'before':f.value,'source':d.source,'fact_id':d.fact_id,'outcome':'declined'}
+                                records.append(row);self.record_state[(self.step,key(f))]=row
+                                continue
                             self.cache[key(f)]=d;self.rendered[key(f)]=readback;changed=True
                             row={'step':self.step,'field_key':key(f),'identity':f.identity,'label':f.label,'section':f.section,'answer':value,'readback':readback,
                                             'frame':f.frame,'kind':f.kind,'slot':f.slot,'required':f.required,'before':f.value,'chosen':chosen,

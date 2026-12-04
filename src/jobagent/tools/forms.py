@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Frame, Page, Error as PlaywrightError
 from rapidfuzz import fuzz, process
 from jobagent.filling import slot_attachment
+from jobagent.tools import checkbox_answer
 from jobagent.tools.shadow import locator as shadow_locator, field_element
 from jobagent.tools.form_scope import UTILITY_CONTROL_JS, FORM_OWNER_JS, CONCEALED_CONTROL_JS
 from jobagent.tools.attachment_menu import OWNER_JS as ATTACHMENT_OWNER_JS
@@ -1712,6 +1713,10 @@ def selection_parts(value: str, question: str = "") -> list[str]:
 
 def same_value(want: str, got: str, kind: str, question: str = "", multiple: bool = False) -> bool:
     """The page shows the value that was meant (read-back check)."""
+    if kind == "checkbox":
+        # the writer's own reading of the answer, judged first: an answer that says nothing about this box (a missing one
+        # included) never "verifies" an empty one
+        return checkbox_answer.interpret(want, checkbox_answer.Box(question)).matches(_norm(got or "") == "checked")
     if kind in ('combobox', 'select', 'radio', 'buttons') and not (want or '').strip() and (got or '').strip():
         return False  # an empty string is a substring of every option, not proof that it was cleared
     if kind in ('combobox', 'select', 'radio', 'buttons') and _NO_OPTIONS.fullmatch((got or '').strip()):
@@ -1736,8 +1741,7 @@ def same_value(want: str, got: str, kind: str, question: str = "", multiple: boo
     w, g = _norm(want), _norm(got)
     if kind == "tel" or re.fullmatch(r"[\d\s()+.-]{7,}", want.strip()):
         return re.sub(r"\D", "", want)[-10:] == re.sub(r"\D", "", got)[-10:]
-    if kind == "checkbox":
-        return (w in ("checked", "yes", "true")) == (g == "checked")
+
     if kind in ("checkboxes",):
         return {_norm(x) for x in want.split(";") if x.strip()} == {_norm(x) for x in got.split(";") if x.strip()}
     if kind == "file":  # the attached file's name
@@ -2501,6 +2505,63 @@ def _current_upload_controls(previous: Field, fields: list[Field]) -> list[Field
     return [g for g in candidates if g.label==previous.label]
 
 
+# Which form (the native owner, external form= association and shadow hosts included) and which question a checkbox belongs to, as
+# numbers stable within its document. A question is only a container its author declared as one, holding two or more checkboxes and
+# nothing else: sharing a section or an arbitrary wrapper is no evidence that two boxes answer the same question. `trio` is the
+# nearest wrapper of exactly three checkboxes and no other control, used for the exact CC-305 captions alone.
+_BOX_OWNER_JS = r"""e => {
+  const formOwner = (__FORM_OWNER__);
+  const r = window.__jobagentBoxOwners ||= {ids: new WeakMap(), next: 0};
+  const id = n => { if (!n) return 0; if (!r.ids.has(n)) r.ids.set(n, ++r.next); return r.ids.get(n); };
+  const find = (a, selector) => [...Element.prototype.querySelectorAll.call(a, selector)];
+  const boxes = 'input[type=checkbox],[role=checkbox]';
+  const other = 'input:not([type=checkbox]):not([type=hidden]):not([type=submit]):not([type=button]),select,textarea,[role=combobox],[role=radio]';
+  const form = formOwner(e) || null;
+  // A control that declares a form owns that very form or nothing: HTML gives a dangling `form` attribute no owner, and that is not
+  // the same as an ordinary control outside any form. Attributes are read natively (a control named "id" clobbers form.id).
+  const attribute = (x, name) => Element.prototype.getAttribute.call(x, name);
+  const owner = x => {
+    const found = formOwner(x) || null, declared = attribute(x, 'form');
+    return declared === null ? found : found && declared !== '' && attribute(found, 'id') === declared ? found : false;
+  };
+  if (owner(e) === false) return {form: 0, question: 0, trio: 0};
+  const pure = a => !find(a, other).length;
+  const same = a => find(a, boxes).every(x => owner(x) === form);
+  const declared = e.parentElement?.closest('fieldset,[role=group],[data-field-path],[data-field-entry-id],[data-automation-id^=formField-]');
+  const question = declared && pure(declared) && find(declared, boxes).length > 1 && same(declared) ? declared : null;
+  let trio = null;
+  for (let a = e.parentElement; a && a !== document.body; a = a.parentElement) {
+    if (!pure(a)) break;
+    const count = find(a, boxes).length;
+    if (count >= 3) { if (count === 3 && same(a)) trio = a; break; }
+  }
+  return {form: id(form), question: id(question), trio: id(trio)};
+}""".replace('__FORM_OWNER__', FORM_OWNER_JS)
+
+
+def checkbox_boxes(view: PageView) -> dict:
+    """{field id: checkbox_answer.Box} for the single checkboxes of a view with their current frame / form / question ownership.
+    A box whose ownership cannot be read, or that has no declared question, has no group: no other box explains an answer for it.
+    Read once per captured view."""
+    if (cached := getattr(view, '_checkbox_boxes', None)) is not None:
+        return cached
+    found = {}
+    for f in view.fields:
+        if f.kind != "checkbox":
+            continue
+        group = trio = ()
+        try:
+            owner = locate(view, f).evaluate(_BOX_OWNER_JS)
+            where = (f.frame_identity or f.frame, owner["form"])
+            group = (*where, owner["question"]) if owner["question"] else ()
+            trio = (*where, "trio", owner["trio"]) if owner["trio"] else ()
+        except Exception:
+            pass
+        found[f.id] = checkbox_answer.Box(f.label, group, f.required, str(f.id), trio)
+    view._checkbox_boxes = found
+    return found
+
+
 def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[str, str], tie_break=None,
                strict: bool = False, close: bool = False, before_upload=None, upload_confirmation=None, alternatives=(),
                option_resolver=None, prepare_upload=None) -> str:
@@ -2511,6 +2572,8 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
     before a new dispatch, and must prove the supplied bytes after dispatch.
     """
     from jobagent.tools import challenge
+    if f.kind == 'checkbox' and answer is None:
+        raise FillError('checkbox left untouched: no answer was given')
     if challenge.guard(page):
         view = read_page(page)
         matches = [g for g in view.fields if g.label == f.label and g.kind == f.kind]
@@ -2778,7 +2841,12 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
         return opt
     if f.kind == "checkbox":
         from jobagent.tools import terms_checkbox
-        want = _norm(answer) in ("checked", "yes", "true", "agree", "i agree", "accept")
+        boxes = checkbox_boxes(view)
+        box = boxes.get(f.id) or checkbox_answer.Box(f.label, required=f.required)
+        intent_here = checkbox_answer.interpret(answer, box, list(boxes.values()))
+        if intent_here.checked is None:                       # nothing is clicked for an answer that does not say
+            raise FillError(f'checkbox left untouched: {intent_here.reason}')
+        want = intent_here.checked
         intent = terms_checkbox.begin(loc, f.label, want)
         def finish_terms():
             try:

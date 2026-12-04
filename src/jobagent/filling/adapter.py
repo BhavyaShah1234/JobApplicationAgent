@@ -301,7 +301,9 @@ def fill_page(page,ctx,files,model,log,record,page_no,env,known=None,errors=()):
         facts=_split_name_for_middle_field(facts,fields,split_first_name=dayforce)
         facts = facts+list(ctx.get('_experimental_learned_facts',{}).values())
         from .privacy import checkbox_facts
-        facts+=checkbox_facts(fields,facts)
+        if view is not None and any(f.kind=='checkbox' for f in fields):
+            current={f.id for f in view.fields}
+            facts+=checkbox_facts([f for f in fields if f.id in current],facts,forms.checkbox_boxes(view))
         return selection_context(_portal_education_facts(recent_employment_facts(facts, view), view), view)
 
     def sources(fields,decisions):
@@ -435,6 +437,11 @@ def fill_page(page,ctx,files,model,log,record,page_no,env,known=None,errors=()):
              'upload_verification':entry.get('upload_verification'),
              'replaced_attachment_count':entry.get('replaced_attachment_count',0)}
         row['outcome']=A.outcome_of(row,f)
+        if f.kind=='checkbox' and entry.get('outcome')=='declined':
+            # Left blank by choice: shown in the review as declined, never counted as an answer about the trait.
+            blank=not forms.has_value(f)
+            row.update(outcome='declined' if blank else 'mismatch',answered=False,verified=False,filled='',
+                       why='optional disclosure left blank by choice',flag='' if blank else 'a box meant to stay blank is ticked')
         if f.kind=='password' and forms.has_value(f):
             row['flag']=''  # presence only; never expose or claim source-verification of the secret
         record.append(row);done[key(f)]=row

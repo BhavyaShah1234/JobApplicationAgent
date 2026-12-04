@@ -1606,6 +1606,16 @@ def fill_page(page: Page, ctx: dict, files: dict, model, log, record: list, page
             if proof:e.update(readback=proof.name,held_file_sha256=proof.expected,upload_verification=proof.method,
                               replaced_attachment_count=proof.replaced_count)
         e["outcome"] = outcome_of(e, f)
+        if f is not None and f.kind == 'checkbox' and e.get('answer'):
+            from jobagent.tools import checkbox_answer
+            boxes = forms.checkbox_boxes(view)
+            box = boxes.get(f.id) or checkbox_answer.Box(f.label, required=f.required)
+            intent = checkbox_answer.interpret(e['answer'], box, list(boxes.values()))
+            if intent.action == checkbox_answer.DECLINED:
+                blank = not forms.has_value(f)
+                e.update(outcome='declined' if blank else 'mismatch', answered=False, verified=False, filled='',
+                         why='optional disclosure left blank by choice',
+                         flag='' if blank else 'a box meant to stay blank is ticked')
         record.append(e)
     if planner_error:
         raise PlannerFailed(planner_error)
@@ -2139,7 +2149,8 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
         if portal_step := wizard.icims_step(page):
             result['portal_stage'] = portal_step
             result['pages'][-1]['portal_stage'] = portal_step
-        if invalid := forms.native_blockers(view):      # whichever filler ran: neither Next nor a review is offered
+        from jobagent.filling import privacy
+        if invalid := forms.native_blockers(view) + privacy.declined_blockers(view, record):
             result.update(state='blocked', blocked_by='page', resumable=True, reason=invalid[0])
             log('apply: ' + result['reason'])
             break
@@ -2209,6 +2220,12 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
     result["flags"] = [e for e in record if e["flag"] or e["error"] or not e.get("verified")]
     # reaching the review screen is not being ready to send: required fields, uploads and page errors decide that
     blockers = blockers_of(record) + coverage_blockers(result["pages"])
+    if result['state'] == 'review':
+        # A rerender or observation interval can change an optional disclosure
+        # after the filler's readback, before the approval payload is frozen.
+        from jobagent.filling import privacy
+        view = forms.read_page(page)
+        blockers += privacy.declined_blockers(view, record)
     from jobagent.tools import eligibility
     eligibility_verdict=eligibility.assess_job(job_dir)
     eligibility_blockers=eligibility.review_blockers(job_dir,eligibility_verdict)
