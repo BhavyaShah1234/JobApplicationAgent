@@ -2120,7 +2120,8 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
             result.setdefault('oracle_collections', []).append(collections)
             view = forms.read_page(page)
             if collections and collections.get('state') != 'verified':
-                result.update(state='blocked', blocked_by='page', resumable=True, reason=collections['reason'])
+                result.update(state='blocked', blocked_by='page', resumable=True, reason=collections['reason'],
+                              saved_record_sections=oracle_records.unverified_sections(view))
                 log('apply: ' + result['reason'])
                 checkpoint()
                 break
