@@ -57,6 +57,24 @@ _OWNED = r"""(e, [builder, id, radio]) => {
 }"""
 _SITE = r"""() => { const bases = Document.prototype.querySelectorAll.call(document, 'base');
   return bases.length ? Element.prototype.getAttribute.call(bases[0], 'data-sitenumber') : null; }"""
+# Counts any input or change inside the held editor from the moment its values are read, and once there was one, stops any press of
+# the held button before the portal acts: on the window ahead of later guards, and on the button itself after every window listener.
+_TOUCH_ON = r"""([node, button]) => { const s = {count: 0, blocked: 0, node, button};
+  s.seen = e => { if (e.target === s.node || (e.target instanceof Node && s.node.contains(e.target))) s.count++; };
+  s.press = e => { if (s.count && e.composedPath().includes(s.button)) {
+    e.preventDefault(); e.stopImmediatePropagation(); s.blocked++; } };
+  for (const name of ['input', 'change']) window.addEventListener(name, s.seen, true);
+  for (const name of ['pointerdown', 'mousedown', 'click']) {
+    window.addEventListener(name, s.press, true); button.addEventListener(name, s.press, true); }
+  return s; }"""
+_TOUCH_OFF = r"""s => { for (const name of ['input', 'change']) window.removeEventListener(name, s.seen, true);
+  for (const name of ['pointerdown', 'mousedown', 'click']) {
+    window.removeEventListener(name, s.press, true); s.button.removeEventListener(name, s.press, true); }
+  return s.count; }"""
+_SECTIONS = r"""() => [...Document.prototype.querySelectorAll.call(document, 'apply-flow-block')]"""
+_SECTION_TEXTS = r"""nodes => nodes.map(n => [Element.prototype.getAttribute.call(n, 'id') || '',
+  (Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').get.call(n) || '').replace(/\s+/g, ' ').trim()])"""
+_SAME_NODES = r"""([a, b]) => a.length === b.length && a.every((n, i) => n === b[i] && n.isConnected)"""
 _INVALID = r"""b => !!b.querySelector('[aria-invalid="true"], .input-row--invalid, .input-row--error')"""
 
 
@@ -291,13 +309,13 @@ class _Write:
         return [r for r in self.requests if r.get("classification") != "external_telemetry" and not (
             r.get("classification") == "application_draft" and self._state_of(r) == "accepted")]
 
-    def verdict(self) -> str:
+    def verdict(self, phase: str = "save") -> str:
         """Separate Oracle's explicit validation response from an actual HTTP update.
 
         Bodies are read only after dispatch has settled, never inside a response
         callback. A validation marker grants no storage or persistence proof.
         """
-        mine = [r for r in self.foreign() if r["phase"] == "save"]
+        mine = [r for r in self.foreign() if r["phase"] == phase]
         if any(r.get("classification") not in ("education_items", "education_validation") for r in mine):
             return "unknown"
         if any(r["failed"] for r in mine):
@@ -404,7 +422,9 @@ class _Write:
             raise _Halt("entry_failed", f"{role} could not be entered ({type(exc).__name__})")
         self.page.wait_for_timeout(150)
 
-    def run(self, facts, tile_id, source_record, result, save_matching=False, check_only=False):
+    def run(self, facts, tile_id, source_record, result, operation="correct"):
+        """``operation``: correct, force_save (re-pick and Save even when matching), check (never change) or close (check, then
+        one Cancel of a source-matching editor)."""
         audit = self.audit
         records, _ = C.source_records(facts, "education")
         record, latest = records[source_record], C._latest(records)
@@ -424,7 +444,9 @@ class _Write:
         guard = audit.frame.evaluate_handle(_HOLD_ON)
         if not guard.evaluate("s => !!s"):
             raise _Halt("refused", "another guard is already installed")
+        snapshot = None
         try:
+            snapshot = self.sections(block_id) if operation == "close" else None        # every section, before anything opens
             editor, halt = self.own_edit(block_id, tile_id, before, guard)
             self.intact(guard)  # a draft can start after Edit's short watcher has closed
             if halt or self.foreign():
@@ -441,13 +463,18 @@ class _Write:
             result["differences"], result["unknown"] = differences, unknown
             if unknown:
                 raise _Halt("refused", "the editor holds something the sources cannot settle; nothing was typed")
-            if check_only and (differences or invalid_card):
+            if operation in ("check", "close") and (differences or invalid_card):
                 self.held(block_id, tile_id, node)
                 self.intact(guard)
                 result.update(state="differences_found_editor_open", ui_readback="different_or_invalid",
                               reason="the check-only inspection found differences or an invalid card; nothing was typed or saved")
                 return
-            if not differences and not invalid_card and not save_matching:
+            if operation == "close":
+                if unreadable:
+                    raise _Halt("refused", "the editor holds something the sources cannot settle; nothing was typed")
+                self.close_matching(guard, block_id, tile_id, node, record, records, source_record, latest, result, blocks[0], snapshot)
+                return
+            if not differences and not invalid_card and operation != "force_save":
                 self.held(block_id, tile_id, node)
                 self.intact(guard)
                 result.update(state="matching_editor_open", ui_readback="matched_in_open_editor")
@@ -473,6 +500,108 @@ class _Write:
             result["submit_attempts"] += state["attempts"] + ([] if state["intact"] else ["the transaction guard changed"])
             if not state["intact"] or state["attempts"]:
                 result["guard_lost_or_submission_attempted"] = True
+            if snapshot is not None:
+                try:
+                    snapshot["nodes"].dispose()
+                except Exception:
+                    pass
+
+    def sections(self, target: str) -> dict:
+        """Every section node on the page and, for all but the target, what is observed in it: its text and its mapped shape.
+        Observation only: it says nothing about whether an unrecognised section is right or stored."""
+        audit = self.audit
+        nodes = audit.frame.evaluate_handle(_SECTIONS)
+        texts = audit.frame.evaluate(_SECTION_TEXTS, nodes)
+        mapped = {b["block_id"]: (b["entity"], b["variant"], b["required"], bool(b.get("empty_declared")), b["editor"] is None,
+                                  tuple(b["problems"]), tuple((r["tile_id"], r["title"], r["subtitle"], r["invalid"]) for r in b["records"]))
+                  for b in audit.mapped()["blocks"]}
+        return {"nodes": nodes, "ids": [i for i, _ in texts], "texts": [t for i, t in texts if i != target],
+                "mapped": {k: v for k, v in mapped.items() if k != target}, "listed": sorted(mapped)}
+
+    def unchanged(self, snapshot: dict, target: str, when: str):
+        """Halt unless every section node is the same one and every other section is observed exactly as before."""
+        now = self.sections(target)
+        try:
+            same = (self.audit.frame.evaluate(_SAME_NODES, [snapshot["nodes"], now["nodes"]]) and
+                    all(now[k] == snapshot[k] for k in ("ids", "texts", "mapped", "listed")))
+        finally:
+            now["nodes"].dispose()
+        for block_id, shape in snapshot["mapped"].items():
+            if same:
+                for ident, *_ in shape[-1]:
+                    self.audit.pinned(block_id, ident)
+        if not same:
+            raise _Halt("request_blocked" if when == "before" else "close_outcome_unknown",
+                        "another section changed, appeared or disappeared; " +
+                        ("Cancel was not pressed" if when == "before" else "Cancel was pressed once and nothing more is"))
+
+    def close_matching(self, guard, block_id, tile_id, node, record, records, source_record, latest, result, section, snapshot):
+        """One Cancel of the held editor, only after reading it again as exactly the source record with nothing touched since.
+        Success needs the editor gone, every card unchanged and exactly one completed validation reply for that Cancel."""
+        audit = self.audit
+        before = audit.cards(section)
+        invalid = {r["tile_id"]: r["invalid"] for r in section["records"]}
+        _, fingerprint = audit.hold_editor(block_id, self.held(block_id, tile_id, node))
+        button = audit.node(block_id, tile_id, "cancel")
+        touched = audit.frame.evaluate_handle(_TOUCH_ON, [node, button])
+        try:
+            editor = self.held(block_id, tile_id, node)
+            held_node, now = audit.hold_editor(block_id, editor)
+            if now != fingerprint or not self.reading(editor, record, latest == source_record, result, records, source_record):
+                raise _Halt("close_refused", "the editor no longer reads as the source record; Cancel was not pressed")
+            if node.evaluate(_INVALID):
+                raise _Halt("close_refused", "a field is marked invalid; Cancel was not pressed")
+            result["ui_readback"] = "matched_before_cancel"
+            audit.pinned(block_id, tile_id)
+            self.unchanged(snapshot, block_id, "before")
+            self.intact(guard)
+            if self.foreign():
+                raise _Halt("request_blocked", "a request other than a read was sent before Cancel; Cancel was not pressed")
+            if touched.evaluate("s => s.count"):
+                raise _Halt("close_refused", "something was typed or changed in the editor after it was read; Cancel was not pressed")
+            self.phase = "cancel"
+            try:
+                after = audit.press_footer("cancel", block_id, editor, held_node, now)
+            except C._Stop as stop:
+                self.untouched_press(touched, result)
+                state = "close_outcome_unknown" if audit.result["presses"]["cancel"] else "close_refused"
+                raise _Halt(state, str(stop))
+            self.untouched_press(touched, result)
+            self.settle()
+            result["close_server"] = self.verdict("cancel")
+            self.intact(guard)
+            if result["close_server"] == "failed":
+                raise _Halt("close_failed", "Cancel was pressed once, but its observed reply does not accept it; nothing more is pressed")
+            if result["close_server"] != "validation_passed" or len(self.foreign()) != 1:
+                raise _Halt("close_outcome_unknown", "Cancel was pressed once without exactly one matching validation reply")
+            if after["editor"] is not None:
+                raise _Halt("close_outcome_unknown", "the editor did not close after its Cancel; it was not pressed again")
+            closed = audit.wait(block_id, lambda b: not b["editor"] and len(b["records"]) == len(before))
+            if (closed["editor"] or closed["problems"] or audit.cards(closed) != before or
+                    {r["tile_id"]: r["invalid"] for r in closed["records"]} != invalid):
+                raise _Halt("close_outcome_unknown", "after Cancel the record cards are not exactly as they were")
+            for ident, _, _ in before:
+                audit.pinned(block_id, ident)
+            self.unchanged(snapshot, block_id, "after")
+            self.untouched_press(touched, result)
+            result["state"] = "matching_editor_closed"
+        finally:
+            try:
+                touched.evaluate(_TOUCH_OFF)
+            except Exception:
+                pass
+
+    def untouched_press(self, touched, result):
+        """Nothing was typed or changed in the held editor while or after Cancel was pressed; otherwise no unchanged close is
+        claimed (a press that followed such a change was stopped before the portal acted on it)."""
+        try:
+            count = touched.evaluate("s => s.count")
+        except Exception:
+            raise _Halt("close_outcome_unknown", "whether the editor was touched during Cancel can no longer be read") from None
+        if count:
+            result["ui_readback"] = "touched_during_cancel"
+            raise _Halt("close_outcome_unknown", "something was typed or changed in the editor while Cancel was pressed; nothing "
+                                                 "unchanged is claimed")
 
     def commit(self, guard, block_id, tile_id, node, record, records, source_record, latest, result, before, require=()):
         """From a fully typed editor: read it all back, press its own Save once, then reopen and read the saved card once.
@@ -560,10 +689,27 @@ def correct(page, facts, *, posting: str, tile_id: str, source_record: str, time
     request_blocked, guard_failed, backend_changed, save_not_accepted, save_response_failed, save_response_unknown, saved_unverified,
     readback_mismatch, readback_matched_but_request_followed, saved_reopen_matched_editor_open, save_outcome_unknown, differences_found_editor_open or stopped.
     ``server`` is not_observed, none_observed, http_2xx, validation_passed, failed or unknown. ``server_operation`` is
-    validation_only for the exact Oracle validation marker, otherwise not_established. ``persistence`` is always not_established. Save is pressed at most once per call; Cancel never.
+    validation_only for the exact Oracle validation marker, otherwise not_established. ``persistence`` is always not_established. Save is pressed at most once per call; Cancel never (only `inspect_and_close` presses it).
     """
     if check_only and save_matching:
         raise ValueError("check_only cannot be combined with save_matching")
+    operation = "check" if check_only else "force_save" if save_matching else "correct"
+    return _operate(page, facts, posting, tile_id, source_record, timeout_s, operation)
+
+
+def inspect_and_close(page, facts, *, posting: str, tile_id: str, source_record: str, timeout_s: float = 8.0) -> dict:
+    """OFF EVERY DEFAULT PATH: open the education card `tile_id` and, only when it reads completely as `source_record`, close it
+    with its own Cancel, once. Nothing is typed, saved, added or deleted, and no earlier result is accepted as permission.
+
+    Besides the states of a check: close_refused, close_failed, close_outcome_unknown and matching_editor_closed. ``close_server``
+    is the verdict on Cancel's own validation reply and never counts as a Save; ``ui_readback`` is matched_before_cancel because
+    nothing is read again afterwards. Other sections are only observed to be preserved, not judged. The portal's real Cancel
+    protocol is not yet established by this code.
+    """
+    return _operate(page, facts, posting, tile_id, source_record, timeout_s, "close")
+
+
+def _operate(page, facts, posting, tile_id, source_record, timeout_s, operation) -> dict:
     result = {"state": "stopped", "reason": "", "source_record": source_record, "tile_id": tile_id, "saved_tile_id": None,
               "questions": [], "differences": [], "unknown": [], "ui_readback": "not_attempted", "server": "not_observed",
               "server_operation": "not_established", "persistence": "not_established", "presses": {"edit": 0, "save": 0, "cancel": 0}, "editor_left_open": False,
@@ -580,13 +726,15 @@ def correct(page, facts, *, posting: str, tile_id: str, source_record: str, time
         result.update(state="refused", reason="the source dates do not settle which study is most recent")
     if result["reason"]:
         return result
+    if operation == "close":
+        result["close_server"] = "not_observed"
     write = _Write(page, posting, timeout_s)
     page.on("request", write.seen)
     page.on("response", write.answered)
     page.on("requestfinished", write.finished)
     page.on("requestfailed", write.broke)
     try:
-        write.run(facts, tile_id, source_record, result, save_matching=save_matching, check_only=check_only)
+        write.run(facts, tile_id, source_record, result, operation=operation)
     except _Halt as halt:
         result.update(state=halt.state, reason=str(halt))
     except C._Stop as stop:
@@ -601,6 +749,10 @@ def correct(page, facts, *, posting: str, tile_id: str, source_record: str, time
         page.remove_listener("requestfailed", write.broke)
         if write.backend is not None:
             write.backend.close()
+        if write.audit.result["presses"]["cancel"] and result.get("close_server") == "not_observed":
+            result["close_server"] = write.verdict("cancel")
+        if write.audit.result["presses"]["cancel"] and result["state"] in ("stopped", "save_outcome_unknown"):
+            result["state"] = "close_outcome_unknown"
         if write.audit.result["presses"]["save"] and result["server"] == "not_observed":
             result["server"] = write.verdict()
             if result["server"] == "validation_passed":
