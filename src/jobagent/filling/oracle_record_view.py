@@ -26,6 +26,10 @@ month / year pair, ``parts: [{"part": "month" | "year", "id", "disabled", "value
 composed here). ``required`` is true when the control OR its row's authored label says so: a date row marks only its label.
 A row or control that is not understood is a problem, never silently left out.
 
+``records`` lists only shown cards. The portal may hide the whole record list while an editor is open, so ``active_tile_id`` comes from
+the active mark among ALL authored cards of that one list, shown or not: exactly one, with an identifier no other card of the list has,
+and not hidden apart from its list. Nothing else of a hidden card is read or reported, and none of its actions is described.
+
 Identifiers (``block_id``, ``tile_id``, field ``id``) are the author's, generated per document: a controller may use them only inside
 the very document that was mapped, after mapping it again and finding the same owner, never across a navigation or by id alone.
 """
@@ -227,11 +231,16 @@ _MAP = r"""(binds) => {
 
     const builders = all(holder, 'form-builder').filter(b => all(b, 'input:not([type=hidden]),textarea,select,ul[role=radiogroup]')
                        .some(c => !concealed(c)));
-    const active = entry.records.filter(r => r.active);
+    // identity only: which authored card of this one list is marked active, even when the portal hides the whole list while editing
+    const active = tiles.filter(t => marked(t, 'apply-flow-profile-item-tile--active'));
+    const activeId = active.length === 1 ? attr(active[0], 'id') || '' : '';
+    const unique = !!activeId && tiles.filter(t => attr(t, 'id') === activeId).length === 1;
+    const apart = active.length === 1 && concealed(active[0]) && !concealed(lists[0]);
     const loose = all(block, 'input:not([type=hidden]),textarea,select').filter(c => !concealed(c) && !builders.some(b => holds(b, c)));
     if (loose.length) problems.push('controls are shown outside a record editor: ' + loose.length);
     if (!builders.length) {
       if (active.length) problems.push('a record is marked active but no editor is shown');
+      if (tiles.length && concealed(lists[0])) problems.push('saved cards are concealed without an owned editor');
       continue;
     }
     const authored = kids(holder, 'div.profile-item-content > div.profile-item-content--form > form-builder')
@@ -250,8 +259,10 @@ _MAP = r"""(binds) => {
       if (a.count !== 1 || !a.bind_matches || !a.supported_type || a.overrides.length || !a.owned_by_application_form)
         problems.push('the editor does not have its own authored Save and Cancel');
     if (active.length !== 1) problems.push('the open editor does not belong to exactly one active record: ' + active.length);
+    else if (!unique) problems.push('the active record has no identifier of its own');
+    else if (apart) problems.push('the active record is hidden although its list is shown');
     // "pinned": one active record, the one authored editor, both own actions, and nothing unexplained in the block
-    entry.editor = {active_tile_id: active.length === 1 ? active[0].tile_id : null, pinned: false, fields: read.fields, save, cancel};
+    entry.editor = {active_tile_id: unique && !apart ? activeId : null, pinned: false, fields: read.fields, save, cancel};
     entry.editor.pinned = !problems.length;
   }
   const seen = blocks.map(b => b.entity).filter(Boolean);

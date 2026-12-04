@@ -332,3 +332,56 @@ def test_an_uncaptured_native_action_type_is_not_actionable_or_pinned(show,kind)
 def test_an_ambiguous_radio_catalogue_or_selection_never_pins_the_editor(show,change):
     entry=only(show(change(page_html(OPEN))))
     assert entry['problems'] and not entry['editor']['pinned'],entry
+
+
+# --- the live page hides the whole record list while an editor is open -------------------------------------------------------------
+
+HIDE = {"display": "<style>.profile-item-list--disabled{display:none}</style>",
+        "visibility": "<style>.profile-item-list--disabled{visibility:hidden}</style>"}
+OFF = "profile-item-list--disabled"
+
+
+@pytest.mark.parametrize("how", HIDE)
+def test_a_hidden_list_still_names_its_one_active_card_and_reports_no_hidden_record(show, how):
+    tiles = tile("tile-1", "Hidden own title", state=ACTIVE) + tile("tile-2", "Hidden unrelated title", "Hidden unrelated school")
+    result = show(page_html(block(tiles, editor(), listing=OFF), extra=HIDE[how]))
+    entry = only(result)
+    ed = entry["editor"]
+    assert entry["records"] == [] and entry["list_disabled"] and entry["problems"] == []
+    assert ed["pinned"] and ed["active_tile_id"] == "tile-1" and ed["cancel"]["actionable_now"]
+    assert [f["key"] for f in ed["fields"]][:2] == ["contentItemId", "major"]
+    assert "Hidden" not in json.dumps(result) and "tile-2" not in json.dumps(result)
+
+
+HIDDEN_BAD = {
+    "two active": tile("tile-1", state=ACTIVE) + tile("tile-2", state=ACTIVE),
+    "none active": tile("tile-1") + tile("tile-2"),
+    "active without identifier": tile("", state=ACTIVE) + tile("tile-2"),
+    "active identifier shared": tile("tile-1", state=ACTIVE) + tile("tile-1"),
+}
+
+
+@pytest.mark.parametrize("name", HIDDEN_BAD)
+def test_a_hidden_list_with_an_ambiguous_or_absent_active_card_pins_nothing(show, name):
+    entry = only(show(page_html(block(HIDDEN_BAD[name], editor(), listing=OFF), extra=HIDE["display"])))
+    assert entry["records"] == [] and entry["problems"], name
+    assert entry["editor"]["pinned"] is False and entry["editor"]["active_tile_id"] is None, (name, entry["editor"])
+
+
+def test_an_active_mark_on_a_hidden_list_without_an_editor_is_reported(show):
+    entry = only(show(page_html(block(tile("tile-1", state=ACTIVE), listing=OFF), extra=HIDE["display"])))
+    assert entry["editor"] is None and "a record is marked active but no editor is shown" in entry["problems"]
+
+
+def test_a_card_hidden_apart_from_its_shown_list_is_never_the_active_authority(show):
+    tiles = tile("tile-1", state=ACTIVE + " gone") + tile("tile-2")
+    entry = only(show(page_html(block(tiles, editor()), extra="<style>.gone{display:none}</style>")))
+    assert [r["tile_id"] for r in entry["records"]] == ["tile-2"]
+    assert entry["editor"]["active_tile_id"] is None and not entry["editor"]["pinned"]
+    assert "the active record is hidden although its list is shown" in entry["problems"]
+
+
+def test_a_saved_hidden_list_without_any_editor_cannot_be_treated_as_an_empty_section(show):
+    entry=only(show(page_html(block(tile('tile-1'),listing=OFF),extra=HIDE['display'])))
+    assert entry['records']==[] and entry['editor'] is None
+    assert 'saved cards are concealed without an owned editor' in entry['problems']

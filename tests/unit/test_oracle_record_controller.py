@@ -449,3 +449,24 @@ def test_an_empty_optional_section_with_an_unexpected_widget_shape_is_not_truste
     result,page=run(html,source=facts(studies=[],jobs=[],skills=[]))
     assert not result['trusted'] and any('shape' in b for b in result['blockers']),result
     assert page.evaluate('counts.edit===0 && counts.cancel===0')
+
+
+@pytest.mark.parametrize('css',['.profile-item-list--disabled {display:none}',
+                                '.profile-item-list--disabled {visibility:hidden}'])
+def test_the_original_visible_record_remains_bound_when_the_site_hides_its_card_during_edit(run,css):
+    result,page=run(portal()+'<style>'+css+'</style>')
+    assert result['trusted'] and len(result['records'])==4,result
+    assert page.evaluate('counts.edit===4 && counts.cancel===4')
+
+
+def test_a_new_hidden_active_card_cannot_replace_the_original_record_binding(run):
+    script='''<script>document.addEventListener('click',e=>{
+      if(e.target.closest('.apply-flow-profile-item-tile__edit-item-icon')){
+        const original=document.querySelector('.apply-flow-profile-item-tile--active');
+        const unknown=original.cloneNode(true);unknown.id='unseen-card';unknown.style.display='none';
+        original.classList.remove('apply-flow-profile-item-tile--active');original.parentElement.append(unknown);
+      }
+    });</script>'''
+    result,page=run(portal()+script)
+    assert not result['trusted'] and result['editor_left_open'],result
+    assert page.evaluate('counts.edit===1 && counts.cancel===0')
