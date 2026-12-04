@@ -55,7 +55,7 @@ def test_education_batch_checks_and_closes_all_existing_degrees(page):
     result=O.fill_missing(page,facts(),entity='education',posting=POSTING,intent_dir='/unused',timeout_s=3)
     assert result['state']=='all_source_records_matched_closed',result
     assert page.evaluate('counts.add')==page.evaluate('counts.save')==0
-    assert page.evaluate('counts.edit')==page.evaluate('counts.cancel')==2
+    assert page.evaluate('counts.edit')==page.evaluate('counts.cancel')==4
 
 
 def test_skills_are_created_without_inventing_years_and_repeat_does_not_duplicate(page,tmp_path):
