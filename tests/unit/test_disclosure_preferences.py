@@ -71,6 +71,11 @@ def test_declining_disclosure_is_not_no_or_other():
     assert forms.match_option('Prefer not to say',['No','Other'])[0] is None
 
 
+def test_strict_selection_preserves_nondisclosure_meaning_without_selecting_a_trait():
+    assert forms.strict_option('Prefer not to say',['Male','Female','I choose not to disclose'])=='I choose not to disclose'
+    assert forms.strict_option('Prefer not to say',['Male','Female','Other','No']) is None
+
+
 @pytest.mark.parametrize('option',['No','Other','I do not have a disability',
     'Prefer not to say, but I am a veteran','Decline to self-identify as Asian',
     'Opt Out of marketing emails', 'No.', 'Other.',

@@ -1,8 +1,37 @@
 """The native filler replaces stale demographic/sponsorship selections."""
 import pytest
+import json
 
 from jobagent.steps import apply
 from test_filling_strategy import world, SourceModel
+
+
+@pytest.mark.parametrize('initial',['','Prefer'])
+@pytest.mark.parametrize('refusal',['I do not wish to answer',None])
+def test_searchable_grid_refusal_clears_stale_query_and_selects_only_an_offered_refusal(world,initial,refusal):
+    from jobagent.tools import forms
+    options=['Male','Female']+([refusal] if refusal else [])
+    html='''<h1>Application</h1><label for=gender>Gender</label>
+      <input id=gender role=combobox aria-haspopup=grid aria-controls=choices aria-expanded=false required>
+      <div id=choices role=grid hidden></div><button type=button onclick="window.sent++">Submit</button>
+      <script>window.sent=0;window.selected='';const input=document.querySelector('#gender'),menu=document.querySelector('#choices');
+      const choices=__OPTIONS__;
+      function render(){menu.innerHTML='';for(const text of choices.filter(s=>s.toLowerCase().includes(input.value.toLowerCase()))){
+        const row=document.createElement('div');row.setAttribute('role','row');const cell=document.createElement('div');
+        cell.setAttribute('role','gridcell');cell.setAttribute('aria-selected','false');cell.textContent=text;
+        cell.onclick=()=>{input.value=text;window.selected=text;menu.hidden=true;input.setAttribute('aria-expanded','false')};
+        row.append(cell);menu.append(row)}}
+      input.value=__INITIAL__;input.onclick=()=>{menu.hidden=false;input.setAttribute('aria-expanded','true');render()};
+      input.oninput=render;</script>'''.replace('__OPTIONS__',json.dumps(options)).replace('__INITIAL__',json.dumps(initial))
+    world.setup(html);world.page.goto('https://fixture.test/apply')
+    view=forms.read_page(world.page);field=next(f for f in view.fields if f.label=='Gender')
+    if refusal:
+        assert forms.fill_field(world.page,view,field,'Prefer not to say',{},strict=True)==refusal
+        assert world.page.evaluate('window.selected')==refusal
+    else:
+        with pytest.raises(forms.UnavailableOption):forms.fill_field(world.page,view,field,'Prefer not to say',{},strict=True)
+        assert world.page.locator('#gender').input_value()=='' and world.page.evaluate('window.selected')==''
+    assert world.page.evaluate('window.sent')==0
 
 
 @pytest.mark.parametrize('strategy',['experimental','adaptive'])

@@ -2353,6 +2353,8 @@ def _choose(question: str, answer: str, options: list[str], tie_break) -> str:
 def strict_option(answer: str, options: list[str]) -> str | None:
     """For lists of names (skills): the same name, or the same name with a qualifier ("Machine Learning (ML)",
     "C++ Programming Language"), never a different thing that contains it ("Python IDLE", "SAP R")."""
+    if is_disclosure_refusal(answer):
+        return disclosure_refusal_option(answer, options)
     a = _norm(answer)
     for o in options:
         n = _norm(o)
@@ -3043,9 +3045,18 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
             ) & set(owned)]
             if len(candidates_search) == 1:
                 search = candidates_search[0]
+        if opt is None and search is not None and is_disclosure_refusal(answer):
+            # A nondisclosure preference can use another offered refusal phrase.
+            # A stale filtered query must not hide it; do not search only for
+            # "Prefer" and mistake the resulting empty list for all choices.
+            search.fill('')
+            opts = _open_options(frame, loc, page)
+            opt = offered(opts)
         if opt is None and search is not None:
             # a search box: type the answer (or its first words) and pick from what the site suggests
             for probe in dict.fromkeys([*[a[:60] for a in candidates], " ".join(answer.split()[:3]), answer.split()[0] if answer else ""]):
+                if is_disclosure_refusal(answer):
+                    break  # select an actual refusal option or leave this query empty
                 if not probe:
                     continue
                 previous=frame.evaluate(OPTIONS_JS)
