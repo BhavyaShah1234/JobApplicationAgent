@@ -582,14 +582,23 @@ class _ReceiptWatch:
         same_page_posts = [p for p in posts if p.get('method') == 'POST' and p.get('origin') == self.origin and
                            p.get('kind') in ('xhr', 'fetch', 'document')]
         if len(same_page_posts) != 1 or same_page_posts[0] is not post:
-            self.receipt_reason = 'another same-origin POST made the verification request ambiguous'
+            if post['origin'] != self.origin:
+                self.receipt_reason = ('the code was sent to a different origin than the page; deferred proof is not supported '
+                                       'for a separate API origin')
+            elif post.get('method') != 'POST' or post.get('kind') not in ('xhr', 'fetch', 'document'):
+                self.receipt_reason = 'the selected code request did not use a supported POST transport'
+            else:
+                self.receipt_reason = 'another same-origin POST made the verification request ambiguous'
             return  # telemetry or another auth request makes the causal binding ambiguous
         if (not post.get('completed') or not 200 <= post.get('status', 0) < 400 or
                 post.get('kind') not in ('xhr', 'fetch', 'document')):
             self.receipt_reason = 'the code POST did not complete with a successful HTTP response'
             return
-        if any(p['credentials'] for p in posts) or not portal_receipts.same_origin(post['origin'], self.origin):
-            self.receipt_reason = 'credentials or a different origin interrupted code verification'
+        if any(p['credentials'] for p in posts):
+            self.receipt_reason = 'a credential-bearing request interrupted code verification'
+            return
+        if not portal_receipts.same_origin(post['origin'], self.origin):
+            self.receipt_reason = 'the code was sent to a different origin than the page; deferred proof is not supported for a separate API origin'
             return
         submission = portal_receipts.Submission(post['origin'], post['method'], True, self.started)
         self.receipt = portal_receipts.new_receipt(mail, submission, recipient)
