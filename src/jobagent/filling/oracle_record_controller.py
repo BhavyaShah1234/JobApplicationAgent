@@ -4,7 +4,9 @@ For each saved record it presses that record's own Edit, reads the editor throug
 Cancel. It never types, saves, adds, deletes, advances or submits, calls no framework code and fetches nothing. Both presses are the
 portal's submit-typed buttons, so each runs under a guard that cancels any form submission and records the attempt.
 
-`audit()` returns what it saw: readings, differences, unknowns, blockers and every non-GET request seen around its presses. The result
+`audit()` returns what it saw: readings, differences, unknowns, blockers, and every non-GET request seen around its presses with the
+status of its response when one arrived in time. Opening or cancelling a record is NOT assumed to write nothing: after the first such
+request nothing more is pressed. The result
 describes that moment in that document. Nothing here accepts a result, a receipt or a flag as permission, and `trusted` only means this
 one run saw no reason to doubt: a caller that wants to rely on records has to audit again.
 """
@@ -360,8 +362,13 @@ def _digest(value) -> str:
 
 def _shape(url: str) -> dict:
     parts = urlsplit(url)
-    path = "/".join("{id}" if re.search(r"\d{3,}|@", s) or len(s) > 32 or re.fullmatch(r"[0-9A-Fa-f-]{12,}", s) else s
-                    for s in parts.path.split("/"))
+    segments = parts.path.split("/")
+    # A public Oracle resource NAME, only in its own position; every identifier after it is still masked.
+    public = (4 if len(segments) > 4 and segments[:3] == ["", "hcmRestApi", "resources"] and
+              re.fullmatch(r"latest|\d{1,3}(?:\.\d{1,3}){1,4}", segments[3]) and
+              re.fullmatch(r"recruitingCE[A-Za-z]{1,60}", segments[4]) else -1)
+    path = "/".join("{id}" if i != public and (re.search(r"\d{3,}|@", s) or len(s) > 32 or re.fullmatch(r"[0-9A-Fa-f-]{12,}", s)) else s
+                    for i, s in enumerate(segments))
     return {"origin": f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else ""), "path": path[:200]}
 
 
@@ -377,9 +384,27 @@ def _body_keys(request) -> list[str]:
             names = [k for k, _ in parse_qsl(body, keep_blank_values=True)]
         else:
             return []
-        return sorted({n for n in names if re.fullmatch(r"[A-Za-z0-9_.\[\]-]{1,40}", str(n))})[:20]
+        return sorted({n for n in names if re.fullmatch(r"[A-Za-z0-9_.\[\]-]{1,40}", str(n))})[:80]
     except Exception:
         return []
+
+
+def _operation_hints(request) -> dict:
+    """Retain only documented operation enums, never arbitrary request headers or their values."""
+    hints = {}
+    try:
+        headers = request.headers
+    except Exception:
+        return {'operation_hints_unavailable': True}
+    for header, key, allowed in (
+        ('upsert-mode', 'upsert_mode', {'true', 'false'}),
+        ('x-http-method-override', 'method_override', {'get', 'post', 'put', 'patch', 'delete', 'head', 'options'}),
+    ):
+        value = headers.get(header)
+        if value is not None:
+            normal = value.strip().lower()
+            hints[key] = normal if normal in allowed else 'unrecognised'
+    return hints
 
 
 class _Stop(Exception):
@@ -390,7 +415,7 @@ class _Audit:
     def __init__(self, page, posting, timeout_s):
         self.page, self.posting, self.timeout_s = page, posting, timeout_s
         self.result = {"posting": challenge.safe_url(posting), "trusted": False, "stopped": "", "blockers": [], "records": [], "unmatched_sources": [],
-                       "skills": None, "unknown": [], "requests": [], "submit_attempts": [], "presses": {"edit": 0, "cancel": 0},
+                       "skills": None, "unknown": [], "requests": [], "responses": [], "submit_attempts": [], "presses": {"edit": 0, "cancel": 0},
                        "editor_left_open": False}
 
     def view(self):
@@ -438,10 +463,18 @@ class _Audit:
 
     @contextmanager
     def guarded(self, phase, button, block_id, tile_id, editor=None, fingerprint=None):
+        observed = []                                       # (request object, its index in result["requests"])
+
         def seen(request):
             if request.method not in ("GET", "HEAD", "OPTIONS"):
+                observed.append((request, len(self.result["requests"])))
                 self.result["requests"].append({"phase": phase, "method": request.method, "resource": request.resource_type,
-                                                **_shape(request.url), "body_keys": _body_keys(request)})
+                                                **_shape(request.url), "body_keys": _body_keys(request), **_operation_hints(request)})
+
+        def answered(response):                             # status only: never a body or header, nothing fetched again
+            for request, index in observed:
+                if response.request == request:
+                    self.result["responses"].append({"request_index": index, "status": response.status})
         card = self.pinned(block_id, tile_id)
         block = self.block(block_id)
         metadata = (next(r for r in block['records'] if r['tile_id']==tile_id)['edit'] if phase=='edit'
@@ -455,6 +488,7 @@ class _Audit:
         if not guard.evaluate('s=>!!s'):
             raise _Stop("a submit guard is already installed")
         self.page.on("request", seen)
+        self.page.on("response", answered)
         try:
             if why := guard.evaluate('s=>s.check()'):
                 raise _Stop(why)
@@ -462,6 +496,7 @@ class _Audit:
             self.page.wait_for_timeout(400)               # what the press starts a moment later is still seen and still guarded
         finally:
             self.page.remove_listener("request", seen)
+            self.page.remove_listener("response", answered)
             try:
                 state = self.frame.evaluate(_GUARD_OFF,guard)
             except Exception:
@@ -481,19 +516,56 @@ class _Audit:
                 return block
             self.page.wait_for_timeout(200)
 
+    def note_if_closed(self, block_id):
+        """Clear ``editor_left_open`` only on proof: the same document, read again cleanly, shows no editor in the section."""
+        try:
+            self.gate()
+            frame = self.mapped()
+            found = [b for b in frame["blocks"] if b["block_id"] == block_id]
+            if not frame["problems"] and len(found) == 1 and found[0]["editor"] is None and not found[0]["problems"]:
+                self.result["editor_left_open"] = False
+        except Exception:
+            pass                                            # unknown stays "left open"
+
     def cards(self, block):
         return [(r["tile_id"], r["title"], r["subtitle"]) for r in block["records"]]
 
+    def reveal_edit(self, block_id, tile_id, before):
+        """Wait for the own hover action, optionally focusing its authored non-input summary; never force a hidden click."""
+        article = self.pinned(block_id, tile_id)
+        article.hover(timeout=5000)
+        start = time.monotonic()
+        until = start + min(self.timeout_s, 2.0)
+        focused = False
+        while True:
+            self.gate()
+            self.pinned(block_id, tile_id)
+            block = self.block(block_id)
+            if block['editor'] or block['problems'] or self.cards(block) != before:
+                raise _Stop('the record section changed while revealing its Edit')
+            record = next(r for r in block['records'] if r['tile_id'] == tile_id)
+            if record['read_only'] or record['edit'].get('actionable_now'):
+                return record
+            now = time.monotonic()
+            if now >= until:
+                self.result['blocked_action'] = {'kind': 'edit', 'tile_id': tile_id,
+                    **{k: record['edit'].get(k) for k in ('count', 'shown', 'disabled', 'type', 'bind_matches')}}
+                return record
+            if not focused and now - start >= 0.5:
+                focused = True
+                summaries = article.query_selector_all(':scope > div.apply-flow-profile-item-tile__summary[role=group][tabindex="0"]')
+                if len(summaries) == 1:
+                    summaries[0].focus()
+                    self.result.setdefault('reveals', []).append({'tile_id': tile_id, 'action': 'focus own summary'})
+            self.page.wait_for_timeout(100)
+
     def open_and_read(self, block_id, tile_id, entity, before):
-        """Edit -> read -> Cancel for one pinned card. Returns the editor fields."""
+        """Edit -> read -> Cancel for one pinned card. Returns (editor fields, why nothing more may be pressed or "")."""
         self.gate()
         block = self.block(block_id)
         if block["editor"] or block["problems"] or self.cards(block) != before:
             raise _Stop("the section changed or is not clean before Edit")
-        article = self.pinned(block_id, tile_id)
-        article.hover(timeout=5000)                        # the card shows its own actions on mouseover
-        self.page.wait_for_timeout(150)
-        record = next(r for r in self.block(block_id)["records"] if r["tile_id"] == tile_id)
+        record = self.reveal_edit(block_id, tile_id, before)
         if record["read_only"] or not record["edit"].get("actionable_now"):
             raise _Stop("the card's own Edit is not usable")
         button = self.node(block_id, tile_id, "edit")
@@ -505,6 +577,11 @@ class _Audit:
             button.click(timeout=5000)
             block = self.wait(block_id, lambda b: b["editor"] is not None)
         editor = block["editor"]
+        if self.result["requests"]:
+            why = "a request other than a read followed Edit; nothing more was pressed and any editor is left open"
+            if editor and editor["pinned"] and editor["active_tile_id"] == tile_id:
+                return editor["fields"], why                # already on the page: reading it presses nothing
+            raise _Stop(why)
         if editor is None:
             raise _Stop("no editor appeared after Edit")
         self.gate()
@@ -524,14 +601,19 @@ class _Audit:
         if not editor["cancel"].get("actionable_now"):
             raise _Stop("the editor's own Cancel is not usable; it is left open")
         button = self.node(block_id, tile_id, "cancel")
-        with self.guarded("cancel",button,block_id,editor['active_tile_id'],editor_node,fingerprint):
-            self.gate()
-            self.result["presses"]["cancel"] += 1
-            button.click(timeout=5000)
-            block = self.wait(block_id, lambda b: b["editor"] is None)
+        pressed = False
+        try:
+            with self.guarded("cancel",button,block_id,editor['active_tile_id'],editor_node,fingerprint):
+                self.gate()
+                pressed = True
+                self.result["presses"]["cancel"] += 1
+                button.click(timeout=5000)
+                block = self.wait(block_id, lambda b: b["editor"] is None)
+        finally:
+            if pressed:
+                self.note_if_closed(block_id)
         if block["editor"] is not None:
             raise _Stop("the editor did not close after its Cancel")
-        self.result["editor_left_open"] = False
         self.gate()
         if self.cards(block) != before or block["problems"]:
             raise _Stop("Cancel did not leave the saved cards as they were")
@@ -539,7 +621,7 @@ class _Audit:
             self.pinned(block_id, ident)
         if wrong:
             raise _Stop("Edit opened another record's editor; it was cancelled")
-        return fields
+        return fields, ("a request other than a read followed Cancel; nothing more was pressed" if self.result["requests"] else "")
 
     def run(self, facts):
         self.gate()
@@ -602,7 +684,7 @@ class _Audit:
         latest = _latest(records) if entity == "education" else None
         before, claimed = self.cards(block), {}
         for tile in list(block["records"]):
-            fields = self.open_and_read(block_id, tile["tile_id"], entity, before)
+            fields, halt = self.open_and_read(block_id, tile["tile_id"], entity, before)
             values, unknown = readback(entity, fields)
             matches = [i for i, row in records.items() if _identifies(entity, values, row)]
             entry = {"entity": title, "block_id": block_id, "tile_id": tile["tile_id"], "title": tile["title"],
@@ -615,6 +697,8 @@ class _Audit:
                 entry["candidates"] = matches or [i for i, row in records.items() if _same(values.get(anchor), row.get(anchor))]
                 self.result["blockers"].append(f"{title}: a saved record " + ("fits several source records" if matches else
                                                "is blank or matches no source record"))
+                if halt:
+                    raise _Stop(halt)
                 continue
             ident = matches[0]
             row = records[ident]
@@ -626,6 +710,8 @@ class _Audit:
                          not_shown=sorted(set(roles) - set(values) - ({"end"} if values.get("current") == "checked" else set())))
             if tile["invalid"]:
                 self.result["blockers"].append(f"{title}: the portal marks a saved record as invalid")
+            if halt:
+                raise _Stop(halt)
         for ident, entries in claimed.items():
             if len(entries) > 1:
                 self.result["blockers"].append(f"{title}: one source record is saved {len(entries)} times")

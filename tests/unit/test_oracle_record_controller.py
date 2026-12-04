@@ -77,6 +77,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('button'); if(!b)
    if(mode==='dialog')document.body.insertAdjacentHTML('beforeend','<div role="dialog" style="width:90px;height:90px">x</div>');
  }
  if(b.matches('.cancel-btn')){e.preventDefault(); window.counts.cancel++;
+   if(mode==='post-cancel-stuck'){post(); return;}
    const holder=b.closest('.standard-apply-flow-profile-item');
    holder.querySelector('.profile-item-content').remove(); holder.querySelector('.profile-item-footer').remove();
    holder.querySelector('.profile-item-list').classList.remove('profile-item-list--disabled');
@@ -225,14 +226,41 @@ def test_a_cancel_that_changes_the_cards_stops(run):
     assert "did not leave the saved cards" in result["stopped"] and result["presses"] == {"edit": 1, "cancel": 1} and not result["trusted"]
 
 
-@pytest.mark.parametrize("mode,phase", [("post-edit", "edit"), ("post-cancel", "cancel")])
-def test_any_non_read_request_is_described_without_values_and_untrusts_the_run(run, mode, phase):
-    result, _ = run(portal(mode=mode))
-    assert not result["trusted"] and result["presses"] == {"edit": 4, "cancel": 4}            # the readings are still collected
-    seen = result["requests"][0]
-    assert seen == {"phase": phase, "method": "POST", "resource": "fetch", "origin": "https://careers.fixture.test",
-                    "path": "/hcm/rest/profileItems/{id}", "body_keys": ["action", "recordId"]}
+@pytest.mark.parametrize("mode,phase,cancels,left_open", [("post-edit", "edit", 0, True), ("post-cancel", "cancel", 1, False),
+                                                          ("post-cancel-stuck", "cancel", 1, True)])
+def test_the_first_non_read_request_stops_all_further_presses_and_is_described_without_values(run, mode, phase, cancels, left_open):
+    result, page = run(portal(mode=mode))
+    assert not result["trusted"] and result["presses"] == {"edit": 1, "cancel": cancels}, (result["presses"], result["stopped"])
+    assert result["editor_left_open"] is left_open and page.locator(".profile-item-content").count() == int(left_open)
+    assert result["requests"] == [{"phase": phase, "method": "POST", "resource": "fetch", "origin": "https://careers.fixture.test",
+                                   "path": "/hcm/rest/profileItems/{id}", "body_keys": ["action", "recordId"]}]
+    assert result["responses"] == [{"request_index": 0, "status": 200}]
+    assert any("not classified" in b for b in result["blockers"]) and result["stopped"]
+    if mode != "post-cancel-stuck":
+        assert [r["tile_id"] for r in result["records"]] == ["tile-e0"]                      # what was already shown is kept
     assert "SECRET" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("url,path", [
+    ("https://x.test/hcmRestApi/resources/latest/recruitingCECandidateEducationItems?q=SECRET",
+     "/hcmRestApi/resources/latest/recruitingCECandidateEducationItems"),
+    ("https://x.test/hcmRestApi/resources/11.13.18.05/recruitingCECandidateExperienceItems/300000012345678",
+     "/hcmRestApi/resources/11.13.18.05/recruitingCECandidateExperienceItems/{id}"),
+    ("https://x.test/hcmRestApi/resources/latest/recruitingCECandidateEducationItems/00020000000EACED0005770800000001",
+     "/hcmRestApi/resources/latest/recruitingCECandidateEducationItems/{id}"),
+    ("https://x.test/other/resources/latest/recruitingCECandidateEducationItems", "/other/resources/latest/{id}"),
+    ("https://x.test/hcmRestApi/resources/latest/x/recruitingCECandidateEducationItems", "/hcmRestApi/resources/latest/x/{id}"),
+    ("https://x.test/hcmRestApi/resources/latest/recruitingCECandidate123456EducationItems", "/hcmRestApi/resources/latest/{id}"),
+])
+def test_only_a_public_resource_name_in_its_own_position_stays_readable(url, path):
+    assert C._shape(url) == {"origin": "https://x.test", "path": path}
+
+
+def test_up_to_eighty_body_key_names_are_kept_and_never_a_value():
+    from types import SimpleNamespace
+    body = {f"Key{i:03d}": "SECRET-VALUE" for i in range(100)}
+    names = C._body_keys(SimpleNamespace(post_data=json.dumps(body), headers={"content-type": "application/json"}))
+    assert names == [f"Key{i:03d}" for i in range(80)]
 
 
 def test_a_submission_the_press_would_cause_is_cancelled_and_reported(run):
