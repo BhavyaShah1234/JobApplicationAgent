@@ -37,8 +37,8 @@ _NODE = r"""([blockId, tileId, kind]) => {
   const attr = (e, n) => Element.prototype.getAttribute.call(e, n);
   const blocks = all(document, 'apply-flow-block').filter(b => attr(b, 'id') === blockId);
   if (blocks.length !== 1) return null;
-  if (kind === 'cancel') {
-    const found = all(blocks[0], 'div.standard-apply-flow-profile-item > div.profile-item-footer > div.app-dialog__buttons-bar > button.cancel-btn');
+  if (kind === 'cancel' || kind === 'save') {
+    const found = all(blocks[0], 'div.standard-apply-flow-profile-item > div.profile-item-footer > div.app-dialog__buttons-bar > button.' + kind + '-btn');
     return found.length === 1 ? found[0] : null;
   }
   if (kind === 'editor') {
@@ -66,8 +66,9 @@ _ACTION_CHECK = r"""s => {
   if (!form || !block || Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype,'form').get.call(button) !== form)
     return 'the action left its application form';
   const bind=(attr(button,'data-bind')||'').replace(/\s+/g,' ').trim();
-  const known=kind==='edit'?'click: $parent.editProfileItem.bind($parent)':
-    'click: cancel, event: { mousedown: preventBlurOnCancel }, clickBubble: false';
+  const known={edit:'click: $parent.editProfileItem.bind($parent)', save:'click: save, disable: isValidationInProgress',
+    cancel:'click: cancel, event: { mousedown: preventBlurOnCancel }, clickBubble: false'}[kind];
+  const named=kind==='save'?'Save':'Cancel';
   const editLabel=", i18nAttr: {'title': 'candidate-self-service.communication-channel.edit', 'aria-label' : {key: 'candidate-self-service.communication-channel.edit'}}";
   const authored=kind==='edit'?(bind===known||bind===known+editLabel):bind===known;
   const type=Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype,'type').get.call(button);
@@ -84,11 +85,11 @@ _ACTION_CHECK = r"""s => {
   } else {
     const active=all(block,'article.apply-flow-profile-item-tile--active');
     const builders=all(block,'div.standard-apply-flow-profile-item > div.profile-item-content > div.profile-item-content--form > form-builder');
-    const cancels=all(block,'div.standard-apply-flow-profile-item > div.profile-item-footer > div.app-dialog__buttons-bar > button.cancel-btn');
+    const cancels=all(block,'div.standard-apply-flow-profile-item > div.profile-item-footer > div.app-dialog__buttons-bar > button.'+(kind==='save'?'save':'cancel')+'-btn');
     if (!editor || !editor.isConnected || active.length!==1 || active[0]!==card ||
         builders.length!==1 || builders[0]!==editor || cancels.length!==1 || cancels[0]!==button)
-      return 'the editor or its Cancel was replaced';
-    if ((__FINGERPRINT__)(editor)!==fingerprint) return 'the editor values changed before Cancel';
+      return 'the editor or its ' + named + ' was replaced';
+    if ((__FINGERPRINT__)(editor)!==fingerprint) return 'the editor values changed before ' + named;
   }
   return '';
 }""".replace('__FINGERPRINT__', _EDITOR_FINGERPRINT)
@@ -428,6 +429,7 @@ class _Stop(Exception):
 class _Audit:
     def __init__(self, page, posting, timeout_s):
         self.page, self.posting, self.timeout_s = page, posting, timeout_s
+        self.settled = 0                # requests before this index were accounted for by a caller that verified their responses
         self.result = {"posting": challenge.safe_url(posting), "trusted": False, "stopped": "", "blockers": [], "records": [], "unmatched_sources": [],
                        "skills": None, "unknown": [], "requests": [], "responses": [], "submit_attempts": [], "presses": {"edit": 0, "cancel": 0},
                        "editor_left_open": False}
@@ -494,7 +496,7 @@ class _Audit:
         card = self.pinned(block_id, tile_id)
         block = self.block(block_id)
         metadata = (next(r for r in block['records'] if r['tile_id']==tile_id)['edit'] if phase=='edit'
-                    else block['editor']['cancel'] if block['editor'] else {})
+                    else block['editor'][phase] if block['editor'] else {})
         if block['problems'] or not metadata.get('actionable_now'):
             raise _Stop('the mapped action is no longer the authored one')
         bind = button.get_attribute('data-bind') or ''
@@ -544,7 +546,7 @@ class _Audit:
             pass                                            # unknown stays "left open"
 
     def unclassified(self) -> bool:
-        return any(r.get("classification") != "external_telemetry" for r in self.result["requests"])
+        return any(r.get("classification") != "external_telemetry" for r in self.result["requests"][self.settled:])
 
     def cards(self, block):
         return [(r["tile_id"], r["title"], r["subtitle"]) for r in block["records"]]
@@ -578,8 +580,8 @@ class _Audit:
                     self.result.setdefault('reveals', []).append({'tile_id': tile_id, 'action': 'focus own summary'})
             self.page.wait_for_timeout(100)
 
-    def open_and_read(self, block_id, tile_id, entity, before):
-        """Edit -> read -> Cancel for one pinned card. Returns (editor fields, why nothing more may be pressed or "")."""
+    def open_editor(self, block_id, tile_id, before):
+        """One guarded press of the pinned card's own Edit. Returns (the pinned editor, why nothing more may be pressed or "")."""
         self.gate()
         block = self.block(block_id)
         if block["editor"] or block["problems"] or self.cards(block) != before:
@@ -599,15 +601,17 @@ class _Audit:
         if self.unclassified():
             why = "a request other than a read followed Edit; nothing more was pressed and any editor is left open"
             if editor and editor["pinned"] and editor["active_tile_id"] == tile_id:
-                return editor["fields"], why                # already on the page: reading it presses nothing
+                return editor, why                          # already on the page: reading it presses nothing
             raise _Stop(why)
         if editor is None:
             raise _Stop("no editor appeared after Edit")
         self.gate()
         if not editor["pinned"]:
             raise _Stop("the editor that appeared is not the recognised one; it is left open: " + "; ".join(block["problems"])[:200])
-        wrong = editor["active_tile_id"] != tile_id
-        fields = None if wrong else editor["fields"]
+        return editor, ""
+
+    def hold_editor(self, block_id, editor):
+        """(the very builder node, its value fingerprint) of an editor that did not change while it was read."""
         editor_node = self.node(block_id, editor['active_tile_id'], 'editor')
         fingerprint = editor_node.evaluate(_EDITOR_FINGERPRINT)
         fresh = self.block(block_id)
@@ -615,22 +619,37 @@ class _Audit:
                 fresh['editor']['active_tile_id'] != editor['active_tile_id'] or
                 editor_node.evaluate(_EDITOR_FINGERPRINT) != fingerprint):
             raise _Stop('the editor changed while its values were read')
-        # Bind the actual editor before looking up its Cancel. A later rerender
-        # or a look-alike editor is not this unchanged saved-record inspection.
-        if not editor["cancel"].get("actionable_now"):
-            raise _Stop("the editor's own Cancel is not usable; it is left open")
-        button = self.node(block_id, tile_id, "cancel")
+        return editor_node, fingerprint
+
+    def press_footer(self, kind, block_id, editor, editor_node, fingerprint):
+        """One guarded press of the held editor's own "cancel" or "save". Returns the section as read after waiting for it to close."""
+        # Bind the actual editor before looking up its button. A later rerender
+        # or a look-alike editor is not this inspected saved record.
+        if not editor[kind].get("actionable_now"):
+            raise _Stop(f"the editor's own {kind.title()} is not usable; it is left open")
+        button = self.node(block_id, editor['active_tile_id'], kind)
         pressed = False
         try:
-            with self.guarded("cancel",button,block_id,editor['active_tile_id'],editor_node,fingerprint):
+            with self.guarded(kind,button,block_id,editor['active_tile_id'],editor_node,fingerprint):
                 self.gate()
                 pressed = True
-                self.result["presses"]["cancel"] += 1
+                self.result["presses"][kind] += 1
                 button.click(timeout=5000)
                 block = self.wait(block_id, lambda b: b["editor"] is None)
         finally:
             if pressed:
                 self.note_if_closed(block_id)
+        return block
+
+    def open_and_read(self, block_id, tile_id, entity, before):
+        """Edit -> read -> Cancel for one pinned card. Returns (editor fields, why nothing more may be pressed or "")."""
+        editor, halt = self.open_editor(block_id, tile_id, before)
+        if halt:
+            return editor["fields"], halt
+        wrong = editor["active_tile_id"] != tile_id
+        fields = None if wrong else editor["fields"]
+        editor_node, fingerprint = self.hold_editor(block_id, editor)
+        block = self.press_footer("cancel", block_id, editor, editor_node, fingerprint)
         if block["editor"] is not None:
             raise _Stop("the editor did not close after its Cancel")
         self.gate()
@@ -642,7 +661,8 @@ class _Audit:
             raise _Stop("Edit opened another record's editor; it was cancelled")
         return fields, ("a request other than a read followed Cancel; nothing more was pressed" if self.unclassified() else "")
 
-    def run(self, facts):
+    def bind(self):
+        """Pin the one application frame, document, address and every record card; returns the cleanly mapped sections."""
         self.gate()
         self.frame = None
         for frame in self.page.frames:
@@ -663,6 +683,10 @@ class _Audit:
         if any(b["editor"] for b in blocks):
             raise _Stop("a record editor is already open")
         self.nodes = {(b["block_id"], r["tile_id"]): self.node(b["block_id"], r["tile_id"], "tile") for b in blocks for r in b["records"]}
+        return blocks
+
+    def run(self, facts):
+        blocks = self.bind()
         shown = {b["entity"] for b in blocks}
         for title, entity in SECTIONS.items():
             if title not in shown and source_records(facts, entity)[0]:

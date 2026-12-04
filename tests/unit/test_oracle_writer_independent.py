@@ -1,0 +1,47 @@
+"""Independent adversarial transaction checks for the off-default Oracle writer."""
+from test_oracle_record_writer import browser, portal, run  # noqa: F401
+
+
+def append_script(html, script):
+    return html + '<script>' + script + '</script>'
+
+
+def test_transaction_guard_disappearance_stops_before_save(run):
+    html = append_script(portal(), """
+    document.addEventListener('input', e => {
+      if (e.target.name === 'major') delete window.__jobagentWriteGuard;
+    });
+    """)
+    result, page = run(html)
+    assert page.evaluate('counts.save') == 0, result
+    assert result['state'] not in ('saved_ui_verified', 'saved_reopen_matched_editor_open'), result
+
+
+def test_submission_attempt_from_local_save_cannot_return_verified_success(run):
+    html = append_script(portal(), """
+    document.addEventListener('click', e => {
+      if (e.target.matches('.save-btn')) e.target.closest('form').requestSubmit();
+    }, true);
+    """)
+    result, _ = run(html)
+    assert result['submit_attempts'], result
+    assert result['state'] not in ('saved_ui_verified', 'saved_reopen_matched_editor_open'), result
+
+
+def test_replaced_card_identity_stops_remaining_field_changes(run):
+    html = append_script(portal(), """
+    window.afterCardReplacement = [];
+    document.addEventListener('change', e => {
+      if (e.target.name === 'educationalEstablishment' && !window.replacedCard) {
+        const card = document.querySelector('article.apply-flow-profile-item-tile--active');
+        card.replaceWith(card.cloneNode(true)); window.replacedCard = true;
+      } else if (window.replacedCard) window.afterCardReplacement.push(e.target.name || e.target.id);
+    });
+    document.addEventListener('input', e => {
+      if (window.replacedCard) window.afterCardReplacement.push(e.target.name || e.target.id);
+    });
+    """)
+    result, page = run(html)
+    assert page.evaluate('window.replacedCard'), 'fixture must actually replace the card'
+    assert page.evaluate('window.afterCardReplacement') == [], result
+    assert result['presses']['save'] == 0, result

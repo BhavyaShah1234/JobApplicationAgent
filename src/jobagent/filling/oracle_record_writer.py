@@ -1,0 +1,430 @@
+"""Correct ONE existing Oracle education record from the candidate's sources and save it locally. Off every default path.
+
+It opens the named card, reads its real editor, and touches nothing unless those values identify exactly the named source record. It
+then enters that record's own values with the ordinary form reader and filler, requires the whole typed editor to read back as the
+source, and presses that editor's own Save once. It never presses Cancel, nor the application's Submit, Add, Delete or Next, calls no
+API or framework method, and takes no value from its caller: only source facts, including answers to the record-bound questions it
+returns. An editor it opens only to read (nothing to change, or the check after Save) is LEFT OPEN: this portal's Cancel has been seen
+to send a record request.
+
+The result keeps apart what the UI read back, the HTTP statuses observed, whether the server operation succeeded and persistence
+across navigation (the last two never established here). It grants nothing: no ready or trusted flag. A section holding another card
+whose summary could be the same study is refused before anything is pressed; summaries are not proof that no duplicate exists.
+"""
+import re
+from dataclasses import replace
+
+from jobagent.filling import oracle_record_controller as C
+from jobagent.filling.facts import Fact
+from jobagent.tools import forms
+
+KEYS = {role: key for key, role in C.EDITOR_KEYS["education"].items()}
+ORDER = ("school", "degree", "field", "gpa", "graduated", "latest")
+ASKED = {"school": "School", "degree": "Degree", "field": "Field of Study", "graduated": "graduated"}
+SAVE_ITEMS = re.compile(r"/hcmRestApi/resources/(?:latest|\d{1,3}(?:\.\d{1,3}){1,4})/recruitingCECandidateEducationItems(/[^/]+)?")
+
+_HOLD_ON = r"""() => {
+  const w = window, p = HTMLFormElement.prototype;
+  if (w.__jobagentWriteGuard || w.__jobagentRecordGuard) return null;
+  const s = {attempts: [], submit: p.submit, request: p.requestSubmit};
+  s.listener = e => { e.preventDefault(); e.stopImmediatePropagation(); s.attempts.push('submit event'); };
+  w.addEventListener('submit', s.listener, true);
+  s.own = function () { s.attempts.push('form.submit'); };
+  s.ownRequest = function () { s.attempts.push('form.requestSubmit'); };
+  p.submit = s.own; p.requestSubmit = s.ownRequest;
+  w.__jobagentWriteGuard = s;
+  return s;
+}"""
+_HOLD_OFF = r"""s => {
+  const w = window, p = HTMLFormElement.prototype;
+  const intact = w.__jobagentWriteGuard === s && p.submit === s.own && p.requestSubmit === s.ownRequest;
+  w.removeEventListener('submit', s.listener, true);
+  if (p.submit === s.own) p.submit = s.submit;
+  if (p.requestSubmit === s.ownRequest) p.requestSubmit = s.request;
+  if (w.__jobagentWriteGuard === s) delete w.__jobagentWriteGuard;
+  return {attempts: s.attempts, intact};
+}"""
+_HOLD_OK = r"""s => window.__jobagentWriteGuard === s && HTMLFormElement.prototype.submit === s.own &&
+  HTMLFormElement.prototype.requestSubmit === s.ownRequest && !s.attempts.length"""
+_OWNED = r"""(e, [builder, id, radio]) => {
+  if (!builder.isConnected || !builder.contains(e)) return false;
+  if (!radio) return e.id === id;
+  const groups = builder.querySelectorAll('ul[role=radiogroup]');
+  return groups.length === 1 && groups[0].contains(e);
+}"""
+_INVALID = r"""b => !!b.querySelector('[aria-invalid="true"], .input-row--invalid, .input-row--error')"""
+
+
+# --- source questions -----------------------------------------------------------------------------------------------------------------
+
+def _stated(role, fact) -> bool:
+    if fact is None or not str(fact.value).strip():
+        return False
+    return role != "graduated" or C._text(fact.value) in C._YES | C._NO
+
+
+def prepare(facts) -> dict:
+    """What is missing before any browser action, for every sourced study: {"records", "questions", "problems", "latest"}.
+    A question is bound to one source record and one role. Contradictory sources are problems; no question can settle them."""
+    records, problems = C.source_records(facts, "education")
+    questions = []
+    for ident, row in records.items():
+        name = " at ".join(row[r].value for r in ("degree", "school") if _stated(r, row.get(r))) or ident.rsplit("/", 2)[-1]
+        for role in ASKED:
+            if _stated(role, row.get(role)) or any(p.startswith(ident + ":") and f" {role} " in p for p in problems):
+                continue
+            ask = f"Did you complete {name}?" if role == "graduated" else f"What is the {ASKED[role].lower()} of this study ({name})?"
+            questions.append({"id": f"{ident}/{role}", "record": ident, "role": role, "question": ask,
+                              "options": ["Yes", "No"] if role == "graduated" else []})
+    return {"records": sorted(records), "questions": questions, "problems": problems, "latest": C._latest(records)}
+
+
+def answered(facts, spec: dict, answer: str) -> list:
+    """The facts with the candidate's own answer to one question from `prepare`, bound to that record. A stated source value is
+    never overridden. The answer is not written to any profile."""
+    ident, role, text = spec.get("record"), spec.get("role"), str(answer).strip()
+    records, _ = C.source_records(facts, "education")
+    if role not in ASKED or ident not in records or spec.get("id") != f"{ident}/{role}":
+        raise ValueError("not a question about a sourced study")
+    if not text or "\n" in text or (role == "graduated" and text not in ("Yes", "No")):
+        raise ValueError("not an answer to this question")
+    if _stated(role, records[ident].get(role)):
+        raise ValueError("the sources already state this")
+    own = [f for f in facts if f.id.rpartition("/")[0] == ident]
+    alias = ASKED[role].casefold()
+    kept = [f for f in facts if not (f in own and not f.record and alias in {C._text(a) for a in f.aliases})]
+    return kept + [Fact(f"{ident}/{role}", [ASKED[role]], text, "human", section=next(f.section for f in own if f.section))]
+
+
+def _could_be(card, record, others) -> bool:
+    """Whether another card's summary (title, subtitle; either may be shortened) could stand for this same study."""
+    title, below = (C._text(card[1]).rstrip(" .\u2026"), C._text(card[2]).rstrip(" .\u2026"))
+
+    def values(row, role):
+        fact = row.get(role)
+        return [C._text(v) for v in [fact.value, *fact.variants] if C._text(v)] if fact else []
+
+    def stands(shown, wanted):
+        # whole words only ("ms" is not inside "systems"); a shortened summary counts when it is long enough to say something
+        return bool(shown) and any(re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", shown) or (len(shown) >= 8 and w.startswith(shown))
+                                   for w in wanted)
+    school = stands(below, values(record, "school")) or stands(title, values(record, "school"))
+    major = bool(title) and stands(title, values(record, "field"))
+    degree = any(stands(x, values(record, "degree")) for x in (title, below) if x)
+    if school:
+        elsewhere = any(title in values(row, "field") and stands(below, values(row, "school")) for row in others)
+        return major or degree or not elsewhere
+    return not below and (major or degree)
+
+
+def _operation(entry, hints) -> bool:
+    """An update of existing education items as documented: PATCH of one item, or POST of the collection in explicit upsert mode.
+    A plain create, any other flag or an unreadable header stays unknown."""
+    found = SAVE_ITEMS.fullmatch(entry["path"])
+    if not found:
+        return False
+    if entry["method"] == "PATCH":
+        return bool(found[1]) and not hints
+    return entry["method"] == "POST" and not found[1] and hints == {"upsert_mode": "true"}
+
+
+# --- the transaction ------------------------------------------------------------------------------------------------------------------
+
+class _Halt(Exception):
+    def __init__(self, state, reason):
+        super().__init__(reason)
+        self.state = state
+
+
+class _Write:
+    def __init__(self, page, posting, timeout_s):
+        self.audit = C._Audit(page, posting, timeout_s)
+        self.audit.result["presses"]["save"] = 0
+        self.page, self.posting, self.phase = page, posting, "edit"
+        self.requests, self.objects = [], []
+
+    # passive record of every non-read request of the whole transaction, also outside the short press windows
+    def seen(self, request):
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return
+        hints = C._operation_hints(request)
+        entry = {"phase": self.phase, "method": request.method, "resource": request.resource_type, **C._shape(request.url),
+                 "body_keys": C._body_keys(request), **hints, "status": None, "failed": False}
+        if C._external_telemetry(request, hints, self.posting):
+            entry["classification"] = "external_telemetry"
+        # Only the page's own origin: a separate backend host is not accepted until the page's own declaration of it is mapped.
+        elif entry["origin"] == C._shape(self.page.url)["origin"] and _operation(entry, hints):
+            entry["classification"] = "education_items"
+        self.requests.append(entry)
+        self.objects.append(request)
+
+    def answered(self, response):
+        for request, entry in zip(self.objects, self.requests):
+            if response.request == request:
+                entry["status"] = response.status
+
+    def broke(self, failed):
+        for request, entry in zip(self.objects, self.requests):
+            if failed == request:
+                entry["failed"] = True
+
+    def foreign(self):
+        return [r for r in self.requests if r.get("classification") != "external_telemetry"]
+
+    def verdict(self) -> str:
+        """The HTTP statuses observed for the Save: none_observed, http_2xx, failed or unknown. A 2xx is not proof of success."""
+        mine = [r for r in self.foreign() if r["phase"] == "save"]
+        if any(r.get("classification") != "education_items" for r in mine):
+            return "unknown"
+        if any(r["failed"] or (r["status"] or 0) >= 400 for r in mine):
+            return "failed"
+        if any(not r["status"] or not 200 <= r["status"] < 300 for r in mine):
+            return "unknown"
+        return "http_2xx" if mine else "none_observed"
+
+    def settle(self):
+        until, quiet, count = self.audit.timeout_s * 10, 0, -1
+        for _ in range(int(until)):
+            pending = [r for r in self.foreign() if r["status"] is None and not r["failed"]]
+            quiet = quiet + 1 if not pending and len(self.requests) == count else 0
+            count = len(self.requests)
+            if quiet >= 10:
+                return
+            self.page.wait_for_timeout(100)
+
+    # the held editor
+    def held(self, block_id, tile_id, node):
+        self.audit.gate()
+        self.audit.pinned(block_id, tile_id)
+        editor = self.audit.block(block_id)["editor"]
+        if not editor or not editor["pinned"] or editor["active_tile_id"] != tile_id:
+            raise _Halt("stopped", "the editor changed, or is no longer the pinned editor of this card")
+        if not self.audit.frame.evaluate("([a, b]) => a === b && a.isConnected", [node, self.audit.node(block_id, tile_id, "editor")]):
+            raise _Halt("stopped", "the editor was replaced")
+        return editor
+
+    def control(self, editor, node, role):
+        """(view, reader field) of the one control the held editor declares for this role."""
+        declared = [f for f in editor["fields"] if f["key"] == KEYS[role]]
+        if len(declared) != 1 or declared[0]["disabled"]:
+            raise _Halt("entry_failed", f"the editor has no single usable {role} control")
+        view, found = forms.read_page(self.page), []
+        for f in view.fields:
+            if view.frames[f.frame] != self.audit.frame:
+                continue
+            try:
+                if forms.locate(view, f).first.evaluate(_OWNED, [node, declared[0]["id"], declared[0]["kind"] == "radio"], timeout=2000):
+                    found.append(f)
+            except Exception:
+                continue
+        if len(found) != 1:
+            raise _Halt("entry_failed", f"the form reader does not see exactly one {role} control in this editor ({len(found)})")
+        return view, found[0]
+
+    def intact(self, guard):
+        """The transaction's submit hold is still ours and nothing has tried to submit."""
+        try:
+            ok = self.audit.frame.evaluate(_HOLD_OK, guard) and not self.audit.result["submit_attempts"]
+        except Exception:
+            ok = False
+        if not ok:
+            raise _Halt("guard_failed", "a form submission was attempted, or the submit hold was lost; nothing more is done")
+
+    def reading(self, editor, record, is_latest, result, records, source_record):
+        values, unreadable = C.readback("education", editor["fields"])
+        differences, unknown = C.compare("education", values, record, is_latest)
+        result["differences"], result["unknown"] = differences, unknown + unreadable
+        return (not differences and not unknown and not unreadable and
+                [i for i, row in records.items() if C._identifies("education", values, row)] == [source_record])
+
+    def enter(self, block_id, tile_id, node, role, fact, want):
+        view, f = self.control(self.held(block_id, tile_id, node), node, role)
+        extra = {}
+        if role in ("school", "degree"):
+            same = C._degree_same if role == "degree" else C._same
+
+            def resolve(options):
+                for source in (replace(fact, variants=[]), fact):          # the primary wording first, then declared variants
+                    hits = [o for o in options if same(o, source)]
+                    if len(hits) == 1:
+                        return hits[0]
+                    if hits:
+                        return None
+                return None
+            f = replace(f, value="", invalid=False)                        # a shown caption proves no catalogue choice: pick again
+            extra = {"alternatives": tuple(fact.variants), "option_resolver": resolve}
+        try:
+            forms.fill_field(self.page, view, f, want, {}, strict=True, **extra)
+        except Exception as exc:
+            raise _Halt("entry_failed", f"{role} could not be entered ({type(exc).__name__})")
+        self.page.wait_for_timeout(150)
+
+    def run(self, facts, tile_id, source_record, result):
+        audit = self.audit
+        records, _ = C.source_records(facts, "education")
+        record, latest = records[source_record], C._latest(records)
+        blocks = [b for b in audit.bind() if b["entity"] == "Education" and b["variant"] == "tiles"]
+        if len(blocks) != 1 or blocks[0]["problems"] or tile_id not in [r["tile_id"] for r in blocks[0]["records"]]:
+            raise _Halt("refused", "that card is not in one clean Education section")
+        block_id, before = blocks[0]["block_id"], audit.cards(blocks[0])
+        others = [row for ident, row in records.items() if ident != source_record]
+        if any(card[0] != tile_id and _could_be(card, record, others) for card in before):
+            raise _Halt("ambiguous_cards", "another card in this section could be the same study; nothing is pressed")
+        invalid_card = next(r["invalid"] for r in blocks[0]["records"] if r["tile_id"] == tile_id)
+        guard = audit.frame.evaluate_handle(_HOLD_ON)
+        if not guard.evaluate("s => !!s"):
+            raise _Halt("refused", "another guard is already installed")
+        try:
+            editor, halt = audit.open_editor(block_id, tile_id, before)
+            if halt or self.foreign():
+                raise _Halt("request_blocked", halt or "a request other than a read followed Edit")
+            if editor["active_tile_id"] != tile_id:
+                raise _Halt("refused", "another record's editor opened; nothing was typed and it is left open")
+            node, _ = audit.hold_editor(block_id, editor)
+            values, unreadable = C.readback("education", editor["fields"])
+            if [i for i, row in records.items() if C._identifies("education", values, row)] != [source_record]:
+                raise _Halt("refused", "the saved record does not identify exactly that source record; nothing was typed, "
+                                       "and the editor is left open")
+            differences, unknown = C.compare("education", values, record, latest == source_record)
+            unknown += [u for u in unreadable if u.startswith("unrecognised")]
+            result["differences"], result["unknown"] = differences, unknown
+            if unknown:
+                raise _Halt("refused", "the editor holds something the sources cannot settle; nothing was typed")
+            if not differences and not invalid_card:
+                self.held(block_id, tile_id, node)
+                self.intact(guard)
+                result.update(state="matching_editor_open", ui_readback="matched_in_open_editor")
+                return
+            wanted = {r: record[r].value for r in ("school", "degree", "field", "gpa") if r in record}
+            wanted["graduated"] = "Yes" if C._text(record["graduated"].value) in C._YES else "No"
+            wanted["latest"] = "Yes" if latest == source_record else "No"
+            changed = {d["role"] for d in differences} | {"school", "degree"}
+            self.phase = "typing"
+            for role in ORDER:
+                if role in changed and role in wanted:
+                    self.intact(guard)
+                    self.enter(block_id, tile_id, node, role, record.get(role), wanted[role])
+                    self.intact(guard)
+                    if self.foreign():
+                        raise _Halt("request_blocked", "a request other than a read was sent while typing; nothing is saved")
+            editor = self.held(block_id, tile_id, node)
+            node_now, fingerprint = audit.hold_editor(block_id, editor)
+            values, unreadable = C.readback("education", editor["fields"])
+            differences, unknown = C.compare("education", values, record, latest == source_record)
+            result["differences"], result["unknown"] = differences, unknown + unreadable
+            if differences or unknown or unreadable or node_now.evaluate(_INVALID):
+                raise _Halt("entry_failed", "the typed editor does not read back as the source record, or a field is invalid; "
+                                            "Save was not pressed")
+            if self.foreign():
+                raise _Halt("request_blocked", "a request was sent before Save; Save was not pressed")
+            self.held(block_id, tile_id, node)
+            self.intact(guard)
+            self.phase = "save"
+            after = audit.press_footer("save", block_id, editor, node_now, fingerprint)
+            self.settle()
+            result["server"] = self.verdict()
+            self.intact(guard)
+            if after["editor"] is not None:
+                raise _Halt("save_not_accepted", "the editor did not close after one Save; it was not pressed again")
+            if result["server"] in ("failed", "unknown"):
+                raise _Halt("save_response_" + result["server"], "the editor closed, but the observed server response does not "
+                                                                  "accept the change; nothing is reopened or pressed again")
+            saved = self.saved_card(block_id, tile_id, before)
+            result["saved_tile_id"] = saved
+            audit.settled = len(audit.result["requests"])
+            self.phase = "readback"
+            sent = len(self.requests)
+            editor, halt = audit.open_editor(block_id, saved, audit.cards(audit.block(block_id)))
+            if editor["active_tile_id"] != saved:
+                raise _Halt("readback_mismatch", "another record's editor opened for the check; it is left open")
+            if not halt:
+                node, _ = audit.hold_editor(block_id, editor)
+                self.held(block_id, saved, node)
+            matched = self.reading(editor, record, latest == source_record, result, records, source_record)
+            result["ui_readback"] = "matched_on_reopen" if matched else "mismatch_on_reopen"
+            self.settle()
+            self.intact(guard)
+            if not matched:
+                raise _Halt("readback_mismatch", "the reopened record is not the source record; it is left open")
+            if halt or [r for r in self.requests[sent:] if r.get("classification") != "external_telemetry"]:
+                raise _Halt("readback_matched_but_request_followed", "the record read back as the source, but reopening it sent "
+                                                                     "a request other than a read")
+            result["state"] = "saved_reopen_matched_editor_open"
+        finally:
+            try:
+                state = audit.frame.evaluate(_HOLD_OFF, guard)
+            except Exception:
+                state = {"attempts": ["unreadable: the document changed"], "intact": False}
+            result["submit_attempts"] += state["attempts"] + ([] if state["intact"] else ["the transaction guard changed"])
+            if not state["intact"] or state["attempts"]:
+                result["guard_lost_or_submission_attempted"] = True
+
+    def saved_card(self, block_id, tile_id, before):
+        """The one card that now stands for the saved record; every other card must be the same node with the same text."""
+        block = self.audit.wait(block_id, lambda b: not b["editor"] and len(b["records"]) == len(before))
+        now = self.audit.cards(block)
+        others = [c for c in before if c[0] != tile_id]
+        new = [c[0] for c in now if c[0] not in {o[0] for o in others}]
+        if block["editor"] or block["problems"] or len(now) != len(before) or any(c not in now for c in others) or len(new) != 1:
+            raise _Halt("saved_unverified", "after Save the other records are not exactly as before with one attributable card")
+        for ident, _, _ in others:
+            self.audit.pinned(block_id, ident)
+        if next(r["invalid"] for r in block["records"] if r["tile_id"] == new[0]):
+            raise _Halt("saved_unverified", "the portal marks the saved card as invalid")
+        self.audit.nodes[(block_id, new[0])] = self.audit.node(block_id, new[0], "tile")
+        return new[0]
+
+
+def correct(page, facts, *, posting: str, tile_id: str, source_record: str, timeout_s: float = 8.0) -> dict:
+    """Correct the education card `tile_id` to the source record `source_record`; neither id grants anything by itself.
+
+    Returns a private result: ``state`` is one of needs_source, refused, ambiguous_cards, matching_editor_open, entry_failed,
+    request_blocked, guard_failed, save_not_accepted, save_response_failed, save_response_unknown, saved_unverified,
+    readback_mismatch, readback_matched_but_request_followed, saved_reopen_matched_editor_open, save_outcome_unknown or stopped.
+    ``server`` (HTTP statuses of the Save) is not_observed, none_observed, http_2xx, failed or unknown. ``server_operation`` and
+    ``persistence`` are always not_established. Save is pressed at most once per call; Cancel never.
+    """
+    result = {"state": "stopped", "reason": "", "source_record": source_record, "tile_id": tile_id, "saved_tile_id": None,
+              "questions": [], "differences": [], "unknown": [], "ui_readback": "not_attempted", "server": "not_observed",
+              "server_operation": "not_established", "persistence": "not_established", "presses": {"edit": 0, "save": 0, "cancel": 0}, "editor_left_open": False,
+              "requests": [], "responses_note": "status is null when none arrived while observing", "submit_attempts": []}
+    ready = prepare(facts)
+    result["questions"] = ready["questions"]
+    if source_record not in ready["records"]:
+        result.update(state="refused", reason="that is not a sourced study")
+    elif any(q["record"] == source_record for q in ready["questions"]):
+        result.update(state="needs_source", reason="the sources do not state every component of this study")
+    elif any(p.startswith(source_record + ":") for p in ready["problems"]):
+        result.update(state="refused", reason="the sources of this study contradict each other")
+    elif ready["latest"] is None:
+        result.update(state="refused", reason="the source dates do not settle which study is most recent")
+    if result["reason"]:
+        return result
+    write = _Write(page, posting, timeout_s)
+    page.on("request", write.seen)
+    page.on("response", write.answered)
+    page.on("requestfailed", write.broke)
+    try:
+        write.run(facts, tile_id, source_record, result)
+    except _Halt as halt:
+        result.update(state=halt.state, reason=str(halt))
+    except C._Stop as stop:
+        result.update(state="save_outcome_unknown" if write.audit.result["presses"]["save"] else "stopped", reason=str(stop))
+    except Exception as exc:
+        result.update(state="save_outcome_unknown" if write.audit.result["presses"]["save"] else "stopped",
+                      reason=f"the correction failed ({type(exc).__name__})")
+    finally:
+        page.remove_listener("request", write.seen)
+        page.remove_listener("response", write.answered)
+        page.remove_listener("requestfailed", write.broke)
+        if write.audit.result["presses"]["save"] and result["server"] == "not_observed":
+            result["server"] = write.verdict()
+        result["presses"] = dict(write.audit.result["presses"])
+        result["editor_left_open"] = write.audit.result["editor_left_open"]
+        result["submit_attempts"] += write.audit.result["submit_attempts"]
+        if result.pop("guard_lost_or_submission_attempted", False) or write.audit.result["submit_attempts"]:
+            if result["state"] != "guard_failed":                         # no readback outweighs a lost hold or an attempt
+                result.update(state="guard_failed", reason="a form submission was attempted, or a submit hold was lost: "
+                                                           + (result["reason"] or result["state"]))
+        result["requests"] = write.requests
+    return result
