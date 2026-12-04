@@ -172,6 +172,7 @@ class _Halt(Exception):
 
 class _Write:
     entity = "education"
+    variant = "tiles"
     title = "Education"
     keys = KEYS
     order = ORDER
@@ -452,7 +453,7 @@ class _Write:
         audit = self.audit
         records, _ = C.source_records(facts, self.entity)
         record, latest = records[source_record], self.latest(records)
-        blocks = [b for b in audit.bind() if b["entity"] == self.title and b["variant"] == "tiles"]
+        blocks = [b for b in audit.bind() if b["entity"] == self.title and b["variant"] == self.variant]
         if len(blocks) != 1 or blocks[0]["problems"] or tile_id not in [r["tile_id"] for r in blocks[0]["records"]]:
             raise _Halt("refused", "that card is not in one clean Education section")
         block_id, before = blocks[0]["block_id"], audit.cards(blocks[0])
@@ -471,7 +472,7 @@ class _Write:
         self.transaction_guard = guard
         snapshot = None
         try:
-            snapshot = self.sections(block_id) if operation == "close" else None        # every section, before anything opens
+            snapshot = self.sections(block_id) if operation in ("close", "repair_close") else None
             editor, halt = self.own_edit(block_id, tile_id, before, guard)
             self.intact(guard)  # a draft can start after Edit's short watcher has closed
             if halt or self.foreign():
@@ -494,7 +495,7 @@ class _Write:
                 result.update(state="differences_found_editor_open", ui_readback="different_or_invalid",
                               reason="the check-only inspection found differences or an invalid card; nothing was typed or saved")
                 return
-            if operation == "close":
+            if operation == "close" or operation == "repair_close" and not differences and not invalid_card:
                 if unreadable:
                     raise _Halt("refused", "the editor holds something the sources cannot settle; nothing was typed")
                 self.close_matching(guard, block_id, tile_id, node, record, records, source_record, latest, result, blocks[0], snapshot)
@@ -515,6 +516,9 @@ class _Write:
                     if self.foreign():
                         raise _Halt("request_blocked", "a request other than a read was sent while typing; nothing is saved")
             self.commit(guard, block_id, tile_id, node, record, records, source_record, latest, result, before)
+            if operation == "repair_close":
+                self.finish(guard, block_id, record, records, source_record, latest, result)
+                self.unchanged(snapshot, block_id, "after")
         finally:
             try:
                 state = audit.frame.evaluate(_HOLD_OFF, guard)
@@ -658,6 +662,7 @@ class _Write:
         if require and result["server"] not in require:
             raise _Halt("save_not_validated", "the editor closed without the required validation answer; nothing is reopened")
         saved = self.saved_card(block_id, tile_id, before)
+        self.saved_closed_section = self.audit.block(block_id)   # this transaction's actual closed cards, before the owned reopen
         result["saved_tile_id"] = saved
         audit.settled = len(audit.result["requests"])
         self.phase = "readback"

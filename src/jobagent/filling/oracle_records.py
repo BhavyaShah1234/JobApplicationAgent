@@ -19,7 +19,8 @@ _INSPECT = r"""() => {
   const words = e => (e.getAttribute('aria-label') || e.textContent || '').replace(/\s+/g, ' ').trim();
   const add = /^\+?\s*add\s+(?:another\s+)?(education|experience|skills?|licen[cs]es?(?:\s+(?:and|or)\s+certificat\w+)?)$/i;
   const controls = [...document.querySelectorAll('button,[role=button],a')];
-  const adds = controls.filter(e => add.test(words(e)) && shown(e));
+  const adds = controls.filter(e => add.test(words(e)) &&
+    (shown(e) || !!e.closest('apply-flow-block') && shown(e.closest('apply-flow-block'))));
   const sample = node => {
     const copy = node.cloneNode(true);
     copy.querySelectorAll('script,style,svg,noscript').forEach(x => x.remove());
@@ -67,6 +68,9 @@ def unverified_sections(view) -> list[dict]:
             continue
         for section in sections or []:
             if section["entity"] == "Licenses" and not section["entries"]:
+                continue
+            from .oracle_flow import verified
+            if verified(frame, section["entity"]):
                 continue
             found.append({**section, "reason": _message(section["entity"])})
     return found

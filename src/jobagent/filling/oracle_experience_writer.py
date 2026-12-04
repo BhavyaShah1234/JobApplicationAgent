@@ -117,3 +117,110 @@ def correct(page, facts, *, posting, tile_id, source_record, timeout_s=8.0, save
     operation = "check" if check_only else "force_save" if save_matching else "correct"
     return W._operate(page, facts, posting, tile_id, source_record, timeout_s, operation,
                       writer_type=_Experience, source_preparer=prepare)
+
+
+# Reuse the same one-Add intent and old-card preservation machinery; field entry is the Experience policy above.
+from jobagent.filling import oracle_education_create as A
+
+
+class _CreateExperience(A._Create, _Experience):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.saved_validations = []
+
+    def foreign(self):
+        return [r for r in super().foreign() if not any(r is old for old in self.saved_validations)]
+
+    def finish(self, guard, block_id, record, records, source_record, latest, result):
+        # No old dictionary grants permission: this same instance just validated, reopened and source-matched its own new row.
+        pending = self.foreign()
+        if (result.get("state") != "saved_reopen_matched_editor_open" or len(pending) != 1 or
+                pending[0].get("validation_result") != "validation_passed" or pending[0]["phase"] != "save"):
+            raise W._Halt("close_refused", "the new job did not complete its one matched Save and reopen")
+        self.saved_validations.extend(pending)
+        self.audit.settled = len(self.audit.result["requests"])
+        tile = result["saved_tile_id"]
+        editor = self.audit.block(block_id)["editor"]
+        node, _ = self.audit.hold_editor(block_id, editor)
+        snapshot = self.sections(block_id)
+        try:
+            self.close_matching(guard, block_id, tile, node, record, records, source_record, latest,
+                                result, self.saved_closed_section, snapshot)
+            result["state"] = "saved_reopened_matched_then_closed"
+        finally:
+            snapshot["nodes"].dispose()
+
+    def new_roles(self, record):
+        return {"company", "title", "start", "current"} | ({"end"} if C._text(record["end"].value) not in C.sdk_records.ONGOING else set())
+
+
+class _AppendExperience(A._Append, _CreateExperience):
+    pass
+
+
+def create(page, facts, *, posting, source_record, intent_path, timeout_s=8.0):
+    """OFF DEFAULT: one sourced employment entry in a page-declared empty Experience section, one intended Add/Save at most."""
+    return A._run(page, facts, posting=posting, source_record=source_record, intent_path=intent_path, timeout_s=timeout_s,
+                  creator_type=_CreateExperience, source_preparer=prepare)
+
+
+def append_checked(page, facts, *, posting, source_record, intent_path, timeout_s=8.0):
+    """OFF DEFAULT: validate/close each distinct sourced existing job before one missing employment entry is added."""
+    return A._run(page, facts, posting=posting, source_record=source_record, intent_path=intent_path, timeout_s=timeout_s,
+                  append=True, creator_type=_AppendExperience, source_preparer=prepare)
+
+
+class _VerifyExperience(_AppendExperience):
+    append_missing = False
+
+
+def inspect_all(page, facts, *, posting, timeout_s=8.0):
+    """Read and close every distinct sourced Experience record in one held transaction; no typing, Save or Add."""
+    ready = prepare(facts)
+    if not ready["records"]:
+        return {"state": "needs_source", "reason": "no sourced employment history", "questions": ready["questions"]}
+    return A._run(page, facts, posting=posting, source_record=ready["records"][0], intent_path=None, timeout_s=timeout_s,
+                  append=True, creator_type=_VerifyExperience, source_preparer=prepare)
+
+
+def fill_missing(page, facts, *, posting, intent_dir, timeout_s=8.0, _policy=None):
+    """OFF DEFAULT: fill sourced missing jobs serially in one browser session, then inspect all of them. Never proceeds on uncertainty."""
+    import hashlib
+    from pathlib import Path
+    policy = _policy or {"writer": _Experience, "repair": _CreateExperience, "prepare": prepare, "create": create,
+                         "append": append_checked, "inspect": inspect_all}
+    writer = policy["writer"]
+    ready = policy["prepare"](facts)
+    if ready["questions"] or ready["problems"] or not ready["records"]:
+        return {"state": "needs_source", "questions": ready["questions"], "problems": ready["problems"], "records": []}
+    source_rows, _ = C.source_records(facts, writer.entity)
+    outcomes = []
+    for ident in ready["records"]:
+        audit = C._Audit(page, posting, timeout_s)
+        try:
+            blocks = audit.bind()
+            found = [b for b in blocks if b["entity"] == writer.title and b["variant"] == writer.variant]
+            if len(found) != 1 or found[0]["problems"]:
+                return {"state": "blocked", "reason": "no single known Experience section", "records": outcomes}
+            matches = [r for r in found[0]["records"] if writer.could_be(
+                None, (r["tile_id"], r["title"], r["subtitle"]), source_rows[ident], [])]
+            if matches:
+                if len(matches) != 1:
+                    return {"state": "blocked", "reason": "ambiguous existing source record", "records": outcomes}
+                checked = W._operate(page, facts, posting, matches[0]["tile_id"], ident, timeout_s, "repair_close",
+                                     writer_type=policy["repair"], source_preparer=policy["prepare"])
+                outcomes.append(checked)
+                if checked['state'] not in ('matching_editor_closed', 'saved_reopened_matched_then_closed'):
+                    return {'state': 'blocked', 'reason': checked.get('reason') or checked['state'], 'records': outcomes}
+                continue
+            intent = Path(intent_dir) / (hashlib.sha256(ident.encode()).hexdigest()[:24] + ".json")
+            method = policy["append"] if found[0]["records"] else policy["create"]
+            result = method(page, facts, posting=posting, source_record=ident, intent_path=intent, timeout_s=timeout_s)
+        except C._Stop as stop:
+            return {"state": "blocked", "reason": str(stop), "records": outcomes}
+        outcomes.append(result)
+        if result["state"] not in ("saved_reopened_matched_then_closed", "already_present"):
+            return {"state": "blocked", "reason": result["reason"], "records": outcomes}
+    final = policy["inspect"](page, facts, posting=posting, timeout_s=timeout_s)
+    return {"state": "all_source_records_matched_closed" if final["state"] == "all_existing_matched_closed" else "blocked",
+            "records": outcomes, "verification": final, "reason": final.get("reason", "")}

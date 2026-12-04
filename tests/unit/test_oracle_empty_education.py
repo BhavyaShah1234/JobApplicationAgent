@@ -58,7 +58,7 @@ def test_the_application_guard_still_blocks_an_empty_education_section(browser):
 
 CLICKY = '<button type="button">Help</button>'
 NOT_EMPTY = {
-    "another title": section(title="Experience", button=add("Add Experience")),
+    "another title": section(title="Projects", button=add("Add Project")),
     "not required": section(required=False),
     "another region label": section(label="Education"),
     "another caption": section(add("Add School")),
@@ -114,3 +114,9 @@ def test_instruction_text_does_not_hide_action_controls(show,markup,empty):
     html=section().replace('<b>Synthetic instructions.</b>',markup)
     found=entry(show(page_html(html)))
     assert bool(found.get('empty_declared')) is empty
+
+
+def test_the_captured_empty_experience_is_described_without_granting_actions(show):
+    found=entry(show(page_html(section(add("Add Experience"),title="Experience"))))
+    assert found['empty_declared'] and found['add']['caption']=='Add Experience' and found['problems']==[]
+    assert not {'ready','trusted','verified'} & set(found)

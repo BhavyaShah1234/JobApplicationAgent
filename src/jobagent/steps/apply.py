@@ -2107,6 +2107,21 @@ def _run(page: Page, job_dir: str | Path, company: str, ensure_signed_in=None, l
         if registration_credentials is not None and _account_with_application(view) and registration_credentials(view):
             view = forms.read_page(page)
         from jobagent.filling import oracle_records
+        if oracle_records.unverified_sections(view):
+            from jobagent.filling import oracle_flow
+            try:
+                collections = oracle_flow.fill(page, ctx, files, env, log)
+            except challenge.Blocked:
+                raise
+            except Exception as exc:
+                collections = {'state': 'blocked', 'reason': 'Oracle collection filling failed: ' + type(exc).__name__}
+            result.setdefault('oracle_collections', []).append(collections)
+            view = forms.read_page(page)
+            if collections and collections.get('state') != 'verified':
+                result.update(state='blocked', blocked_by='page', resumable=True, reason=collections['reason'])
+                log('apply: ' + result['reason'])
+                checkpoint()
+                break
         if saved := oracle_records.unverified_sections(view):
             # Stop BEFORE a filler counts editable rows or queues Add. Existing
             # saved cards are not represented by those counts, and the later

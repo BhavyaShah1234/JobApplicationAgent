@@ -32,3 +32,13 @@ def classify_experience(mode, status, text) -> str:
     if mode != "Y" or type(status) is not int or status != 400 or not isinstance(text, str):
         return UNKNOWN
     return PASSED if text == EXPERIENCE_MARKER else REJECTED
+
+
+SKILL_MARKER = "IRC-Skill Validation Successful (IRC--1)"
+
+
+def classify_skill(mode, status, text) -> str:
+    """A skill validation reply, bound by the caller to its own completed request. Never storage proof."""
+    if mode != "Y" or type(status) is not int or status != 400 or not isinstance(text, str):
+        return UNKNOWN
+    return PASSED if text == SKILL_MARKER else REJECTED

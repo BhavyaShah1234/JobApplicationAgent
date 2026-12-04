@@ -60,6 +60,8 @@ def portal(models=JOBS, mode=''):
           end:q('input[id^=af-checkbox-currentJobFlag]').checked?'Present':date('endDate')};
         if(MODE==='wrong-stored-month')updated.start='02/2026';
         model[article.id]=updated;
+        article.querySelector('.apply-flow-profile-item-tile__summary-title span').textContent=updated.title;
+        article.querySelector('.apply-flow-profile-item-tile__summary-subtitle').textContent=updated.company;
         const html=holder.querySelector('.profile-item-content').outerHTML+holder.querySelector('.profile-item-footer').outerHTML;
         templates[article.id]=html;
         // Save the real input values into the reopening template rather than rely on attributes.
@@ -78,7 +80,7 @@ def portal(models=JOBS, mode=''):
       }
       if(b.matches('.cancel-btn'))counts.cancel++;
       if(b.matches('.apply-flow-profile-item-tile__delete-icon'))counts.del++;
-      if(/^add/i.test(b.textContent))counts.add++;if(/^next/i.test(b.textContent))counts.next++;
+      if(b.matches('.apply-flow-profile-item-tile__new-tile'))counts.add++;if(/^next/i.test(b.textContent))counts.next++;
     });
     document.addEventListener('change',e=>{
       if(e.target.matches('input.cx-select-input')){

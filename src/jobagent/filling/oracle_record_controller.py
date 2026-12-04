@@ -25,6 +25,7 @@ from jobagent.tools import application_handoff, challenge, forms
 
 SECTIONS = {"Education": "education", "Experience": "experience"}
 EDITOR_KEYS = {
+    "skills": {"skills": "name", "yearsOfExperience": "years"},
     "experience": {"employerName": "company", "jobTitle": "title", "startDate": "start", "endDate": "end", "currentJobFlag": "current"},
     "education": {"educationalEstablishment": "school", "contentItemId": "degree", "major": "field", "gpa": "gpa",
                   "graduatedFlag": "graduated", "trmnlDegDiscpFlag": "latest"},
@@ -214,6 +215,27 @@ def source_records(facts, entity: str) -> tuple[dict, list[str]]:
     """({record id: {role: Fact, "_authority", "_also": [record ids]}}, problems) for 'education' or 'experience', through the same
     compiled-record contract the other record controllers use. A resume record that states the same job or study as an owner record,
     without contradicting it, is the same record; contradicting or repeated records stay separate (and so stay ambiguous)."""
+    if entity == "skills":
+        from .facts import Fact
+        records = {}
+        for fact in facts:
+            if not fact.record or fact.authority not in ("owner", "resume") or "skills" not in {_text(a) for a in fact.aliases}:
+                continue
+            try:
+                names = json.loads(fact.value)
+            except ValueError:
+                continue
+            if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                continue
+            for name in names:
+                if not _text(name):
+                    continue
+                ident = "skill/" + hashlib.sha256(_text(name).encode()).hexdigest()[:24]
+                records.setdefault(ident, {
+                    "name": Fact(fact.id + "/" + ident, ["Skill"], name, fact.source, authority=fact.authority),
+                    "years": Fact(ident + "/years", ["Years of Experience"], "", "optional duration left blank; no duration asserted", authority=fact.authority),
+                    "_authority": fact.authority, "_also": []})
+        return records, [] if records else ["no sourced skill list"]
     records, problems = {}, []
     grouped = sdk_records.history_records(facts, entity)
     for record_id, row in grouped.items():
@@ -330,6 +352,14 @@ def compare(entity: str, values: dict, record: dict, latest: bool | None) -> tup
 
     def differs(role, expected):
         differences.append({"role": role, "shown": values.get(role, ""), "expected": expected})
+    if entity == "skills":
+        if "name" not in values:
+            unknown.append("the editor does not show the skill name")
+        for role in ("name", "years"):
+            if role in values and not _same(values[role], record.get(role)):
+                if values[role] or record[role].value:
+                    differs(role, record[role].value)
+        return differences, unknown
     required = ("company", "title", "start", "current") if entity == "experience" else ("school", "degree", "field", "graduated", "latest")
     unknown += [f"the editor does not show {role}" for role in required if role not in values]
     if entity == "experience":
@@ -392,6 +422,8 @@ def compare(entity: str, values: dict, record: dict, latest: bool | None) -> tup
 
 
 def _identifies(entity: str, values: dict, record: dict) -> bool:
+    if entity == "skills":
+        return _same(values.get("name"), record.get("name"))
     if entity == "experience":
         start = record.get("start")
         want = _month(start.value) if start else None

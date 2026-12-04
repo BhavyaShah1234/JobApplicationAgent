@@ -33,7 +33,7 @@ _ADD_NODE = r"""blockId => {
 }"""
 # Armed only around the one Add press: rechecked at dispatch; anything else that receives the press is refused.
 _ADD_GUARD_ON = r"""spec => {
-  const [button, doc, address, bind, hold, retained = []] = spec, w = window;
+  const [button, doc, address, bind, hold, retained = [], caption = "Add Education"] = spec, w = window;
   if (w.__jobagentAddGuard) return null;
   const attr = (e, n) => Element.prototype.getAttribute.call(e, n);
   const up = (e, q) => Element.prototype.closest.call(e, q);
@@ -53,7 +53,7 @@ _ADD_GUARD_ON = r"""spec => {
         ['form', 'formaction', 'formmethod', 'formtarget'].some(n => Element.prototype.hasAttribute.call(button, n)) ||
         Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, 'disabled').get.call(button) ||
         attr(button, 'aria-disabled') === 'true' || wrap.classList.contains('profile-add-item--disabled') ||
-        button.textContent.replace(/\s+/g, ' ').trim() !== 'Add Education')
+        button.textContent.replace(/\s+/g, ' ').trim() !== caption)
       return 'the Add binding, type, caption or state changed';
     const articles = [...Element.prototype.querySelectorAll.call(block, 'article')];
     if (articles.length !== retained.length || retained.some(([node, html, edit, del], i) =>
@@ -123,6 +123,10 @@ def update_intent(path: Path, data: dict) -> None:
 # --- the transaction ----------------------------------------------------------------------------------------------------------------
 
 class _Create(W._Write):
+    @property
+    def add_caption(self):
+        return "Add Skill" if self.entity == "skills" else "Add " + self.title
+
     def preserved(self, others: dict) -> None:
         """Every other section holds the very same cards with the same text."""
         blocks = {b["block_id"]: b for b in self.audit.mapped()["blocks"]}
@@ -131,6 +135,12 @@ class _Create(W._Write):
                 raise W._Halt("stopped", "another section changed; nothing more is done")
             for ident, _, _ in cards:
                 self.audit.pinned(block_id, ident)
+
+    def finish(self, guard, block_id, record, records, source_record, latest, result):
+        """Education retains the established open-after-readback behaviour; a policy may close inside this same held transaction."""
+
+    def new_roles(self, record):
+        return {"school", "degree", "field", "graduated", "latest"} | ({"gpa"} if "gpa" in record else set())
 
     def new_editor(self, block_id: str, facts_of_record: dict, before=()):
         """(tile id, editor node) of the one new card and its recognised, still empty editor."""
@@ -146,12 +156,14 @@ class _Create(W._Write):
         shown = [r["tile_id"] for r in block["records"]]
         if tile in old_ids or len(actual) != len(old_ids) + 1 or set(actual) != set(old_ids + [tile]) or any(i not in actual for i in shown):
             raise W._Halt("unrecognised_editor", "the section does not hold exactly the one new card")
-        roles = [C.EDITOR_KEYS["education"].get(f["key"]) for f in editor["fields"]]
-        needed = {"school", "degree", "field", "graduated", "latest"} | ({"gpa"} if "gpa" in facts_of_record else set())
+        roles = [C.EDITOR_KEYS[self.entity].get(f["key"]) for f in editor["fields"]]
+        needed = self.new_roles(facts_of_record)
         if None in roles or len(set(roles)) != len(roles) or not needed <= set(roles):
             raise W._Halt("unrecognised_editor", "the new editor does not show exactly the known fields")
         for role, field in zip(roles, editor["fields"]):
             filled = field.get("checked") if field["kind"] == "checkbox" else field["value"] if field["kind"] != "radio" else ""
+            if field["kind"] == "month_year":
+                filled = any(part["value"] for part in field["parts"])
             if filled or field["disabled"]:
                 raise W._Halt("unrecognised_editor", f"the new editor is not empty and usable ({role}); nothing is typed over it")
         audit.nodes[(block_id, tile)] = audit.node(block_id, tile, "tile")
@@ -164,7 +176,7 @@ class _Create(W._Write):
         button = audit.frame.evaluate_handle(_ADD_NODE, block_id).as_element()
         if button is None:
             raise W._Halt("refused", "the section does not hold exactly its one Add")
-        guard = audit.frame.evaluate_handle(_ADD_GUARD_ON, [button, audit.document, audit.frame_address, ADD_BIND, transaction_guard, list(retained)])
+        guard = audit.frame.evaluate_handle(_ADD_GUARD_ON, [button, audit.document, audit.frame_address, ADD_BIND, transaction_guard, list(retained), self.add_caption])
         if not guard.evaluate("s => !!s"):
             raise W._Halt("refused", "another guard is already installed")
         try:
@@ -193,11 +205,11 @@ class _Create(W._Write):
 
     def create(self, facts, source_record, intent_path, intent, result):
         audit = self.audit
-        records, _ = C.source_records(facts, "education")
-        record, latest = records[source_record], C._latest(records)
+        records, _ = C.source_records(facts, self.entity)
+        record, latest = records[source_record], self.latest(records)
         blocks = audit.bind()
-        found = [b for b in blocks if b["entity"] == "Education"]
-        if (len(found) != 1 or found[0]["variant"] != "tiles" or not found[0].get("empty_declared") or not found[0]["required"] or
+        found = [b for b in blocks if b["entity"] == self.title]
+        if (len(found) != 1 or found[0]["variant"] != self.variant or not found[0].get("empty_declared") or not found[0]["required"] or
                 found[0]["records"] or found[0]["editor"] or found[0]["problems"]):
             raise W._Halt("refused", "there is no single, cleanly declared empty Education section")
         block_id = found[0]["block_id"]
@@ -210,6 +222,7 @@ class _Create(W._Write):
         guard = audit.frame.evaluate_handle(W._HOLD_ON)
         if not guard.evaluate("s => !!s"):
             raise W._Halt("refused", "another guard is already installed")
+        self.transaction_guard = guard
         try:
             audit.gate()
             if not audit.block(block_id).get("empty_declared"):
@@ -228,11 +241,9 @@ class _Create(W._Write):
             result["tile_id"] = tile
             update_intent(intent_path, {**intent, "state": "card_opened", "tile_id": tile})
             self.preserved(others)
-            wanted = {r: record[r].value for r in ("school", "degree", "field", "gpa") if r in record}
-            wanted["graduated"] = "Yes" if C._text(record["graduated"].value) in C._YES else "No"
-            wanted["latest"] = "Yes" if latest == source_record else "No"
+            wanted = self.wanted(record, source_record, latest)
             self.phase = "typing"
-            for role in W.ORDER:
+            for role in self.order:
                 if role in wanted:
                     self.intact(guard)
                     self.enter(block_id, tile, node, role, record.get(role), wanted[role])
@@ -242,6 +253,7 @@ class _Create(W._Write):
             self.preserved(others)
             self.commit(guard, block_id, tile, node, record, records, source_record, latest, result, [(tile, "", "")],
                         require=("validation_passed",))
+            self.finish(guard, block_id, record, records, source_record, latest, result)
             self.preserved(others)
         finally:
             try:
@@ -253,6 +265,7 @@ class _Create(W._Write):
 
 class _Append(_Create):
     """One transaction: inspect/close attributed old studies, then append one missing sourced study."""
+    append_missing = True
     def __init__(self, *args):
         super().__init__(*args)
         self.accounted = []                 # actual completed validation objects, never caller receipts
@@ -267,11 +280,11 @@ class _Append(_Create):
 
     def create(self, facts, source_record, intent_path, intent, result):
         audit = self.audit
-        records, _ = C.source_records(facts, "education")
-        record, latest = records[source_record], C._latest(records)
+        records, _ = C.source_records(facts, self.entity)
+        record, latest = records[source_record], self.latest(records)
         blocks = audit.bind()
-        found = [b for b in blocks if b["entity"] == "Education"]
-        if (len(found) != 1 or found[0]["variant"] != "tiles" or not found[0].get("add") or
+        found = [b for b in blocks if b["entity"] == self.title]
+        if (len(found) != 1 or found[0]["variant"] != self.variant or not found[0].get("add") or
                 found[0]["editor"] or found[0]["problems"] or not found[0]["records"]):
             raise W._Halt("refused", "there is no single closed nonempty Education section with its own Add")
         section = found[0]
@@ -280,14 +293,16 @@ class _Append(_Create):
         block_id, before, assignments = section["block_id"], audit.cards(section), []
         for card in before:
             candidates = [ident for ident, row in records.items()
-                          if W._could_be(card, row, [other for key, other in records.items() if key != ident])]
+                          if self.could_be(card, row, [other for key, other in records.items() if key != ident])]
             if len(candidates) != 1:
                 raise W._Halt("refused", "an existing card cannot be attributed to one source study")
             assignments.append((card[0], candidates[0]))
-        if source_record in [ident for _, ident in assignments]:
+        if self.append_missing and source_record in [ident for _, ident in assignments]:
             raise W._Halt("already_present", "a card could already be this study; no Add is intended")
         if len({ident for _, ident in assignments}) != len(assignments):
             raise W._Halt("refused", "multiple existing cards could be the same source study")
+        if not self.append_missing and {ident for _, ident in assignments} != set(records):
+            raise W._Halt("missing_records", "the section does not contain exactly all source records")
         try:
             self.backend = oracle_backend.bind(audit.frame, self.posting)
         except oracle_backend.Error:
@@ -298,6 +313,7 @@ class _Append(_Create):
         if not guard.evaluate("s => !!s"):
             snapshot["nodes"].dispose()
             raise W._Halt("refused", "another guard is already installed")
+        self.transaction_guard = guard
         retained = []
         try:
             for tile, ident in assignments:
@@ -325,6 +341,9 @@ class _Append(_Create):
                 self.accounted.extend(accepted)
                 audit.settled = len(audit.result["requests"])
                 result["checked_existing"].append({"tile_id": tile, "source_record": ident, "ui_readback": "matched_before_cancel"})
+            if not self.append_missing:
+                result.update(state="all_existing_matched_closed", ui_readback="all_matched_before_cancel")
+                return
             result.update(state="stopped", ui_readback="not_attempted")
             self.intact(guard)
             self.unchanged(snapshot, block_id, "before")
@@ -353,11 +372,9 @@ class _Append(_Create):
             self.retained_unchanged(retained)
             self.unchanged(snapshot, block_id, "before")
             update_intent(intent_path, {**intent, "state": "card_opened", "tile_id": tile})
-            wanted = {r: record[r].value for r in ("school", "degree", "field", "gpa") if r in record}
-            wanted["graduated"] = "Yes" if C._text(record["graduated"].value) in C._YES else "No"
-            wanted["latest"] = "Yes" if latest == source_record else "No"
+            wanted = self.wanted(record, source_record, latest)
             self.phase = "typing"
-            for role in W.ORDER:
+            for role in self.order:
                 if role in wanted:
                     self.intact(guard)
                     self.retained_unchanged(retained)
@@ -370,6 +387,7 @@ class _Append(_Create):
             self.retained_unchanged(retained)
             self.commit(guard, block_id, tile, node, record, records, source_record, latest, result,
                         before + [(tile, "", "")], require=("validation_passed",))
+            self.finish(guard, block_id, record, records, source_record, latest, result)
             self.retained_unchanged(retained)
             self.unchanged(snapshot, block_id, "after")
         finally:
@@ -404,8 +422,12 @@ def create(page, facts, *, posting: str, source_record: str, intent_path, timeou
     return _run(page, facts, posting=posting, source_record=source_record, intent_path=intent_path, timeout_s=timeout_s)
 
 
-def _run(page, facts, *, posting, source_record, intent_path, timeout_s, append=False):
-    intent_path = Path(intent_path)
+def _run(page, facts, *, posting, source_record, intent_path, timeout_s, append=False, creator_type=None, source_preparer=None):
+    factory = creator_type or (_Append if append else _Create)
+    requires_intent = getattr(factory, "append_missing", True)
+    if requires_intent and intent_path is None:
+        raise ValueError("record creation requires an intent path")
+    intent_path = Path(intent_path) if intent_path is not None else None
     result = {"state": "stopped", "reason": "", "source_record": source_record, "intent": "none", "tile_id": None,
               "saved_tile_id": None, "questions": [], "differences": [], "unknown": [], "ui_readback": "not_attempted",
               "server": "not_observed", "server_operation": "not_established", "persistence": "not_established",
@@ -413,7 +435,7 @@ def _run(page, facts, *, posting, source_record, intent_path, timeout_s, append=
               "submit_attempts": []}
     if append:
         result["checked_existing"] = []
-    ready = W.prepare(facts)
+    ready = (source_preparer or W.prepare)(facts)
     result["questions"] = ready["questions"]
     if source_record not in ready["records"]:
         result.update(state="refused", reason="that is not a sourced study")
@@ -421,13 +443,13 @@ def _run(page, facts, *, posting, source_record, intent_path, timeout_s, append=
         result.update(state="needs_source", reason="the sources do not state every component of this study")
     elif any(append or p.startswith(source_record + ":") for p in ready["problems"]):
         result.update(state="refused", reason="the sources of this study contradict each other")
-    elif ready["latest"] is None:
+    elif (creator_type or _Create).entity == "education" and ready["latest"] is None:
         result.update(state="refused", reason="the source dates do not settle which study is most recent")
-    elif intent_path.exists():
+    elif requires_intent and intent_path.exists():
         result.update(state="intent_exists", reason="an Add was already intended for this application; nothing is pressed")
     if result["reason"]:
         return result
-    write = (_Append if append else _Create)(page, posting, timeout_s)
+    write = factory(page, posting, timeout_s)
     write.audit.result["presses"]["add"] = 0
     intent = {"source_record": source_record, "posting": challenge.safe_url(posting), "state": "add_pending",
               "created": datetime.now(timezone.utc).isoformat()}
