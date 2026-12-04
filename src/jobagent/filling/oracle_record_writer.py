@@ -8,7 +8,7 @@ returns. An editor it opens only to read (nothing to change, or the check after 
 to send a record request.
 
 The result keeps apart what the UI read back, the HTTP statuses observed, whether the server operation succeeded and persistence
-across navigation (the last two never established here). It grants nothing: no ready or trusted flag. A section holding another card
+across navigation (storage and persistence are never established here; an explicit validation operation is reported separately). It grants nothing: no ready or trusted flag. A section holding another card
 whose summary could be the same study is refused before anything is pressed; summaries are not proof that no duplicate exists.
 """
 import re
@@ -16,7 +16,7 @@ from dataclasses import replace
 
 from jobagent.filling import oracle_record_controller as C
 from jobagent.filling.facts import Fact
-from jobagent.tools import forms, oracle_backend
+from jobagent.tools import forms, oracle_backend, oracle_validation
 from jobagent.tools.portal_receipts import origin_of
 
 KEYS = {role: key for key, role in C.EDITOR_KEYS["education"].items()}
@@ -129,6 +129,17 @@ def _operation(entry, hints) -> bool:
     return entry["method"] == "POST" and not found[1] and hints == {"upsert_mode": "true"}
 
 
+def _validation_operation(entry, hints) -> bool:
+    """The site's own education validation mode, not permission for a create.
+
+    The exact declared backend, request ownership and full response marker are
+    checked separately. Unknown flags and method overrides stay refused.
+    """
+    found = SAVE_ITEMS.fullmatch(entry["path"])
+    return bool(found and hints == {"validation_mode": "Y"} and
+                ((entry["method"] == "POST" and not found[1]) or (entry["method"] == "PATCH" and found[1])))
+
+
 # --- the transaction ------------------------------------------------------------------------------------------------------------------
 
 class _Halt(Exception):
@@ -142,7 +153,7 @@ class _Write:
         self.audit = C._Audit(page, posting, timeout_s)
         self.audit.result["presses"]["save"] = 0
         self.page, self.posting, self.phase = page, posting, "edit"
-        self.requests, self.objects = [], []
+        self.requests, self.objects, self.responses = [], [], []
         self.backend = None
 
     # passive record of every non-read request of the whole transaction, also outside the short press windows
@@ -150,26 +161,34 @@ class _Write:
         if request.method in ("GET", "HEAD", "OPTIONS"):
             return
         hints = C._operation_hints(request)
+        try:
+            mode = request.headers.get("ora-irc-validation-mode")
+            if mode is not None:
+                hints["validation_mode"] = mode if mode in ("Y", "N") else "unrecognised"
+        except Exception:
+            hints["operation_hints_unavailable"] = True
         entry = {"phase": self.phase, "method": request.method, "resource": request.resource_type, **C._shape(request.url),
                  "body_keys": C._body_keys(request), **hints, "status": None, "failed": False}
         # Binding validation reads the DOM through Playwright. That call can
         # dispatch a fast response/failure callback before seen() returns.
         self.requests.append(entry)
         self.objects.append(request)
+        self.responses.append(None)
         if C._external_telemetry(request, hints, self.posting):
             entry["classification"] = "external_telemetry"
-        elif _operation(entry, hints):
+        elif _operation(entry, hints) or _validation_operation(entry, hints):
             # The exact API base is read and held from this document, never
             # inferred from a request, an asset URL or an Oraclecloud wildcard.
             expected = self.backend.origin if self.backend is not None else origin_of(self.page.url)
             current = self.backend is None or self.backend.valid()
             if current and origin_of(request.url) == expected:
-                entry["classification"] = "education_items"
+                entry["classification"] = "education_validation" if _validation_operation(entry, hints) else "education_items"
 
     def answered(self, response):
-        for request, entry in zip(self.objects, self.requests):
+        for index, (request, entry) in enumerate(zip(self.objects, self.requests)):
             if response.request == request:
                 entry["status"] = response.status
+                self.responses[index] = response
 
     def broke(self, failed):
         for request, entry in zip(self.objects, self.requests):
@@ -180,11 +199,32 @@ class _Write:
         return [r for r in self.requests if r.get("classification") != "external_telemetry"]
 
     def verdict(self) -> str:
-        """The HTTP statuses observed for the Save: none_observed, http_2xx, failed or unknown. A 2xx is not proof of success."""
+        """Separate Oracle's explicit validation response from an actual HTTP update.
+
+        Bodies are read only after dispatch has settled, never inside a response
+        callback. A validation marker grants no storage or persistence proof.
+        """
         mine = [r for r in self.foreign() if r["phase"] == "save"]
-        if any(r.get("classification") != "education_items" for r in mine):
+        if any(r.get("classification") not in ("education_items", "education_validation") for r in mine):
             return "unknown"
-        if any(r["failed"] or (r["status"] or 0) >= 400 for r in mine):
+        if any(r["failed"] for r in mine):
+            return "failed"
+        validations = [r for r in mine if r.get("classification") == "education_validation"]
+        if validations:
+            if len(mine) != 1:
+                return "unknown"
+            entry = validations[0]
+            response = self.responses[next(i for i, r in enumerate(self.requests) if r is entry)]
+            if response is None:
+                return "unknown"
+            try:
+                verdict = oracle_validation.classify_education(entry.get("validation_mode"), entry["status"], response.text())
+            except Exception as exc:
+                entry["validation_body_error"] = type(exc).__name__
+                return "unknown"
+            entry["validation_result"] = verdict
+            return "validation_passed" if verdict == "validation_passed" else "failed" if verdict == "rejected" else "unknown"
+        if any((r["status"] or 0) >= 400 for r in mine):
             return "failed"
         if any(not r["status"] or not 200 <= r["status"] < 300 for r in mine):
             return "unknown"
@@ -338,6 +378,8 @@ class _Write:
             after = audit.press_footer("save", block_id, editor, node_now, fingerprint)
             self.settle()
             result["server"] = self.verdict()
+            if result["server"] == "validation_passed":
+                result["server_operation"] = "validation_only"
             self.intact(guard)
             if after["editor"] is not None:
                 raise _Halt("save_not_accepted", "the editor did not close after one Save; it was not pressed again")
@@ -402,8 +444,8 @@ def correct(page, facts, *, posting: str, tile_id: str, source_record: str, time
     Returns a private result: ``state`` is one of needs_source, refused, ambiguous_cards, matching_editor_open, entry_failed,
     request_blocked, guard_failed, backend_changed, save_not_accepted, save_response_failed, save_response_unknown, saved_unverified,
     readback_mismatch, readback_matched_but_request_followed, saved_reopen_matched_editor_open, save_outcome_unknown or stopped.
-    ``server`` (HTTP statuses of the Save) is not_observed, none_observed, http_2xx, failed or unknown. ``server_operation`` and
-    ``persistence`` are always not_established. Save is pressed at most once per call; Cancel never.
+    ``server`` is not_observed, none_observed, http_2xx, validation_passed, failed or unknown. ``server_operation`` is
+    validation_only for the exact Oracle validation marker, otherwise not_established. ``persistence`` is always not_established. Save is pressed at most once per call; Cancel never.
     """
     result = {"state": "stopped", "reason": "", "source_record": source_record, "tile_id": tile_id, "saved_tile_id": None,
               "questions": [], "differences": [], "unknown": [], "ui_readback": "not_attempted", "server": "not_observed",
