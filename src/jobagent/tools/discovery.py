@@ -72,6 +72,11 @@ def discover(company: str, config: dict | None = None, conn=None, log=print, ref
             log(f"discover: {company}: {res.note}")
             return res
         res.enumeration_complete = getattr(items,'complete',True)
+        if not items and res.enumeration_complete and careers_mod._namespace_only(found):
+            res.enumeration_complete = False
+            res.note = 'unverified search-linked catalog returned no postings; employer enumeration is not established'
+            log(f'discover: {company}: {res.note}')
+            return res
         if not res.enumeration_complete:
             res.note = getattr(items,'note','') or 'catalog enumeration was not completed'
             log(f'discover: {company}: partial catalog: {res.note}')

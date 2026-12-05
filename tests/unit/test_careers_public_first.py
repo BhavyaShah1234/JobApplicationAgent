@@ -162,6 +162,7 @@ def test_absent_public_boards_fall_back_to_original_official_links(monkeypatch):
 
 
 def test_trusted_nonpublic_provider_search_link_preserves_direct_flow(monkeypatch):
+    install_http(monkeypatch, {}, [])
     url = 'https://jobs.ashbyhq.com/acme/job-123'
     calls = []
     monkeypatch.setattr(C, '_get', lambda value: calls.append(value) or (value, '<h1>Jobs</h1>', 200, False))
@@ -170,12 +171,15 @@ def test_trusted_nonpublic_provider_search_link_preserves_direct_flow(monkeypatc
     assert result['enumeration_complete'] is False
 
 
-def test_search_linked_workday_namespace_is_handed_to_the_catalog_adapter_without_html():
+def test_search_linked_workday_namespace_is_handed_to_the_catalog_adapter_without_html(monkeypatch):
+    install_http(monkeypatch, {}, [])
     url = 'https://acme.wd1.myworkdayjobs.com/en-US/External'
     result = resolve([{'href': ROOT}, {'href': url}])
     assert result['board']['family'] == 'workday' and result['board']['token'] == 'acme/wd1/External'
     assert result['how'] == 'search-linked ATS (matched namespace)' and not result['blocked']
     assert result['enumeration_complete'] is False
+    assert result['resolution_status'] == 'search_locator_unverified'
+    assert C.cached('Acme') is None
 
 
 @pytest.mark.parametrize('url', ['https://ev.careers/company/zoox',
@@ -354,3 +358,55 @@ def test_current_cache_respects_removed_verified_alias(world):
     assert C.cached('Shared Name') == data
     aliases.unlink()
     assert C.cached('Shared Name') is None
+
+
+def test_verified_active_public_board_wins_over_competing_search_namespace(monkeypatch):
+    calls = []
+    install_http(monkeypatch, active_pages(), calls)
+    result = resolve([{'href': ROOT}, {'href': 'https://jobs.ashbyhq.com/acme'}])
+    assert result['board']['family'] == 'greenhouse' and result['board']['active'] is True
+    assert [url for url, _ in calls] == [GH + 'acme', GH + 'acme/jobs']
+    assert C.cached('Acme')['board']['family'] == 'greenhouse'
+
+
+@pytest.mark.parametrize('status', [403, 429, 503])
+def test_competing_namespace_does_not_enable_fallback_after_provider_refusal(monkeypatch, status):
+    calls = []
+    install_http(monkeypatch, {GH + 'acme': Response(GH + 'acme', status=status)}, calls)
+    result = resolve([{'href': ROOT}, {'href': 'https://jobs.ashbyhq.com/acme'}])
+    assert result['blocked'] and result['board'] is None and len(calls) == 1
+    assert C.cached('Acme') is None
+
+
+def test_namespace_fallback_is_uncached_after_one_definitively_absent_probe_chain(monkeypatch):
+    calls = []
+    install_http(monkeypatch, {}, calls)
+    result = resolve([{'href': ROOT}, {'href': 'https://jobs.ashbyhq.com/acme'}])
+    assert result['board']['family'] == 'ashby' and not result['blocked']
+    assert result['resolution_status'] == 'search_locator_unverified'
+    assert C.cached('Acme') is None
+    urls = [url for url, _ in calls]
+    assert urls and len(urls) == len(set(urls))
+    assert all(entry['kind'] == 'public_provider' for entry in result['resolution_chain'][:-1])
+    assert result['resolution_chain'][-1]['kind'] == 'search_provider'
+
+
+def test_old_namespace_only_cache_requires_resolution_again():
+    path = C._cache_path('Acme')
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({'company': 'Acme', 'url': 'https://jobs.ashbyhq.com/acme',
+        'how': 'search-linked ATS (matched namespace)', 'board': {'family': 'ashby', 'token': 'acme'},
+        'resolver_version': 5, 'resolved_at': datetime.now(UTC).isoformat(),
+        'resolution_chain': [{'kind': 'search_provider', 'url': 'https://jobs.ashbyhq.com/acme'}]}))
+    assert C.cached('Acme') is None
+
+
+def test_owned_legacy_board_cache_is_preserved_instead_of_blanket_invalidating_ashby():
+    path = C._cache_path('Acme')
+    path.parent.mkdir(parents=True)
+    data = {'company': 'Acme', 'url': ROOT, 'how': 'search',
+        'board': {'family': 'ashby', 'token': 'acme'}, 'resolver_version': 3,
+        'resolved_at': datetime.now(UTC).isoformat(),
+        'resolution_chain': [{'kind': 'careers', 'url': ROOT, 'status': 200}]}
+    path.write_text(json.dumps(data))
+    assert C.cached('Acme') == data

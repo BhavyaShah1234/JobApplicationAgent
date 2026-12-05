@@ -667,10 +667,20 @@ def _cache_path(company: str):
     return get_settings().state_dir / "companies" / f"{slug(company)}.careers.json"
 
 
+def _namespace_only(data: dict) -> bool:
+    """Identify provisional search locators, including the old cached shape."""
+    return (data.get('resolution_status') == 'search_locator_unverified'
+            or (data.get('how') == 'search-linked ATS (matched namespace)'
+                and not (data.get('board') or {}).get('verified_employer')
+                and all(entry.get('kind') == 'search_provider' for entry in data.get('resolution_chain', []))))
+
+
 def cached(company: str) -> dict | None:
     p = _cache_path(company)
     try:
         data = json.loads(p.read_text())
+        if _namespace_only(data):
+            return None
         # Older misses on UKG/KPMG predate their adapters. Refresh those unknown boards once.
         board=data.get('board') or {}
         version=data.get('resolver_version',0)
@@ -783,52 +793,50 @@ def resolve(company: str, website: str | None = None, log=print, refresh: bool =
     how = "search"
     probe_issues: list[str] = []
     probe_details: dict = {}
-    # A recognized official ATS search destination needs no marketing-root
-    # detour. Keep existing providers such as Ashby/Workday on their normal
-    # linked flow; Greenhouse/Lever can verify employer identity before entry.
+    # A search namespace is weaker than an employer-verified active catalog.
+    # Probe once before falling through to a direct Ashby/Workday API locator;
+    # neither path needs a marketing-page request.
     linked_other = next((hit for hit in hits if
                          (board := board_of(hit.get('href', '')))
                          and board['family'] not in ('greenhouse', 'lever')
                          and _owned_model_destination(hit.get('href', ''), company, website)), None)
-    public_guess = None
+    candidates = _search_public_candidates(hits, company, website)
+    public_guess = guess_active_board(company, website or '', issues=probe_issues,
+                                      candidates=candidates, diagnostics=probe_details)
+    active = public_guess and public_guess.get('active') is True
+    if active or probe_issues or probe_details.get('status') in ('refused', 'indeterminate'):
+        root = found['url'] if found else website or ''
+        chain = ([{'kind': 'search', 'url': root}] if root else []) + probe_details.get('resolution_chain', [])
+        result = {'company': company, 'url': public_guess['url'] if public_guess else
+                  (root or next((entry['url'] for entry in chain), '')),
+                  'original_careers_url': root, 'how': 'public ATS (verified employer)' if active else 'public ATS (provisional)',
+                  'board': public_guess, 'blocked': not bool(active), 'resolver_version': 5,
+                  'resolution_status': probe_details.get('status', 'verified' if active else 'indeterminate'),
+                  'resolution_chain': chain, 'enumeration_complete': False,
+                  'resolved_at': datetime.now(UTC).isoformat(timespec='seconds')}
+        if not active:
+            result['reason'] = probe_details.get('reason') or '; '.join(probe_issues)
+        for issue in probe_issues:
+            log(f'careers: {company}: {issue}; provisional lookup will not be cached')
+        if active and not probe_issues:
+            path = _cache_path(company)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(result, indent=2))
+        return result
     if linked_other:
-        # A directly matched provider namespace is already a catalog locator.
+        # An uncorroborated search namespace is a locator, not proof that an
+        # empty response describes this employer's current catalog. Do not cache it.
         # Let listings.collect make the provider request; opening its HTML first
         # is unnecessary and can encounter a separate marketing/browser check.
         result = {'company': company, 'url': linked_other['href'],
                   'original_careers_url': found['url'] if found else linked_other['href'],
                   'how': 'search-linked ATS (matched namespace)', 'board': board_of(linked_other['href']),
                   'blocked': False, 'resolver_version': 5, 'enumeration_complete': False,
-                  'resolution_chain': [{'kind': 'search_provider', 'url': linked_other['href']}],
+                  'resolution_status': 'search_locator_unverified',
+                  'resolution_chain': probe_details.get('resolution_chain', []) +
+                      [{'kind': 'search_provider', 'url': linked_other['href']}],
                   'resolved_at': datetime.now(UTC).isoformat(timespec='seconds')}
-        path = _cache_path(company)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(result, indent=2))
         return result
-    else:
-        candidates = _search_public_candidates(hits, company, website)
-        public_guess = guess_active_board(company, website or '', issues=probe_issues,
-                                          candidates=candidates, diagnostics=probe_details)
-        active = public_guess and public_guess.get('active') is True
-        if active or probe_issues or probe_details.get('status') in ('refused', 'indeterminate'):
-            root = found['url'] if found else website or ''
-            chain = ([{'kind': 'search', 'url': root}] if root else []) + probe_details.get('resolution_chain', [])
-            result = {'company': company, 'url': public_guess['url'] if public_guess else
-                      (root or next((entry['url'] for entry in chain), '')),
-                      'original_careers_url': root, 'how': 'public ATS (verified employer)' if active else 'public ATS (provisional)',
-                      'board': public_guess, 'blocked': not bool(active), 'resolver_version': 5,
-                      'resolution_status': probe_details.get('status', 'verified' if active else 'indeterminate'),
-                      'resolution_chain': chain, 'enumeration_complete': False,
-                      'resolved_at': datetime.now(UTC).isoformat(timespec='seconds')}
-            if not active:
-                result['reason'] = probe_details.get('reason') or '; '.join(probe_issues)
-            for issue in probe_issues:
-                log(f'careers: {company}: {issue}; provisional lookup will not be cached')
-            if active and not probe_issues:
-                path = _cache_path(company)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(json.dumps(result, indent=2))
-            return result
     if not found:
         site = website
         if not site:

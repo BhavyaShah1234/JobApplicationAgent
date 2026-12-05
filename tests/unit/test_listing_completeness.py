@@ -244,3 +244,81 @@ def test_workday_page_budget_cannot_claim_catalog_enumeration_complete(monkeypat
                      queries=["Software Engineer"], get_json=feed, log=lambda _m: None)
     assert offsets == [0, 20]
     assert len(rows) == 40 and rows.complete is False and rows.note
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_empty_search_namespace_feed_cannot_establish_company_zero(tmp_path, legacy):
+    conn = db.connect(tmp_path / 'search-locator.sqlite')
+    found = {'url': 'https://jobs.ashbyhq.com/acme',
+             'board': {'family': 'ashby', 'token': 'acme'},
+             'how': 'search-linked ATS (matched namespace)',
+             'resolution_chain': [{'kind': 'search_provider', 'url': 'https://jobs.ashbyhq.com/acme'}]}
+    if not legacy:
+        found['resolution_status'] = 'search_locator_unverified'
+    try:
+        result = D.discover('Acme', CONFIG, conn, resolver=lambda *_a, **_k: found,
+            collector=lambda value, company, *_a, **_k: L.collect(value, company,
+                get_json=lambda *_a, **_k: {'jobs': []}, log=lambda _: None),
+            judge=None, embed=None, log=lambda _: None)
+        assert result.listings == 0 and result.enumeration_complete is False
+        assert 'unverified search-linked' in result.note
+        assert conn.execute('SELECT COUNT(*) FROM jobs').fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_nonempty_search_namespace_feed_retains_normal_catalog_completeness(tmp_path):
+    conn = db.connect(tmp_path / 'active-search-locator.sqlite')
+    found = {**FOUND, 'resolution_status': 'search_locator_unverified'}
+    try:
+        result = D.discover('Acme', CONFIG, conn, resolver=lambda *_a, **_k: found,
+            collector=lambda *_a, **_k: L.Collection([listing()]), judge=None, embed=None, log=lambda _: None)
+        assert result.enumeration_complete is True and result.listings == 1
+        assert result.counts.get('queued') == 1
+    finally:
+        conn.close()
+
+
+def test_owned_empty_ashby_feed_remains_a_complete_zero(tmp_path):
+    conn = db.connect(tmp_path / 'owned-empty.sqlite')
+    found = {**FOUND, 'board': {'family': 'ashby', 'token': 'acme'},
+             'how': 'official careers Apply link',
+             'resolution_chain': [{'kind': 'careers', 'url': FOUND['url'], 'status': 200}]}
+    try:
+        result = D.discover('Acme', CONFIG, conn, resolver=lambda *_a, **_k: found,
+            collector=lambda value, company, *_a, **_k: L.collect(value, company,
+                get_json=lambda *_a, **_k: {'jobs': []}, log=lambda _: None),
+            judge=None, embed=None, log=lambda _: None)
+        assert result.enumeration_complete is True and result.listings == 0 and not result.note
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize('caller', ['queue_process', 'durable_run'])
+def test_unverified_empty_search_feed_is_failed_in_both_durable_callers(queue_world, caller):
+    settings, pipeline = queue_world
+    found = {'url': 'https://jobs.ashbyhq.com/acme', 'board': {'family': 'ashby', 'token': 'acme'},
+             'how': 'search-linked ATS (matched namespace)', 'resolution_status': 'search_locator_unverified'}
+    def collect(names):
+        conn = db.connect(settings.state_dir / 'jobs.sqlite')
+        try:
+            return [D.discover(name, CONFIG, conn, resolver=lambda *_a, **_k: found,
+                collector=lambda value, company, *_a, **_k: L.collect(value, company,
+                    get_json=lambda *_a, **_k: {'jobs': []}, log=lambda _: None),
+                judge=None, embed=None, log=lambda _: None) for name in names]
+        finally:
+            conn.close()
+    if caller == 'queue_process':
+        conn = I.connect(settings)
+        try:
+            I.add(conn, ['Acme'])
+        finally:
+            conn.close()
+        result = I.process(settings, through='scrape', limit=1, pipeline=pipeline,
+                           discover=collect, log=lambda _: None)
+        assert result['companies'][0]['status'] == 'failed'
+        assert 'unverified search-linked' in result['companies'][0]['note']
+    else:
+        result = M.run_inputs(['Acme'], through='scrape', limit=1, discover=collect, log=lambda _: None)
+        assert next(row for row in result if row.kind == 'company' and row.state == 'failed').code == 1
+        assert M.exit_code(result) == 1

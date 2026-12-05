@@ -5,10 +5,10 @@ latest plan: CSV files are temporary import inputs, never a third queue. The
 company/opening prerequisite must pass Single-mode acceptance before implementation
 of the three additional execution modes begins.
 
-Current offline validation passed **4,297 fast-tier tests in 147.37 s** (154.16 s
+An earlier offline snapshot passed **4,297 fast-tier tests in 147.37 s** (154.16 s
 wall time, memory-backed temporary test files; browser/simulation tests excluded
 and the known docstring audit checked separately). An earlier disk-backed queue
-integration snapshot passed **351 tests in 719.27 s**. The current frontend passed
+integration snapshot passed **351 tests in 719.27 s**. That frontend snapshot passed
 **144 tests in 19.06 s**, and a real-Chrome/private HTTP/SQLite check passed ten
 queue controls; its process launch was a labelled stand-in, with native CLI child
 dispatch covered separately by the backend tests. These scopes are not a full
@@ -77,6 +77,27 @@ source corrections. The next native run reuses the exact second-cohort CSVs,
 including Carvana, DoorDash and Dropbox, rather than choosing another favorable
 sample. All earlier cohorts and harness failures remain evidence. These are
 functional queue checks, not a performance comparison.
+
+The fixed fourth cohort used the installed `827303b` image, whose source-free
+runtime checks passed **203 tests in 10.46 s**. The actual dashboard launched the
+normal queue command; it finished with exit 1 in about **495 s**, including the
+selected Zoox JD scrape and graph update. Eight nonempty catalogs were read;
+DoorDash stayed blocked. Pure Storage's uncorroborated search-linked Ashby feed
+was wrongly accepted as complete zero despite an earlier verified Greenhouse
+catalog. One Carvana judgment failed after Voyager fallback and was retained for
+review. These counterexamples prevent live acceptance; zero applications or
+submission attempts were recorded.
+
+The next correction runs the existing bounded employer-verification chain before
+using an uncorroborated provider namespace, leaves such locators uncached and
+rejects their empty response as proof of employer-wide zero. Known owned empty
+catalogs remain valid. Current queue connection initialization no longer seeks
+SQLite's writer lock for a zero-row backfill; the real SQLite regression holds a
+competing writer. Delayed imports now lock their inputs instead of discarding
+edits when the response returns. **417 focused backend tests passed in 56.96 s;
+146 frontend tests passed in 18.24 s.** These latest corrections still require an
+installed-image check and affected-company live retest. The known separate
+docstring audit remains unresolved; no full-release green claim is made.
 
 ## 1. Owner's execution diagram
 
