@@ -186,3 +186,62 @@ test("read-only execution views expose observations but hide every mutation", as
   expect(screen.queryByRole("button", { name: /^(Pause|Resume|Drain|Cancel) execution$/ })).toBeNull();
   expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
 });
+
+test.each(["Supervisor lease expired", "Another execution is active"])("definitive no-write rejection unlocks mode selection: %s", async (error) => {
+  const { fetch } = setup({ "/api/executions": (init) => {
+    if (init.method !== "POST") return { items: [] };
+    const body = JSON.parse(init.body);
+    return { __status: 409, body: { error, code: "execution_not_created", request_id: body.request_id } };
+  } });
+  await choose("Multi-container");
+  await userEvent.click(screen.getByRole("button", { name: "Start waiting queue", exact: true }));
+  await screen.findAllByText(error);
+  const selector = screen.getByRole("combobox", { name: "Execution mode" });
+  await waitFor(() => expect(selector).toBeEnabled());
+  expect(sessionStorage.getItem(PENDING_KEY)).toBeNull();
+  expect(screen.queryByText(/An execution request is awaiting confirmation/)).toBeNull();
+  await userEvent.selectOptions(selector, "Single");
+  expect(selector).toHaveValue("single");
+  expect(calls(fetch, "/api/executions")).toHaveLength(1);
+});
+
+
+test("a no-write response for a different UUID remains ambiguous", async () => {
+  setup({ "/api/executions": (init) => init.method === "POST"
+    ? { __status: 409, body: { error: "Different request", code: "execution_not_created", request_id: EXECUTION.id } }
+    : { items: [] } });
+  await choose("Hybrid");
+  await userEvent.click(screen.getByRole("button", { name: "Start waiting queue", exact: true }));
+  await screen.findByText(/An execution request is awaiting confirmation/);
+  expect(screen.getByRole("combobox", { name: "Execution mode" })).toBeDisabled();
+  expect(sessionStorage.getItem(PENDING_KEY)).not.toBeNull();
+});
+
+
+test("an ambiguous committed request survives a retry's 401 and reconciles after authentication returns", async () => {
+  let submitted, visible = false, attempts = 0;
+  const { fetch } = setup({ "/api/executions": (init, path) => {
+    if (init.method === "POST") {
+      attempts++;
+      if (attempts === 1) {
+        submitted = JSON.parse(init.body); // the server committed this one row
+        throw new Error("receipt lost after commit");
+      }
+      return { __status: 401, body: { error: "Session expired before retry lookup" } };
+    }
+    return path.includes("request_id=") && visible
+      ? { items: [{ ...EXECUTION, request_id: submitted.request_id }] } : { items: [] };
+  } });
+  await choose("Hybrid");
+  await userEvent.click(screen.getByRole("button", { name: "Start waiting queue", exact: true }));
+  await screen.findByText(/An execution request is awaiting confirmation/);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Retry same execution request" })).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", { name: "Retry same execution request" }));
+  await screen.findAllByText("Session expired before retry lookup");
+  expect(JSON.parse(sessionStorage.getItem(PENDING_KEY)).request_id).toBe(submitted.request_id);
+  expect(screen.getByRole("combobox", { name: "Execution mode" })).toBeDisabled();
+  visible = true;
+  await screen.findByText(/Existing execution found/, {}, { timeout: 6500 });
+  expect(sessionStorage.getItem(PENDING_KEY)).toBeNull();
+  expect(calls(fetch, "/api/executions")).toEqual([submitted, submitted]);
+}, 10000);

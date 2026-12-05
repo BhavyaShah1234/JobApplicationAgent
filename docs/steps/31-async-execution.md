@@ -36,6 +36,29 @@ Provisioning also no longer requires the unused `xauth` executable: private
 Xauthority records are written directly. The next candidate must include these
 corrections before a managed live job can be accepted.
 
+The rebuilt `acc2a31` candidate subsequently completed a real managed container
+Single scrape: **163 s request-to-completion, 36.97 s native phase**, accepted
+immutable publication, graph update, full descendant reap, stopped container and
+zero remaining reservation. No submission occurred. This is a scrape-level check,
+not a completed managed application or a comparison between modes.
+
+Further independent integration review corrected authentication lock names
+(hash normalized mailboxes rather than placing `@` in a restricted resource
+name), full-pipeline application-entry recovery tracking, and definitive dashboard
+Start rejection handling. Unknown/lost request outcomes retain their original UUID;
+only an identity-bound, transaction-proven not-created response unlocks that
+pending request. Final kernel samples retain child OOM evidence and do not turn
+missing I/O into zero usage. The updated fast snapshot passed **4,765 tests in
+176.53 s**; subsequent request-recovery/kernel-metrics checks passed **41 tests**,
+the frontend passed **170**, and final bundle/provenance checks passed **three**.
+Browser/simulation tests and the known separate docstring debt are excluded.
+
+Large JSON caches now use the native JSON parser for structured credential checks.
+On the unchanged 5.15 MB embedding cache, an ABBA check measured **6.245–6.276 s**
+with YAML versus **0.1159–0.1164 s** with JSON. This measures that scan only; it
+does not establish application speedup. The next immutable candidate must contain
+these additional corrections before managed application validation resumes.
+
 ### Live prerequisite counterevidence (5 December)
 
 The first four-file/ten-company cohort imported correctly but **failed live
@@ -439,6 +462,13 @@ ten postings in each mode, **40 unsubmitted review-stage attempts**, separate fr
 the prerequisite's two review checks. Freeze inputs/models, pre-record randomized
 mode order and run one mode batch at a time. Use the same explicit two-request
 model budget; Single's production defaults remain unchanged.
+
+Each mode's benchmark cohort uses an independent experiment state seeded from
+the same frozen baseline. All workers within that cohort share its one canonical
+database; there are no per-worker database clones. This preserves ready-review
+history and duplicate protections instead of requeueing protected filled records
+or restoring a database over newer activity. Record credential/account and remote
+draft reuse between cohorts explicitly.
 
 Exclude external ATS scans from timed comparison while retaining local scoring
 and document validation. Match local cache preparation and record remote

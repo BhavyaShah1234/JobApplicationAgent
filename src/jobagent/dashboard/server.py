@@ -349,6 +349,9 @@ class Handler(BaseHTTPRequestHandler):
                     if suffix.endswith('/commands') and suffix.count('/') == 1:
                         return self._json(service.command(s, suffix[:-len('/commands')], body))
                     return self._json({'error': 'not found'}, 404)
+                except service.KnownNotCreated as exc:
+                    return self._json({'error': str(exc), 'code': 'execution_not_created',
+                                       'request_id': exc.request_id}, 409)
                 except store.Conflict as exc:
                     return self._json({'error': str(exc)}, 409)
                 except ValueError as exc:

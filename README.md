@@ -45,11 +45,14 @@ retained for audit; rejected observations are not thousands of queued applicatio
 DoorDash discovery remains blocked and Pure Storage resolution exhausted its
 budget; neither company is marked as a completed catalog.
 
-Proof scopes are separate: 417 focused backend checks, 146 frontend checks,
-42 checkout/dashboard checks and 423 installed-runtime checks passed. The earlier
-4,297-test fast snapshot excludes browser/simulation tests and the known separate
-docstring audit. These are not a full-release green claim. Production remains
-unchanged. Subsequent mode
+Proof scopes are separate: the execution fast-tier snapshot passed 4,765 tests
+in 176.53 seconds, excluding browser/simulation tests and the known separate
+docstring audit. The final request-recovery/kernel-metrics scope passed 41 tests;
+170 frontend tests and three bundle/provenance checks passed. An earlier installed
+candidate passed 438 checks without host application-source overlays, plus one
+real managed container scrape through accepted publication and confirmed shutdown.
+These are not a full-release or live application-mode acceptance claim. Production
+remains unchanged. Subsequent mode
 acceptance includes both worker backends, dashboard controls, replay benchmarks
 and 40 unsubmitted attempts across ten real postings. The [execution guide](docs/execution.md)
 documents the implemented host-supervisor commands and their validation gate.

@@ -87,6 +87,7 @@ export function useExecutionController({ readOnly = false, onChanged } = {}) {
     const body = { mode, backend, replicas, ...config };
     const fingerprint = JSON.stringify(body);
     let saved = pendingRef.current;
+    const wasPending = !!saved;
     if (saved && saved.fingerprint !== fingerprint) return { ok: false, text: "Resolve the earlier request before changing its inputs." };
     if (!saved && active) return { ok: false, text: "Drain the current execution before starting another mode." };
     if (!saved) {
@@ -102,8 +103,11 @@ export function useExecutionController({ readOnly = false, onChanged } = {}) {
       const response = await post("/api/executions", saved.body);
       if (!response.ok) {
         // A complete rejection is known; a lost/non-JSON response remains ambiguous.
-        // A 409 can refer to an existing request with this UUID; keep its original body for reconciliation.
-        if (response.status >= 400 && response.status < 500 && response.status !== 409) keep(null);
+        // A 409 can name an existing UUID. A generic rejection of a retry also
+        // says nothing about an earlier lost receipt; retain that original ID.
+        const knownNotCreated = response.status === 409 && response.body?.code === "execution_not_created"
+          && response.body?.request_id === saved.request_id;
+        if (knownNotCreated || !wasPending && response.status >= 400 && response.status < 500 && response.status !== 409) keep(null);
         const text = safeText(response.body?.error) || "Request outcome is unknown. Checking for the existing execution; retry uses the same request ID.";
         setNote(text); executions.reload();
         return { ok: false, text };

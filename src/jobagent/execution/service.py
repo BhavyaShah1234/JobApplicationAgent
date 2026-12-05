@@ -21,6 +21,15 @@ MAX_ROWS = 100
 _TABLES = {'jobs', 'companies', 'execution_runs', 'execution_groups', 'execution_tasks', 'execution_attempts', 'execution_permits'}
 
 
+class KnownNotCreated(store.Conflict):
+    """A serialized UUID lookup proved no execution existed or was created."""
+
+    def __init__(self, request_id, message):
+        """Bind a definitive transaction rejection to the exact requested UUID."""
+        super().__init__(message)
+        self.request_id = request_id
+
+
 def _public_text(value):
     text = str(value or '')
     if re.search(r'(?i)bearer\s|password\s*[:=]|api[_ -]?key\s*[:=]|secret\s*[:=]|token\s*[:=]|devtools|remote-debugging', text):
@@ -231,9 +240,9 @@ def create(settings, body) -> tuple[dict, bool]:
             caps = capabilities(settings)
             mode, backend = caps['modes'][normalized['mode']], caps['backends'][normalized['backend']]
             if not caps['available'] or not mode['implemented'] or not mode['enabled'] or not backend['available']:
-                raise store.Conflict('Execution mode or backend is not enabled by a current supervisor lease')
+                raise KnownNotCreated(request_id, 'Execution mode or backend is not enabled by a current supervisor lease')
             if conn.execute("SELECT 1 FROM execution_runs WHERE observed_state NOT IN ('completed','failed','cancelled','drained') LIMIT 1").fetchone():
-                raise store.Conflict('Drain the current execution before requesting another execution')
+                raise KnownNotCreated(request_id, 'Drain the current execution before requesting another execution')
             run = store.create_execution(conn, request_id, normalized)
             receipt = _dto(conn, run)
             conn.commit()

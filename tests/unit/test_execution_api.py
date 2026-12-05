@@ -301,3 +301,38 @@ def test_bad_filter_or_command_types_and_unknown_execution_are_not_success(api):
     assert request(server, endpoint, {'command_id': str(uuid4()), 'expected_revision': True, 'command': 'pause'})[0] == 400
     assert request(server, endpoint, {'command_id': 'invalid', 'expected_revision': 0, 'command': 'pause'})[0] == 400
     assert request(server, endpoint, {'command_id': str(uuid4()), 'expected_revision': 0, 'command': 'execute shell'})[0] == 400
+
+
+@pytest.mark.parametrize('reason', ['expired_lease', 'competing_execution'])
+def test_definitive_no_write_rejection_identifies_absent_request_uuid(api, reason):
+    settings, server, _start, initialize = api
+    initialize()
+    path = lease(settings)
+    existing = None
+    if reason == 'competing_execution':
+        existing = request(server, '/api/executions', payload())[1]['execution']
+    else:
+        path.unlink()
+    proposed = payload()
+    status, response = request(server, '/api/executions', proposed)
+    assert status == 409
+    assert response['code'] == 'execution_not_created' and response['request_id'] == proposed['request_id']
+    assert request(server, '/api/executions?request_id=' + proposed['request_id'])[1]['items'] == []
+    with sqlite3.connect(settings.state_dir / 'jobs.sqlite') as connection:
+        assert connection.execute('SELECT COUNT(*) FROM execution_runs WHERE request_id=?', (proposed['request_id'],)).fetchone()[0] == 0
+        assert connection.execute('SELECT COUNT(*) FROM execution_runs').fetchone()[0] == bool(existing)
+
+
+def test_existing_receipt_and_fingerprint_collision_never_claim_uuid_absence(api):
+    settings, server, _start, initialize = api
+    initialize()
+    path = lease(settings)
+    original = payload()
+    first = request(server, '/api/executions', original)[1]['execution']
+    path.unlink()
+    status, recovered = request(server, '/api/executions', original)
+    assert status == 200 and recovered['execution']['id'] == first['id']
+    status, collision = request(server, '/api/executions', {**original, 'limit': original['limit'] + 1})
+    assert status == 409 and 'code' not in collision and 'request_id' not in collision
+    row = request(server, '/api/executions?request_id=' + original['request_id'])[1]['items'][0]
+    assert row['id'] == first['id'] and row['limit'] == original['limit']
