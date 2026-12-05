@@ -55,7 +55,6 @@ def run_phase(scope, request, conn, log):
     if scope.kind != 'apply':
         raise ValueError('Unknown managed phase')
     from jobagent.tools.queue_runner import fresh_result, outcome_of_apply
-    store.mark_application_entered(conn, scope.attempt_id, scope.token)
     started = time.time()
     kwargs = {'job_dir': str(directory), 'company': company, 'browser_mode': 'auto', 'no_submit': True}
     if options.get('filling_strategy'):
@@ -91,7 +90,7 @@ def execute(descriptor: Path) -> int:
     get_settings.cache_clear()
     log = runlog('execution-' + scope.kind, scope.attempt_id)
     tools = Path(body['native_tools']) if body.get('native_tools') else None
-    started, usage = time.monotonic(), resource.getrusage(resource.RUSAGE_SELF)
+    started, started_wall, usage = time.monotonic(), time.time(), resource.getrusage(resource.RUSAGE_SELF)
     conn = scope.connect()
     try:
         discovery_lock = (scope.resource('cache:discovery:' + str(scope.company_id), retain_until_stopped=True)
@@ -102,7 +101,8 @@ def execute(descriptor: Path) -> int:
                 result = run_phase(scope, request, conn, log)
         elapsed = time.monotonic() - started
         final_usage = resource.getrusage(resource.RUSAGE_SELF)
-        result['metrics'] = {'wall_seconds': elapsed, 'user_cpu_seconds': final_usage.ru_utime - usage.ru_utime,
+        result['metrics'] = {'wall_seconds': elapsed, 'started_at': started_wall, 'finished_at': time.time(),
+            'user_cpu_seconds': final_usage.ru_utime - usage.ru_utime,
             'system_cpu_seconds': final_usage.ru_stime - usage.ru_stime, 'peak_rss_kib': final_usage.ru_maxrss}
         from jobagent.execution import model_metrics
         result['metrics']['model_metric_write_failures'] = model_metrics.missing_count()
@@ -110,11 +110,7 @@ def execute(descriptor: Path) -> int:
         write_private(scope.private_outputs / 'execution-phase-result.json', result)
         if result.get('code') or result.get('state') in {'failed', 'blocked', 'needs_attention', 'needs_review', 'unavailable'}:
             return result.get('code') or 1
-        paths = ['outputs/' + path for path in artifacts._walk(scope.private_outputs)]
-        for folder in ('companies', 'github', 'skills'):
-            root = scope.private_state / folder
-            if root.is_dir():
-                paths.extend('state/' + folder + '/' + path for path in artifacts._walk(root))
+        paths = artifacts.phase_paths(scope)
         artifacts.build_receipt(scope, paths, input_fingerprint=body['input_fingerprint'])
         return 0
     finally:

@@ -97,7 +97,7 @@ def _open(root, relative):
         os.close(descriptor)
 
 
-def _file(root, relative, destination=None):
+def _file(root, relative, destination=None, *, durable=True):
     digest, count = hashlib.sha256(), 0
     with _open(root, relative) as (source, _):
         target = None
@@ -114,7 +114,8 @@ def _file(root, relative, destination=None):
                     target.write(block)
             if target:
                 target.flush()
-                os.fsync(target.fileno())
+                if durable:
+                    os.fsync(target.fileno())
         finally:
             if target:
                 target.close()
@@ -406,7 +407,10 @@ def prepare_attempt(scope, snapshot, *, accepted_inputs=()) -> dict:
         for name in ('data', 'config', 'contacts', 'outputs', 'state'):
             (stage / name).mkdir(mode=0o700)
         for entry in _inventory(manifest['files']):
-            copied = _file(frozen, entry['path'], stage / entry['path'])
+            # Mutable attempts are disposable after interruption. Their bytes
+            # are verified before dispatch and never reused for recovery. Keep
+            # durable syncs for snapshots, receipts and accepted publication.
+            copied = _file(frozen, entry['path'], stage / entry['path'], durable=False)
             if copied != entry:
                 raise ArtifactError('Frozen input bytes no longer match the snapshot')
         predecessors, inherited = [], set()
@@ -446,9 +450,9 @@ def prepare_attempt(scope, snapshot, *, accepted_inputs=()) -> dict:
                         if entry['path'] in inherited or not entry['path'].startswith('state/'):
                             raise ArtifactError('Prerequisite output versions conflict')
                         destination.unlink()
-                        _file(path.parent, entry['path'], destination)
+                        _file(path.parent, entry['path'], destination, durable=False)
                 else:
-                    _file(path.parent, entry['path'], destination)
+                    _file(path.parent, entry['path'], destination, durable=False)
                 inherited.add(entry['path'])
             predecessors.append({'path': str(path), 'sha256': _sha(raw)})
         _ownership(conn, scope)
@@ -505,6 +509,48 @@ def _manifest_data(value):
     for entry in value['files']:
         _artifact_path(entry['path'])
     return value
+
+
+def phase_paths(scope) -> list[str]:
+    """Select complete outputs and cumulative changed caches for a phase receipt.
+
+    Args:
+        scope: Current attempt with its immutable original execution snapshot.
+
+    Returns:
+        Runtime-relative files. Cache differences are measured against the
+        original snapshot so inherited changes survive every downstream phase.
+        Unchanged warm caches remain available from that snapshot and need not
+        be copied into every durable accepted version again.
+    """
+    scope.assert_live()
+    frozen = _root(scope.snapshot_root)
+    manifest, _ = _read_json(frozen / 'snapshot.json', frozen)
+    if (manifest.get('type') != 'execution-inputs'
+            or manifest.get('fingerprint') != _sha(_json(manifest.get('files')))):
+        raise ArtifactError('Execution snapshot fingerprint is invalid')
+    baseline = {entry['path']: entry for entry in _inventory(manifest['files'])}
+    paths = ['outputs/' + value for value in _walk(_root(scope.private_outputs))]
+    runtime = _root(scope.runtime_root)
+    for label in _CACHE_ROOTS:
+        folder = runtime / label
+        if not folder.is_dir():
+            continue
+        for relative in _walk(_root(folder)):
+            path = label + '/' + relative
+            if _file(runtime, path) != baseline.get(path):
+                paths.append(path)
+    selected = set(paths)
+    # Research publication validates JSON and its rendered Markdown together.
+    # A changed member must retain its unchanged counterpart in the receipt.
+    for path in list(selected):
+        item = PurePosixPath(path)
+        if item.parent == PurePosixPath('state/companies') and item.suffix in {'.json', '.md'}:
+            companion = item.with_suffix('.md' if item.suffix == '.json' else '.json').as_posix()
+            if (runtime / companion).exists():
+                _file(runtime, companion)
+                selected.add(companion)
+    return sorted(selected)
 
 
 def build_receipt(scope, paths=None, *, input_fingerprint) -> dict:

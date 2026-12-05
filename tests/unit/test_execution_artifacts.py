@@ -138,8 +138,8 @@ def test_snapshot_detects_source_inventory_added_during_copy(tmp_path, monkeypat
     source.mkdir()
     (source / 'one.txt').write_text('one')
     original = A._file
-    def copy(root, relative, destination=None):
-        value = original(root, relative, destination)
+    def copy(root, relative, destination=None, **kwargs):
+        value = original(root, relative, destination, **kwargs)
         if destination is not None:
             (source / 'late.txt').write_text('late')
         return value
@@ -196,9 +196,9 @@ def test_publication_rechecks_owner_after_copy_before_atomic_visibility(world, m
     stopped(world, result)
     original = A._file
     changed = False
-    def copy(root, relative, destination=None):
+    def copy(root, relative, destination=None, **kwargs):
         nonlocal changed
-        value = original(root, relative, destination)
+        value = original(root, relative, destination, **kwargs)
         if destination is not None and not changed:
             changed = True
             conn.execute("UPDATE companies SET status='removed' WHERE id=1")
