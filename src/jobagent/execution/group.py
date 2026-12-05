@@ -227,6 +227,7 @@ def serve(manifest: Path) -> None:
                 acknowledgment = read_private(proof) if proof.exists() else None
                 write_private(completed / (identifier + '.json'), {'version': 1,
                     'attempt_id': identifier, 'token': scope['token'], 'exit_code': code,
+                    'group_id': group_id, 'generation': body['generation'],
                     'stopped': bool(acknowledgment and acknowledgment.get('children_reaped') is True
                                     and acknowledgment.get('attempt_id') == identifier
                                     and acknowledgment.get('token') == scope['token']

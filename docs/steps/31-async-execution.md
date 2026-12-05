@@ -18,6 +18,24 @@ are recorded below.
 Multi-container, Multi-phase and Hybrid are **not released or accepted for production**.
 Do not infer readiness from the diagram or planned flags below.
 
+### Current integrated-validation checkpoint
+
+The `2b48d3c` candidate passed **438 installed-image tests in 26.67 s** without
+host application-source overlays. Its provisioned native release also passed a
+real private-X11 Chrome launch, field fill/readback, noVNC HTTP check and LaTeX
+PDF compilation in **20.18 s wall time**. These are runtime smoke checks, not
+managed application acceptance or performance-comparison results. Native Xvfb
+currently relies on this host's installed `xkbcomp`; the extracted tool bundle
+does not establish portability to a host without that executable.
+
+Integration review then found that the real controller completion envelope
+omitted the group identity required by the supervisor, although the original
+consumer fixtures supplied it. The producer is corrected, and **25 focused
+tests passed in 3.38 s**, including a real producer-to-consumer receipt regression.
+Provisioning also no longer requires the unused `xauth` executable: private
+Xauthority records are written directly. The next candidate must include these
+corrections before a managed live job can be accepted.
+
 ### Live prerequisite counterevidence (5 December)
 
 The first four-file/ten-company cohort imported correctly but **failed live

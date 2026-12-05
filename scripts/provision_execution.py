@@ -50,7 +50,9 @@ def provision(revision, image, destination, python):
             target.parent.mkdir(parents=True, exist_ok=True)
             run(['docker', 'cp', '-L', container + ':' + source, str(target)])
         copy('/usr/local/bin/uv', tools / 'uv')
-        binaries = ('/usr/bin/Xvfb', '/usr/bin/x11vnc', '/usr/bin/xauth', '/usr/bin/xkbcomp')
+        # display._authority writes the private Xauthority file directly. The
+        # image intentionally has no xauth executable; it is not a dependency.
+        binaries = ('/usr/bin/Xvfb', '/usr/bin/x11vnc', '/usr/bin/xkbcomp')
         dependencies = set()
         for binary in binaries:
             copy(binary, tools / 'root' / binary.lstrip('/'))

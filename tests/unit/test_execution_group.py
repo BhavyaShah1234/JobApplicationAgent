@@ -169,3 +169,4 @@ def test_group_completion_proof_binds_every_incarnation_field(tmp_path, monkeypa
         G.serve(manifest)
     result = json.loads((root / 'completed' / (aid + '.json')).read_text())
     assert result['stopped'] is (changed is None)
+    assert result['group_id'] == gid and result['generation'] == 1
