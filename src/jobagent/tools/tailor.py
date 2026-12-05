@@ -588,6 +588,28 @@ def working_condition(text: str) -> bool:
         r'\b(?:shifts?|weekends?|iso\s*5|gowning|clean\s*rooms?)\b', low))
 
 
+def non_achievement_requirement(text: str) -> bool:
+    """Recognize empty duty boilerplate and standalone overall-tenure requirements.
+
+    Args:
+        text: Unchanged posting item being considered for Experience coverage.
+
+    Returns:
+        Whether the item specifies no work to describe in an accomplishment.
+        Mixed technical requirements remain eligible; raw JD data is unchanged.
+    """
+    low = ' '.join(text.casefold().split()).strip(' .;:!')
+    if re.fullmatch(r'(?:(?:perform|complete|undertake)\s+)?(?:any\s+)?(?:other|additional)\s+'
+                    r'(?:duties|tasks|responsibilities)(?:\s+as\s+(?:assigned|needed|required|requested)'
+                    r'(?:\s+by\s+(?:the\s+)?(?:manager|management|supervisor))?)?', low):
+        return True
+    return bool(re.fullmatch(
+        r'(?:a\s+)?(?:(?:minimum(?:\s+of)?|at\s+least|requires?|required|preferred)\s+)?'
+        r'\d+(?:\.\d+)?(?:\s*(?:[-–]|to)\s*\d+(?:\.\d+)?)?\+?\s+years?\s+'
+        r'(?:of\s+)?(?:(?:related|relevant|progressive|professional|industry|working|work|prior|proven|practical|applicable)\s+)*'
+        r'experience(?:\s+(?:is\s+)?(?:preferred|required))?', low))
+
+
 def jd_items(jd: JobDescription) -> list[tuple[str, str, str]]:
     """Return required experience coverage under the existing all-preferred writing policy.
 
@@ -598,13 +620,13 @@ def jd_items(jd: JobDescription) -> list[tuple[str, str, str]]:
     from .jdtext import non_experience_category
     items = [("duty", d, "REQUIRED") for d in jd.responsibilities
              if not NON_SKILL.search(d) and not ADMIN_DUTY.search(d) and not working_condition(d)
-             and not non_experience_category(d)]
+             and not non_achievement_requirement(d) and not non_experience_category(d)]
     for kind, quals in (("basic", jd.basic_qualifications), ("preferred", jd.preferred_qualifications)):
         for q in quals:
             q = _YEARS.sub("", q.lstrip("-• ").strip())
             # a preferred qualification is bullet material even without a tool in it ("consumer goods / supply
             # chain experience"); a basic one only when technical (the rest are traits the summary carries)
-            if q and not NON_SKILL.search(q) and not NOT_BULLET.search(q) and not working_condition(q) and not non_experience_category(q) and (kind == "preferred" or is_technical(q, jd)):
+            if q and not NON_SKILL.search(q) and not NOT_BULLET.search(q) and not working_condition(q) and not non_achievement_requirement(q) and not non_experience_category(q) and (kind == "preferred" or is_technical(q, jd)):
                 items.append((kind, q[0].upper() + q[1:], "REQUIRED"))
     return items
 

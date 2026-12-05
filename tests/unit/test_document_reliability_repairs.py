@@ -46,6 +46,31 @@ def test_mixed_conditions_and_real_technical_safety_work_are_not_dropped(duty):
     assert [text for _,text,_ in T.jd_items(jd)]==[duty]
 
 
+@pytest.mark.parametrize('item', [
+    'Other duties as assigned.', 'Perform other duties as assigned by the manager.',
+    'Additional responsibilities as needed.', 'Minimum 3 years related work experience required',
+    'At least 3 years of professional experience.', '3-5 years of relevant experience is preferred.',
+])
+def test_boilerplate_and_standalone_tenure_are_not_invented_as_accomplishments(item):
+    jd=JobDescription(title='Engineer',company='Acme',responsibilities=[item,'Build Python APIs.'],
+                      years_experience='3 years')
+    before=jd.model_dump_json()
+    assert [text for _,text,_ in T.jd_items(jd)]==['Build Python APIs.']
+    assert jd.model_dump_json()==before
+
+
+@pytest.mark.parametrize('item', [
+    'Other duties include developing Python APIs.',
+    'Perform other duties as assigned and troubleshoot Azure services.',
+    'Minimum 3 years of experience with Python required.',
+    'At least 3 years of cloud infrastructure experience.',
+    'Complete additional tasks to validate OpenCV images.',
+])
+def test_mixed_boilerplate_and_tenure_retain_the_actual_technical_requirement(item):
+    jd=JobDescription(title='Engineer',company='Acme',responsibilities=[item])
+    assert [text for _,text,_ in T.jd_items(jd)]==[item]
+
+
 def current():
     return T.Filled(summary='Data Engineer building Python services and reliable automated data pipelines.',
         roles=[T.FillRole(role=0,bullets=[
