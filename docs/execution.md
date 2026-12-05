@@ -13,7 +13,10 @@ inputs, not queued workers or permanent parent entities. Companies merge by
 canonical identity; overlapping imports during active work coalesce into one
 deferred discovery refresh. Company removal retains application and execution
 history. Pausing a company lets an already active opening finish; pausing an
-execution stops the next phase from starting.
+execution stops the next phase from starting. Unadmitted openings of a paused
+company wait without consuming the managed run's opening limit. The run stays
+open until Resume, Drain or Cancel. If other employers fill that limit, the
+paused openings leave that run but remain queued.
 
 ```bash
 jobagent queue add companies.csv other-companies.csv 'Company name' 'https://example.com/job/123'
@@ -40,6 +43,14 @@ includes the JD, company research and resolved locations. Documents cannot start
 until a verified preparation manifest is accepted. Application filling similarly
 requires accepted documents. Shared dependencies do not broadcast duplicate work.
 The owner's complete Mermaid diagram appears in [README](../README.md#step-31-queue-hierarchy-and-execution-modes-in-progress).
+
+Company research is a cited JSON profile plus its matching rendered Markdown,
+bound to the requested employer. New document generation requires current
+research; an already-bound application is not rejected solely because that
+research has passed the generation freshness window. Employer identity,
+provenance and matching JSON/Markdown still apply. A Markdown-only or mismatched
+old cache must go through the normal research stage; direct document/application
+readers do not silently run extra research models to repair it.
 
 ## Private validation setup
 
@@ -96,7 +107,7 @@ jobagent execution control EXECUTION_ID drain
 jobagent execution control EXECUTION_ID cancel
 ```
 
-These are alternative requests, not commands to start together. Finish or drain
+These are alternative requests, not commands to start together. Finish, drain or cancel
 the current execution before switching modes. Exactly one explicit scope is
 required: company IDs, job IDs or all queued work. `limit` counts admitted
 openings. Commands carry revisions, and retries of a lost start receipt use the
@@ -117,16 +128,73 @@ database. Aggregate enclosing memory limits total at most 8 GiB. The scheduler
 also limits actual model requests to two, browsers to two and compilers to one.
 Waiting consumes no extra unadmitted worker capacity.
 
+The current supervisor renews a dispatched attempt's ownership lease while its
+group remains active. That renewal is **not a worker-progress heartbeat**. There
+is no automatic whole-phase deadline for a hung worker; an intentional HITL wait
+can also be long. Inspect its recorded log/browser and use normal execution
+Cancel when appropriate. Physical stop and any remaining per-job/account
+reconciliation are separate checks. The idle-supervisor recovery tests do not
+establish recovery of an in-flight hung browser.
+
+Any managed apply/full attempt that entered the application and did not finish
+with an accepted review can leave a reconciliation hold, including a missing
+answer or skipped challenge. The run then shows blocked. Drain cannot clear that
+hold, and cancelling a hung application can create one too.
+
 Lease expiry alone never permits takeover. A stopped process tree and, when
-needed, remote account/draft reconciliation precede retry. Interrupted runtime
-operations retain their reservations until reconciled. Explicit reconciliation
-commands are:
+needed, remote account/draft reconciliation precede retry. Cancel can close a run
+after every runtime has stopped while leaving its uncertain openings and named
+account locks held. It does not establish whether remote actions succeeded.
+Those holds apply to later managed runs, ordinary queue claims and direct
+`apply`/`submit` commands, including recorded alternate URLs of the same posting.
+Automated sign-in, registration and password-reset wrappers also refuse a
+matching held account using the existing portal routing. Unrelated accounts can
+continue. Transient Cancel stop failures retry with capped backoff; after the
+backend is available, cancellation attempts physical stop before replaying
+publications. A malformed publication remains an error requiring repair; it is
+never accepted merely to complete Cancel.
+
+Record evidence after checking the remote account/draft. Add `--safe-to-retry`
+only when that check establishes that another attempt will not duplicate remote
+effects; omitting it records the note and preserves the hold:
 
 ```bash
+jobagent execution reconcile ATTEMPT_ID --note 'Remote account/draft state remains uncertain'
+```
+
+The safe-to-retry form appears in the recovery sequence below.
+
+To keep a run open for same-run retry, record a Pause request before reconciling
+and verify that the relevant runtimes have physically stopped. Its observed
+state can remain blocked while the hold exists. Otherwise the run may become
+terminal between reconciliation and retry. The sequence is:
+
+```bash
+jobagent execution control EXECUTION_ID pause
 jobagent execution reconcile ATTEMPT_ID --note 'Evidence of the remote account/draft state' --safe-to-retry
 jobagent execution retry TASK_ID
 jobagent execution control EXECUTION_ID resume
 ```
+
+Find the task and attempt IDs with `jobagent execution status EXECUTION_ID`.
+Reconciliation and task retry currently use the CLI.
+
+Retry cannot reopen a terminal or cancelling execution. Once reconciliation
+permits another attempt, requeue its opening and start a new execution using the
+normal mode/backend and scope options above:
+
+```bash
+jobagent queue requeue JOB_ID
+```
+
+A worker killed during sign-in can also retain the shared mailbox's
+authentication lock. That hold blocks subsequent decorated sign-in and password
+reset entry points across portals until reconciled. A later apply that reaches
+sign-in can therefore stop unfinished and require its own reconciliation. The
+guard uses the actual shared mailbox identity, not a guessed employer alias.
+The checked boundaries are queue claims, CLI application/submission entry points
+and decorated authentication functions. Direct Python calls to internal helpers
+such as `steps.apply.run` or `ensure_with_agent` do not carry this entry guard.
 
 Successful artifacts remain in immutable version directories. A canonical output
 pointer is published only after verification, preserving any prior folder in

@@ -71,8 +71,56 @@ below. The renewed private Voyager key works; production credentials are unchang
   installed candidate; corrected recognition/tagging passes **18/18**, and the
   related quantity/letter scope passes **219 tests in 2.79 s** (9.84 s wall).
   Technical zero-shot, zero-trust, zero-day and non-zero terms remain negative.
-  Company-source/cache admission and direct-consumer corrections are in progress.
-  No newer image or full-suite acceptance is claimed by these source tests.
+  Company-source/cache admission and direct-consumer corrections are committed
+  through `2c23814`. Independent Claude review caught and corrected legitimate
+  brand/domain false blockers, unfiltered location citations and an inappropriate
+  seven-day age limit on already-bound application work. Source identities and
+  JSON/Markdown pairing still apply to old packets; new generation starts require
+  current research. The final focused content gate passes **453 tests in 11.02 s**
+  (17.19 s wall), with all 738 frozen inputs unchanged and networking disabled.
+  An intermediate full fast scope passed 5,006 tests but failed five incomplete
+  research fixtures; their preserved corrections subsequently passed 58 focused
+  cases. The combined pre-followup fast gate then passed **5,081 tests in
+  210.45 s** (218.84 s wall), with 3,832 browser/simulation tests deselected,
+  819 frozen inputs unchanged and networking disabled. The known docstring
+  audit was excluded and remains separately reported. No newer image or
+  full-suite acceptance is claimed by these source tests.
+- Native Claude's further static execution review identified cancel-with-hold,
+  terminal retry and company pause/resume defects. Its corrections passed a
+  **1,080-test focused offline gate in 116.13 s**, including independent legacy
+  queue and producer/store/control regressions. Cancel preserves uncertain
+  openings/account locks after physical stop; later managed and legacy entries
+  respect those holds. Finished runs reject retry, and paused companies keep
+  unadmitted work pending. A retained shared-mailbox authentication lock also
+  blocks later sign-ins until reconciled. Further independent review found
+  known cross-host URL aliases and standalone login/reset could bypass account
+  holds; Claude also found a transient Cancel stop error could leave a run
+  stuck behind its blocked marker. Follow-up corrections pass **5,097 fast
+  tests in 210.00 s** (217 s wall, rounded by that runner), with 3,832
+  browser/simulation cases deselected and the docstring audit separate. The six
+  additional independent alias/authentication regressions reproduce exactly
+  six failures on the preceding source freeze. All 895 frozen input hashes
+  were unchanged during the final run. The derived evidence copy restores 21
+  subsequently removed private data files from the earlier parent freeze by
+  exact SHA; the native runner's original evidence is untouched. Cancellation
+  now attempts physical stop before acceptance replay; malformed publication
+  remains unaccepted. The 5,081-test freeze predates these follow-ups;
+  current-image and live acceptance have not passed yet. Final source evidence:
+  `combined-controls-content-fast-02/` under the verification root.
+- The separate current documentation audit remains **2 failed / 1 passed**:
+  600 public names lack docstrings against a baseline of 506. The baseline
+  was not reset and these failures are not counted as passing functional
+  tests. Evidence: `current-controls-doc-audit-01/`. Execution-control fixes
+  are committed as `e4b546b`; the image/install/live gates still remain.
+  The dispatched attempt lease measures supervisor ownership, not worker progress;
+  a hung phase has no automatic whole-phase deadline. Retained named-account and
+  per-job uncertainty must not be cleared merely to let an execution end.
+- Independent review also caught a manual transcription error in the original
+  Quantic registration. The exact saved screenshot says **giraffe thermos**;
+  the interrupted registration's different phrase remains preserved as a failed
+  setup artifact. Future audits check each attempt's own frozen full JD and any
+  explicit letter instruction. No JD/prompt was modified to force the phrase.
+  The preflight's Description-only text does not establish a normal scraper defect.
 
 Forty clean current-candidate live attempts and independent final review remain
 pending. Production is unchanged; the three additional modes stay unreleased.
@@ -713,8 +761,14 @@ existing preliminary pacing scrape plus forced pipeline scrape. Record both
 invocations rather than normalizing them away. The three managed layouts retain
 their shared two-request limiter. Legacy Single retains its existing request
 behavior; imposing a new limiter or proxy would change the requested baseline.
-Report this policy difference explicitly. Legacy HTTP/token/concurrency and
-LLM-permit submetrics remain **unmeasured**, not zero or copied from managed
+Report this policy difference explicitly. Scratch storage also differs: managed
+containers have a 512 MiB `/tmp` tmpfs per group, charged within their memory limit;
+the actual legacy container keeps its normal disk-backed scratch. Shared-memory
+caps are 512 MiB per managed group versus 2 GiB in the legacy test container.
+Record actual inspected mounts/caps. These deployment-layout comparisons do not
+isolate the causal effect of task splitting from storage, isolation or profile
+reuse. Do not silently modify the legacy runner to create a favorable result.
+Legacy HTTP/token/concurrency and LLM-permit submetrics remain **unmeasured**, not zero or copied from managed
 telemetry. Primary wall-time, completion, phase, HITL and kernel-resource endpoints
 are measured in all four layouts; distinguish control-plane resource accounting.
 

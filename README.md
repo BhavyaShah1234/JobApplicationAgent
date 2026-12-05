@@ -97,6 +97,17 @@ are retained, both worker groups stopped, and no submission occurred. Correction
 and a newly registered comparison are required; this is not a completed four-mode
 benchmark or a production release.
 
+The content/source corrections now pass a **453-test focused gate**. Claude's
+independent review also found execution cancel/retry/company-pause defects;
+their fixes pass a **1,080-test focused offline gate** and a combined fast gate
+passes **5,081 tests** (browser/simulation tests and the separately reported
+docstring audit excluded). The final URL-alias, automated-authentication and
+Cancel-recovery corrections pass **5,097 fast tests in 210.00 s**; the six
+independent hold regressions fail on the preceding freeze. Installed-image and
+live comparison gates remain pending. Worker ownership leases do not prove progress or provide a
+whole-phase timeout. The [execution guide](docs/execution.md) records recovery
+limits and commands.
+
 Each Hybrid edge below is an eligible handoff. It does not broadcast one opening
 to multiple workers: one durable owner claims each phase.
 
@@ -176,7 +187,7 @@ flowchart TD
 |---|---|
 | route / discover | A job URL goes straight to scrape. Company names and CSV/XLSX files go through careers-page discovery: US-only filter, then regex → semantic → LLM role matching against `data/target_roles.yaml`; matches are queued. |
 | scrape | The posting is read into `outputs/<company>/<job-id>/jd.txt` (verbatim), `jd.json` (structured, grounded in the text) and `jd.source.json` (provenance, review flags). Portal notes are remembered in `state/portals/`. |
-| research | Cited company profile in `state/companies/<company>.md`. |
+| research | Employer-bound, cited profile in `state/companies/<company>.json` and its matching rendered `.md`; both files are checked before reuse. |
 | tailor | A one-page resume from your LaTeX template (locked sections never change; editable sections are rewritten) and a matching cover letter. Initial skills are tailored to the JD; later optional padding preserves its existing baseline. Compiled and checked for one page, layout and claims. |
 | ats | Scores on online ATS checkers; missing keywords feed bounded repair rounds (target 90, or the gap is reported). |
 | apply | Signs in or registers on the portal (OTP via the agent's mailbox), fills every page, reads each field back, uploads the PDFs, stops at the review screen. |
