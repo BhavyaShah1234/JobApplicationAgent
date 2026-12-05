@@ -1,13 +1,14 @@
-"""Shared apply command boundaries record remote entry for full and phase workers."""
+"""The real CLI apply boundary marks remote entry only after safe preflight."""
 
 from dataclasses import asdict
+import json
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
 from jobagent.execution import context as C, store as S
-from jobagent.progress import job_command
+from jobagent.tools.pipeline import Pipeline
 
 
 @pytest.fixture
@@ -44,9 +45,7 @@ def complete(conn, run, task):
     S.accept_manifest(conn, attempt['id'], attempt['token'], 'accepted/manifest.json', 'b' * 64)
 
 
-@pytest.mark.parametrize('kind', ['full', 'apply'])
-def test_actual_apply_decorator_marks_remote_entry_before_failure_for_all_worker_layouts(world, monkeypatch, kind):
-    import json
+def owned(world, monkeypatch, kind):
     settings, conn = world
     run = S.create_execution(conn, str(uuid4()), {'mode': 'single' if kind == 'full' else 'multi-phase',
                                                 'scope': {'job_ids': [1]}})
@@ -74,27 +73,79 @@ def test_actual_apply_decorator_marks_remote_entry_before_failure_for_all_worker
     directory = scope.private_outputs / 'acme/1'
     directory.mkdir(parents=True)
     (directory / 'jd.json').write_text(json.dumps({'company': 'Acme', 'source_url': 'https://jobs.test/acme/1'}))
-    @job_command('apply')
-    def application(job_dir):
-        assert S.get_attempt(conn, attempt['id'])['entered_application'] == 1
-        raise RuntimeError('simulated remote form failure')
-    with pytest.raises(RuntimeError, match='simulated remote form failure'):
-        application(str(directory))
-    S.finish_attempt(conn, attempt['id'], attempt['token'], outcome='failed')
-    stopped = S.acknowledge_stopped(conn, attempt['id'], attempt['token'], 'runtime:application')
+    return scope, directory
+
+
+def cli_preflight(monkeypatch, *, documents_fail=False):
+    from jobagent import main
+    monkeypatch.setattr(main, '_stop_if_unavailable', lambda *args: None)
+    monkeypatch.setattr(main, '_require_model_service', lambda *args: None)
+    def documents(*args):
+        if documents_fail:
+            raise RuntimeError('documents preflight failed')
+    monkeypatch.setattr(main, '_stop_if_documents_invalid', documents)
+    class Workflow:
+        def stage(self, *args):
+            return {}
+        def mark(self, *args, **kwargs):
+            pass
+    monkeypatch.setattr(main, '_lock_job', lambda *args: (None, Workflow()))
+
+
+def invoke(directory):
+    return Pipeline._invoke('apply', job_dir=str(directory), company='acme', no_submit=True,
+                            browser_mode='docker', filling_strategy='experimental', skip_model_check=True)
+
+
+@pytest.mark.parametrize('kind', ['full', 'apply'])
+def test_real_cli_apply_marks_entry_after_preflight_for_full_and_phase_workers(world, monkeypatch, kind):
+    _, conn = world
+    scope, directory = owned(world, monkeypatch, kind)
+    cli_preflight(monkeypatch)
+    from jobagent.tools import vault
+    def stop_at_vault():
+        assert S.get_attempt(conn, scope.attempt_id)['entered_application'] == 1
+        raise RuntimeError('stopped before actual account or browser work')
+    monkeypatch.setattr(vault, 'open_vault', stop_at_vault)
+    with pytest.raises(RuntimeError, match='before actual account or browser'):
+        invoke(directory)
+    S.finish_attempt(conn, scope.attempt_id, scope.token, outcome='failed')
+    stopped = S.acknowledge_stopped(conn, scope.attempt_id, scope.token, 'runtime:application')
     assert stopped['reconciliation_required'] == 1
     permit = dict(conn.execute("SELECT * FROM execution_permits WHERE resource LIKE 'account:%' AND state='held'").fetchone())
     with pytest.raises(S.Conflict):
-        S.release_resource(conn, permit['id'], attempt['id'], attempt['token'])
-    assert conn.execute("SELECT COUNT(*) FROM execution_permits WHERE state='held'").fetchone()[0] == 1
+        S.release_resource(conn, permit['id'], scope.attempt_id, scope.token)
 
 
-def test_unmanaged_apply_decorator_does_not_create_execution_rows(world, monkeypatch):
+@pytest.mark.parametrize('kind', ['full', 'apply'])
+def test_documents_preflight_failure_remains_unentered_and_replayable(world, monkeypatch, kind):
     _, conn = world
-    monkeypatch.setattr(C, 'current', lambda: None)
-    @job_command('apply')
-    def application(job_dir):
-        return 'legacy result'
-    assert application('outputs/acme/1') == 'legacy result'
+    scope, directory = owned(world, monkeypatch, kind)
+    cli_preflight(monkeypatch, documents_fail=True)
+    from jobagent.tools import vault
+    monkeypatch.setattr(vault, 'open_vault', lambda: pytest.fail('Vault/account work began after failed preflight'))
+    with pytest.raises(RuntimeError, match='documents preflight failed'):
+        invoke(directory)
+    assert S.get_attempt(conn, scope.attempt_id)['entered_application'] == 0
+    S.finish_attempt(conn, scope.attempt_id, scope.token, outcome='failed')
+    stopped = S.acknowledge_stopped(conn, scope.attempt_id, scope.token, 'runtime:application')
+    assert stopped['reconciliation_required'] == 0
+    for row in conn.execute("SELECT id FROM execution_permits WHERE state='held'").fetchall():
+        S.release_resource(conn, row[0], scope.attempt_id, scope.token)
+    assert conn.execute("SELECT COUNT(*) FROM execution_permits WHERE state='held'").fetchone()[0] == 0
+
+
+def test_unmanaged_real_cli_does_not_create_execution_entry_rows(world, monkeypatch):
+    settings, conn = world
+    directory = settings.outputs_dir / 'acme/1'
+    directory.mkdir(parents=True)
+    (directory / 'jd.json').write_text(json.dumps({'company': 'Acme', 'source_url': 'https://jobs.test/acme/1'}))
+    cli_preflight(monkeypatch)
+    from jobagent.tools import vault
+    def stop_at_vault():
+        raise RuntimeError('legacy vault boundary')
+    monkeypatch.setattr(vault, 'open_vault', stop_at_vault)
+    with pytest.raises(RuntimeError, match='legacy vault boundary'):
+        invoke(directory)
     assert conn.execute('SELECT COUNT(*) FROM execution_attempts').fetchone()[0] == 0
     assert conn.execute('SELECT COUNT(*) FROM execution_permits').fetchone()[0] == 0

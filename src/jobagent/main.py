@@ -1045,8 +1045,13 @@ def apply_cmd(
     managed = managed_scope()
     if managed is not None:
         from jobagent.execution import store as execution_store
-        with managed.connect() as ownership:
+        # The real CLI boundary covers both full and dedicated phase workers,
+        # after preflight passes and before account/browser actions begin.
+        ownership = managed.connect()
+        try:
             execution_store.mark_application_entered(ownership, managed.attempt_id, managed.token)
+        finally:
+            ownership.close()
     vault = open_vault()
     email = (vault.get("gmail") or {})["email"]
     from pathlib import Path

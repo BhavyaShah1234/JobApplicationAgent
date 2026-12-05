@@ -182,13 +182,10 @@ def test_documents_does_not_report_success_when_existing_document_gate_fails(wor
     assert result['validation']['reasons'] == ['Missing degree']
 
 
-def test_apply_marks_remote_entry_and_explicitly_disables_submission(world, monkeypatch):
+def test_apply_dispatches_unsubmitted_command_and_leaves_entry_to_real_cli_boundary(world):
     world.invoke('scrape')
     world.calls.clear()
-    entries = []
-    monkeypatch.setattr(store, 'mark_application_entered', lambda conn, ident, token: entries.append((ident, token)))
     result = dispatch(world, 'apply', request(filling_strategy='adaptive'))
-    assert entries == [('independent-attempt', 1)]
     assert result['ready_to_submit'] is True and result['state'] in ('filled', 'review', 'ready')
     assert world.calls == [('apply', {'job_dir': str(world.directory), 'company': 'independent-employer',
         'browser_mode': 'auto', 'no_submit': True, 'filling_strategy': 'adaptive'})]
