@@ -30,6 +30,7 @@ class Result:
     note: str = ""            # blocked / no careers page / error
     budget: dict = field(default_factory=dict)   # what was actually spent and what was left unevaluated (see discover)
     queued: list = field(default_factory=list)   # (title, location, url, role, score)
+    enumeration_complete: bool = True          # legacy injected results retain their historical contract
 
 
 def load_preferences() -> dict:
@@ -48,19 +49,35 @@ def discover(company: str, config: dict | None = None, conn=None, log=print, ref
         found = resolver(company, log=log, refresh=refresh)
         res.careers_url, res.how = found.get("url", ""), found.get("how", "")
         if not res.careers_url:
+            res.enumeration_complete = False
             res.note = "no careers page found"
             log(f"discover: {company}: no careers page found")
             return res
         if found.get("blocked"):
-            res.note = f"blocked: {res.careers_url} answers with a bot check; open it yourself"
+            res.enumeration_complete = False
+            res.note = str(found.get('reason') or f"blocked: {res.careers_url} answers with a bot check; open it yourself")
             log(f"discover: {company}: {res.note}")
+            return res
+        board=found.get('board') or {}
+        if 'active' in board and board['active'] is not True:
+            res.enumeration_complete=False
+            res.note='public board resolution is provisional; an empty guess does not establish zero company openings'
+            log(f'discover: {company}: {res.note}')
             return res
         try:
             items = collector(found, company, listings_mod.target_queries(config), log=log)
         except listings_mod.Blocked as e:
+            res.enumeration_complete = False
             res.note = f"blocked: {e}"
             log(f"discover: {company}: {res.note}")
             return res
+        res.enumeration_complete = getattr(items,'complete',True)
+        if not res.enumeration_complete:
+            res.note = getattr(items,'note','') or 'catalog enumeration was not completed'
+            log(f'discover: {company}: partial catalog: {res.note}')
+        if limit and len(items)>limit:
+            res.enumeration_complete = False
+            res.note = '; '.join(filter(None,[res.note,'explicit listing limit reached; additional openings were not read']))
         if limit:
             items = items[:limit]
         res.listings = len(items)
@@ -137,6 +154,7 @@ def discover(company: str, config: dict | None = None, conn=None, log=print, ref
             f"judge budget and {b_['unevaluated_semantic']} left unevaluated - none of them auto-queued")
         log(f"discover: {company}: " + ", ".join(f"{n} {k}" for k, n in sorted(res.counts.items())))
     except Exception as e:
+        res.enumeration_complete = False
         res.note = f"error: {type(e).__name__}: {str(e)[:150]}"
         log(f"discover: {company}: {res.note}")
     return res

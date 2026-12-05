@@ -209,7 +209,7 @@ def _run_durable_inputs(inputs, *, through, limit, log, discover=None, **pipelin
                     conn.execute("UPDATE queue_requests SET status='running' WHERE id=?", (request['id'],))
                 try:
                     found = discover([current['company']])
-                    failed = not found or all(getattr(r, 'note', '') and not r.listings for r in found)
+                    failed = not found or any(not getattr(r,'enumeration_complete',True) for r in found) or all(getattr(r, 'note', '') and not r.listings for r in found)
                     note = '; '.join(str(getattr(r, 'note', '') or f"{r.listings} listings")[:200] for r in found) or 'discovery returned nothing'
                 except Exception as exc:
                     failed, note = True, f'{type(exc).__name__}: {str(exc)[:160]}'

@@ -676,7 +676,7 @@ def process(settings, *, through: str = "apply", limit: int = 5, browser_mode: s
                         conn.execute("UPDATE queue_requests SET status='running',note='looking up its roles' WHERE id=? AND status='pending'",(row['id'],))
                     try:
                         found = discover([row["company"]])
-                        failed = not found or all(getattr(r, "note", "") and not r.listings for r in found)
+                        failed = not found or any(not getattr(r,'enumeration_complete',True) for r in found) or all(getattr(r, "note", "") and not r.listings for r in found)
                         note = "; ".join(
                             f"discovery: {r.note[:160]}" if getattr(r, "note", "") and not r.listings else
                             f"{r.counts.get('queued', 0)} queued, {r.counts.get('needs_review', 0)} to review, {r.listings} listings"

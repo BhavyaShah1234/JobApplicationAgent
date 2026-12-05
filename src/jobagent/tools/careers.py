@@ -95,6 +95,190 @@ def scan_for_board(markup: str, base: str) -> dict | None:
     return None
 
 
+
+CATALOG_TEXT = re.compile(
+    r"(?i)^\s*(?:(?:search|view|see|browse|explore|find)(?:\s+(?:all|our|open|current|available))*\s+"
+    r"(?:jobs|positions|openings|opportunities|roles)|job search|open (?:positions|roles|jobs)|current openings)\s*[»→>›]?\s*$"
+)
+DETAIL_PATH = re.compile(r"(?i)/(?:jobs?|positions?|openings?|requisitions?)/[^/?#]+")
+CARD_CLASS = re.compile(r"(?i)^(?:job|posting|job[-_]?(?:card|listing|result|item)|posting[-_]?(?:card|item))$")
+APPLY_TEXT = re.compile(r"(?i)^\s*apply(?:\s+(?:now|for (?:this|the) (?:job|position|role)))?\s*$")
+
+
+def _same_origin_link(value: str, base: str) -> str | None:
+    """Return a credential-free HTTP(S) link on the already selected official origin."""
+    url = urljoin(base, value)
+    p, origin = urlparse(url), urlparse(base)
+    if p.scheme not in ('http', 'https') or p.username or p.password or not p.hostname:
+        return None
+    if (p.scheme, p.netloc.lower()) != (origin.scheme, origin.netloc.lower()):
+        return None
+    return p._replace(fragment='').geturl()
+
+
+def _catalog_candidates(markup: str, base: str) -> list[str]:
+    try:
+        doc = lh.fromstring(markup)
+    except (ValueError, lh.etree.ParserError):
+        return []
+    out = []
+    for anchor in doc.xpath('//a[@href]'):
+        text = ' '.join(anchor.text_content().split()) or anchor.get('aria-label', '')
+        if CATALOG_TEXT.fullmatch(text) and (url := _same_origin_link(anchor.get('href'), base)):
+            if url not in out:
+                out.append(url)
+    return out
+
+
+def _strong_detail_links(markup: str, base: str) -> list[str]:
+    """Accept a job-shaped link only inside an actual job card, never a news slug."""
+    try:
+        doc = lh.fromstring(markup)
+    except (ValueError, lh.etree.ParserError):
+        return []
+    out = []
+    for anchor in doc.xpath('//a[@href]'):
+        url = _same_origin_link(anchor.get('href'), base)
+        if not url or not DETAIL_PATH.search(urlparse(url).path):
+            continue
+        for depth, ancestor in enumerate(anchor.iterancestors()):
+            if depth > 4:
+                break
+            classes = ancestor.get('class', '').split()
+            if any(CARD_CLASS.fullmatch(token) for token in classes):
+                # One card may repeat a location/title link, but must identify
+                # exactly one distinct job. A whole jobs container is not a card.
+                links = {_same_origin_link(a.get('href'), base) for a in ancestor.xpath('.//a[@href]')
+                         if DETAIL_PATH.search(urlparse(urljoin(base, a.get('href'))).path)}
+                if links == {url} and url not in out:
+                    out.append(url)
+                break
+    return out
+
+
+def _grounded_apply_board(markup: str, base: str) -> dict | None:
+    """Read ATS identity from an official job's Apply link or JobPosting metadata."""
+    try:
+        doc = lh.fromstring(markup)
+    except (ValueError, lh.etree.ParserError):
+        return None
+    for anchor in doc.xpath('//a[@href]'):
+        text = ' '.join(anchor.text_content().split()) or anchor.get('aria-label', '')
+        url = urljoin(base, anchor.get('href'))
+        p = urlparse(url)
+        if APPLY_TEXT.fullmatch(text) and p.scheme in ('http', 'https') and not p.username and not p.password:
+            if board := board_of(url):
+                return board
+
+    def postings(value):
+        if isinstance(value, list):
+            for child in value:
+                yield from postings(child)
+        elif isinstance(value, dict):
+            types = value.get('@type', [])
+            if types == 'JobPosting' or isinstance(types, list) and 'JobPosting' in types:
+                yield value
+            yield from postings(value.get('@graph', []))
+
+    for script in doc.xpath('//script[@type="application/ld+json"]'):
+        try:
+            data = json.loads(script.text or '')
+        except (ValueError, TypeError):
+            continue
+        for posting in postings(data):
+            candidates = [posting.get('url')]
+            actions = posting.get('potentialAction') or []
+            if isinstance(actions, dict):
+                actions = [actions]
+            if isinstance(actions, list):
+                for action in actions:
+                    if not isinstance(action, dict) or action.get('@type') != 'ApplyAction':
+                        continue
+                    target = action.get('target')
+                    candidates.append(target.get('urlTemplate') if isinstance(target, dict) else target)
+            for value in candidates:
+                if not isinstance(value, str):
+                    continue
+                url = urljoin(base, value)
+                p = urlparse(url)
+                if p.scheme in ('http', 'https') and not p.username and not p.password and (board := board_of(url)):
+                    return board
+    return None
+
+
+def follow_official_catalog(markup: str, base: str, *, get=None, render=None, render_already_used: bool = False) -> dict:
+    """Follow bounded official catalog/detail links to a grounded public ATS board.
+
+    Args:
+        markup: Already fetched official careers-page HTML.
+        base: Its final official URL.
+        get: Optional HTTP stand-in returning final URL, HTML, status and refusal.
+        render: Optional catalog renderer; called at most once when cards are absent.
+        render_already_used: The legacy empty-root fallback consumed the browser budget.
+
+    Returns:
+        Board or catalog URL, refusal/completeness state and the observed chain.
+        DOM-only catalogs never establish complete enumeration here.
+    """
+    get, render = get or _get, render or _browser_html
+    chain = [{'kind': 'careers', 'url': base}]
+    visited = {base}
+    result = {'url': base, 'board': None, 'blocked': False, 'enumeration_complete': False,
+              'resolution_chain': chain, 'catalog_probe_complete': False}
+    targets = _catalog_candidates(markup, base)
+    is_catalog = bool(_strong_detail_links(markup, base)) or base in targets or bool(
+        re.search(r'(?i)/(?:job[-_]search|search[-_]jobs|jobs|positions|openings)(?:[-_/]|$)', urlparse(base).path))
+    candidates = ([(base, markup)] if is_catalog else []) + [(url, None) for url in targets[:2] if url != base]
+    rendered = render_already_used
+    detail_used = False
+    fetched_catalogs = 0
+    for target, initial_content in candidates:
+        if initial_content is not None:
+            catalog, content = target, initial_content
+        else:
+            if target in visited or fetched_catalogs >= 2:
+                continue
+            fetched_catalogs += 1
+            visited.add(target)
+            final, content, status, blocked = get(target)
+            chain.append({'kind': 'catalog', 'url': target, 'final_url': final, 'status': status})
+            if blocked or status in (401, 403, 429) or CHALLENGE.search(content[:6000]):
+                return {**result, 'blocked': True, 'url': final or target}
+            if status < 200 or status >= 400:
+                continue
+            if board := board_of(final):
+                return {**result, 'url': final, 'board': board, 'catalog_probe_complete': True}
+            if not _same_origin_link(final, base):
+                continue
+            catalog = final
+            visited.add(final)
+        result['url'] = catalog
+        details = _strong_detail_links(content, catalog)
+        if not details and not rendered:
+            rendered = True
+            content = render(catalog) or ''
+            chain.append({'kind': 'catalog_render', 'url': catalog})
+            if CHALLENGE.search(content[:6000]):
+                return {**result, 'blocked': True}
+            if board := scan_for_board(content,catalog):
+                return {**result,'board':board,'catalog_probe_complete':True}
+            details = _strong_detail_links(content, catalog)
+        for detail in details:
+            if detail in visited or detail_used:
+                continue
+            detail_used = True
+            visited.add(detail)
+            final, content, status, blocked = get(detail)
+            chain.append({'kind': 'job_detail', 'url': detail, 'final_url': final, 'status': status})
+            if blocked or status in (401, 403, 429) or CHALLENGE.search(content[:6000]):
+                return {**result, 'blocked': True}
+            if not 200 <= status < 400:
+                continue
+            board = board_of(final) or (_grounded_apply_board(content, final) if _same_origin_link(final, base) else None)
+            if board:
+                return {**result, 'board': board, 'catalog_probe_complete': True}
+    return result
+
 def _words(company: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]{3,}", company.lower()) if w not in {"inc", "llc", "corp", "the", "company",
                                                                                   "corporation", "ltd", "llp", "group"}}
@@ -304,7 +488,8 @@ def cached(company: str) -> dict | None:
         data = json.loads(p.read_text())
         # Older misses on UKG/KPMG predate their adapters. Refresh those unknown boards once.
         board=data.get('board') or {}
-        current=(data.get('resolver_version',0)>=3 or bool(board and board.get('family')!='greenhouse'))
+        version=data.get('resolver_version',0)
+        current=(version>=4 or bool(version>=3 and board) or bool(board and board.get('family')!='greenhouse'))
         current=current and ('active' not in board or board['active'] is True)
         if current and datetime.now(UTC) - datetime.fromisoformat(data["resolved_at"]) < TTL:
             return data
@@ -329,6 +514,25 @@ def llm_pick(company: str, hits: list[dict]):
         f"Which result is the official careers or jobs page of {company} (its own site or its applicant-tracking "
         f"board), not a job aggregator or news page?\n{text}")])
     return hits[out.index - 1] if 0 < out.index <= len(hits) else None
+
+
+def _owned_model_destination(url, company, website=None):
+    """A model-selected path mentioning the company does not prove site ownership."""
+    from jobagent import db
+    from jobagent.tools.jobqueue import employer_key
+    p=urlparse(url)
+    if p.scheme not in ('http','https') or not p.hostname or p.username or p.password or AGGREGATORS.search(p.hostname):
+        return False
+    brand=re.sub(r'[^a-z0-9]','',employer_key(company))
+    words=_words(company)-{'systems','solutions','services','technology','technologies','global','group'}
+    if board:=board_of(url):
+        token=re.sub(r'[^a-z0-9]','',board['token'].split('/')[0].lower())
+        return token==brand or token in words
+    domain=db.registrable_domain(p.hostname)
+    if website and domain==db.registrable_domain(urlparse(website).hostname or ''):
+        return True
+    stem=domain.split('.')[0].lower()
+    return stem==brand or stem in words or any(stem==word+suffix for word in words for suffix in ('jobs','careers'))
 
 
 def resolve(company: str, website: str | None = None, log=print, refresh: bool = False, search=None,
@@ -361,33 +565,55 @@ def resolve(company: str, website: str | None = None, log=print, refresh: bool =
     if not found and hits and pick_llm is not None:
         try:
             if pick := pick_llm(company, hits):
+                if not _owned_model_destination(pick.get('href',''),company,website):
+                    log(f'careers: {company}: model-selected source rejected; company ownership is unverified')
+                    return {'company':company,'url':pick.get('href',''),'how':'llm (rejected: ownership unverified)',
+                            'board':None,'blocked':True,'reason':'model-selected careers source is not verified as company-owned',
+                            'resolver_version':4,'resolved_at':datetime.now(UTC).isoformat(timespec='seconds')}
                 found, how = {"url": pick["href"], "title": pick.get("title", "")}, "llm (flagged: check it)"
                 log(f"careers: {company}: chosen by the model, please check: {found['url']}")
         except Exception as e:
             log(f"careers: {company}: model pick failed ({type(e).__name__})")
-    result = {"company": company, "url": "", "how": "none", "board": None, "blocked": False, "resolver_version": 3,
+    result = {"company": company, "url": "", "how": "none", "board": None, "blocked": False, "resolver_version": 4,
               "resolved_at": datetime.now(UTC).isoformat(timespec="seconds")}
     probe_issues: list[str] = []
     if found:
         final, markup, status, blocked = _get(found["url"])
+        result.update(original_careers_url=found['url'], url=final if status and status < 400 else found['url'], how=how,
+                      resolution_chain=[{'kind': 'careers', 'url': found['url'], 'final_url': final, 'status': status}])
+        # Retain trusted board resolution behaviour; refusal handling inside the
+        # new catalog traversal never triggers extra probes or alternate routes.
         board = board_of(final) or (scan_for_board(markup, final) if markup else None)
-        if not board and not markup:  # a JavaScript shell with no links in the plain response
-            board = scan_for_board(_browser_html(found["url"]), found["url"])
-        result.update(url=final if status and status < 400 else found["url"], how=how, board=board,
-                      blocked=bool(blocked and not board))
-        if not result["board"]:
+        refused = blocked or status in (401, 403, 429) or bool(CHALLENGE.search(markup[:6000]))
+        result.update(board=board, blocked=bool(refused and not board))
+        root_rendered = False
+        if not board and not markup and not result['blocked']:
+            # Preserve the existing empty-response JS fallback, but share its
+            # browser budget with catalog traversal rather than rendering twice.
+            root_rendered = True
+            markup = _browser_html(found['url'])
+            result['resolution_chain'].append({'kind': 'careers_render', 'url': found['url']})
+            result['board'] = scan_for_board(markup, final)
+            if not result['board'] and CHALLENGE.search(markup[:6000]):
+                result['blocked'] = True
+        if not result['board'] and not result['blocked'] and 200 <= status < 400:
+            followed = follow_official_catalog(markup, final, render_already_used=root_rendered)
+            result.update(url=followed['url'], board=followed['board'], blocked=followed['blocked'],
+                          resolution_chain=result['resolution_chain'] + followed['resolution_chain'][1:],
+                          catalog_probe_complete=followed['catalog_probe_complete'])
+        if not result["board"] and not result['blocked']:
             result["board"] = guess_active_board(company, website or found["url"], issues=probe_issues)
             if result["board"] and result["board"].get("active") is True:
                 log(f"careers: {company}: active {result['board']['family']} board guessed from the company name; "
                     "verified against its public postings and employer name")
-            result["blocked"] = bool(blocked and not result["board"])
         if blocked and not result["board"]:
             log(f"careers: {company}: {found['url']} answered with a bot check or refusal; open it yourself")
     for issue in probe_issues:
         log(f"careers: {company}: {issue}; provisional lookup will not be cached")
     board = result.get("board") or {}
     provisional = bool(probe_issues) or ("active" in board and board["active"] is not True)
-    if result["url"] and not provisional:
+    result['enumeration_complete'] = False  # resolution alone never enumerates a board
+    if result["url"] and result.get('board') and not result['blocked'] and not provisional:
         p = _cache_path(company)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(result, indent=2))

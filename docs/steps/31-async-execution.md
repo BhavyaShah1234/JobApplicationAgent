@@ -5,7 +5,7 @@ latest plan: CSV files are temporary import inputs, never a third queue. The
 company/opening prerequisite must pass Single-mode acceptance before implementation
 of the three additional execution modes begins.
 
-Current offline validation passed **4,169 fast-tier tests in 144.44 s** (151.55 s
+Current offline validation passed **4,222 fast-tier tests in 149.80 s** (155.26 s
 wall time, memory-backed temporary test files; browser/simulation tests excluded
 and the known docstring audit checked separately). An earlier disk-backed queue
 integration snapshot passed **351 tests in 719.27 s**. The current frontend passed
@@ -16,6 +16,31 @@ release suite or live portal acceptance. Installed-image verification, live
 ten-company discovery and two review-stage applications remain pending.
 Multi-container, Multi-phase and Hybrid are **not implemented or ready for use**.
 Do not infer readiness from the diagram or planned flags below.
+
+### Live prerequisite counterevidence (5 December)
+
+The first four-file/ten-company cohort imported correctly but **failed live
+acceptance**: its normal queue command finished in 418.36 s with exit 1. MongoDB
+returned 432 listings and seven matches; Coram returned 37 listings and zero
+matches. Generic career pages were incorrectly treated as complete catalogs,
+including an external news link ending in a year. A model fallback also selected
+an unverified encyclopedia page. Intel and Workday catalog requests returned 429,
+and their ordinary public-browser attempts did not produce the expected response.
+Those restrictions are not passed or retried by changing identity.
+
+The next candidate follows bounded official catalog/detail links, rejects
+unverified model destinations and article/location-only false positives, and
+propagates explicit enumeration completeness to both queue entry points. Empty
+verified feeds remain distinct from unsupported, truncated or provisional results.
+Focused discovery checks passed 99 tests; the final local-browser scope passed
+11 tests. The current fast-tier result above includes the additional source guards.
+The earlier installed image proved queue controls, not these later discovery fixes.
+
+A second four-file cohort uses ten different canonical contact-company items:
+Veeva Systems; MongoDB and Coram.ai; Carvana, DoorDash and Dropbox; Zoox, Pure
+Storage, Samsara and Roku. Actual provider coverage remains to be verified by the
+native agent. This is a functional prerequisite, separate from the later fixed
+five-portal timing comparison. The first cohort and its failures remain evidence.
 
 ## 1. Owner's execution diagram
 

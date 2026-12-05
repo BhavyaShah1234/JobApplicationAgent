@@ -123,11 +123,25 @@ def test_real_browser_reads_its_own_filtered_pages_or_stops(status, remaining_to
             else:
                 rows = collect_workday(careers, 'Acme', ['Software Engineer'], context_factory=factory, log=lambda _: None)
                 assert len(rows) == 41 and len({x.url for x in rows}) == 41
+                assert rows.complete is True
                 assert [r['offset'] for r in requests] == [0, 20, 40]
                 assert all(r['appliedFacets'] == {'locations': ['a', 'b'], 'jobFamilyGroup': ['sw']} for r in requests)
                 assert all(r['searchText'] == '' for r in requests)
         finally:
             browser.close()
+
+
+def test_browser_empty_page_with_remaining_total_is_not_complete(monkeypatch):
+    from jobagent.tools import listings_browser as B
+    response=SimpleNamespace(status=200,json=lambda:{'total':10,'jobPostings':[]})
+    monkeypatch.setattr(B,'_navigate_json',lambda *args:response)
+    monkeypatch.setattr('jobagent.tools.hitl.open_hitl',lambda *args:object())
+    @contextmanager
+    def factory():
+        yield SimpleNamespace(pages=[object()])
+    careers={'url':'https://acme.wd5.myworkdayjobs.com/en-US/Careers','board':{'family':'workday','token':'acme/wd5/Careers'}}
+    rows=B.collect_workday(careers,'Acme',['Engineer'],context_factory=factory,log=lambda _:None)
+    assert not rows and not rows.complete and 'total' in rows.note
 
 
 def test_location_detail_refusal_uses_the_same_postings_public_detail(monkeypatch):

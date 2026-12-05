@@ -115,6 +115,7 @@ def collect_workday(careers, company, queries=None, log=print, *, context_factor
     searches, facets = L.workday_searches(base, queries)
     endpoint = 'https://' + host + '/wday/cxs/' + tenant + '/' + site + '/jobs'
     found, seen = [], set()
+    complete, notes = True, []
     with (context_factory or persistent_context)() as ctx:
         page = ctx.pages[0]
         controller = challenge.Controller(open_hitl(log), log=log)
@@ -137,10 +138,15 @@ def collect_workday(careers, company, queries=None, log=print, *, context_factor
                         seen.add(item.url)
                         found.append(item)
                 log(f'listings: {company}: Chrome search {query!r}, page {page_number + 1}: {len(rows)} listings')
-                if len(rows) < 20 or isinstance(total, int) and (page_number + 1) * 20 >= total:
+                if len(rows) < 20:
+                    if isinstance(total,int) and page_number*20+len(rows)<total:
+                        complete=False;notes.append('browser listing rows did not exhaust the reported total')
+                    break
+                if isinstance(total, int) and (page_number + 1) * 20 >= total:
                     break
                 if page_number + 1 == L.WORKDAY_PAGES:
                     log(f'listings: {company}: browser page budget reached; additional matches were not read')
+                    complete=False;notes.append('browser page budget reached; additional matches were not read')
                     break
                 # Dismiss only the normal optional-cookie choice, never a security control.
                 decline = page.get_by_role('button', name=re.compile(r'^decline(?: optional cookies)?$', re.I))
@@ -149,6 +155,7 @@ def collect_workday(careers, company, queries=None, log=print, *, context_factor
                 next_page = page.get_by_role('button', name=re.compile(r'^next(?: page)?$', re.I))
                 if next_page.count() != 1 or not next_page.is_enabled():
                     log(f'listings: {company}: more results exist but no usable Next control was found; collection is partial')
+                    complete=False;notes.append('more results exist but no usable Next control was found')
                     break
                 try:
                     with page.expect_response(lambda r: _request_matches(r, endpoint, query, facets, (page_number + 1) * 20), timeout=20000) as pending:
@@ -157,4 +164,4 @@ def collect_workday(careers, company, queries=None, log=print, *, context_factor
                 except PlaywrightTimeout as exc:
                     raise L.Blocked('Workday pagination did not return the requested filtered page') from exc
                 page.wait_for_timeout(int(L.PAUSE_S * 1000))
-    return found
+    return L.Collection(found,complete=complete,note='; '.join(dict.fromkeys(notes)))
