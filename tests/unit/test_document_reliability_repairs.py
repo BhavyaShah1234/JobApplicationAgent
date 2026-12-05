@@ -147,6 +147,58 @@ def test_adjudicator_cannot_use_permission_as_evidence_that_a_tagged_estimate_is
     assert R.adjudicate(ctx,f,[finding])==[] and calls==[True]
 
 
+@pytest.mark.parametrize('assumption', [
+    'The role may not typically involve global IT infrastructure projects.',
+    'The role may not align with IT support responsibilities.',
+])
+def test_job_family_assumptions_cannot_be_confirmed_as_source_conflicts(tmp_path,monkeypatch,assumption):
+    from jobagent.tools import document_review as R,incremental_documents as I
+    ctx=context(tmp_path);f=current()
+    finding=M.Finding(agent='experience',severity='error',claim_quote=f.roles[0].bullets[0].text,
+                      issue=assumption)
+    monkeypatch.setattr(I,'review_model',lambda *args,**kwargs:object())
+    def invoke(model,schema,messages,**kwargs):
+        value={'finding':0,'claim_id':'experience','source_id':'role:0','status':'confirmed','reason':assumption}
+        with pytest.raises(ValueError,match='not an exclusive job-family taxonomy'):
+            schema.model_validate({'verdicts':[value]})
+        value.update(status='rejected',reason='The original title does not rule out this kind of technical work.')
+        return schema.model_validate({'verdicts':[value]})
+    monkeypatch.setattr(R.llm,'structured_invoke',invoke)
+    assert R.adjudicate(ctx,f,[finding])==[]
+
+
+def test_actual_site_conflict_preserves_its_quote_and_exact_repair_target(tmp_path,monkeypatch):
+    from jobagent.tools import document_review as R,incremental_documents as I
+    ctx=context(tmp_path);f=current()
+    f.roles[0].bullets[1].text='Provided Python service desk support for the Horsens site.'
+    quote=f.roles[0].bullets[1].text
+    finding=M.Finding(agent='experience',severity='error',claim_quote=quote,
+                      issue='The target employer site was copied into the previous employer accomplishment.')
+    monkeypatch.setattr(I,'review_model',lambda *args,**kwargs:object())
+    def invoke(model,schema,messages,**kwargs):
+        return schema.model_validate({'verdicts':[{'finding':0,'claim_id':'experience','source_id':'role:0',
+            'status':'confirmed','reason':'The protected role source identifies another employer and site.'}]})
+    monkeypatch.setattr(R.llm,'structured_invoke',invoke)
+    kept=R.adjudicate(ctx,f,[finding])
+    assert len(kept)==1 and kept[0].severity=='error' and kept[0].claim_quote==quote
+    task=M._finding_task(f,kept[0])
+    assert task.startswith('role_0 bullet 2 ') and quote in task
+    f.roles[0].bullets[0].text=quote
+    assert not M._finding_task(f,kept[0]).startswith('role_'), 'Ambiguous quotes must not invent a target'
+
+
+def test_layout_passes_bound_semantic_target_to_the_repair_agent(tmp_path,monkeypatch):
+    ctx=context(tmp_path);f=current();quote=f.roles[0].bullets[1].text
+    finding=M.Finding(agent='experience',severity='error',claim_quote=quote,issue='A concrete source conflict.')
+    monkeypatch.setattr(M,'render',lambda state:(state['f'],'draft',[],1,''))
+    monkeypatch.setattr(M.layout,'check',lambda _:M.layout.Layout(pages=1,free_pt=0))
+    monkeypatch.setattr(M.layout,'review',lambda *args,**kwargs:[])
+    monkeypatch.setattr(M,'_reviewed_content',lambda *args:{'content_findings':[finding],
+                         'semantic_hard':['A concrete source conflict.'],'content_error':''})
+    result=M.check_layout({'ctx':ctx,'f':f})
+    assert any(task.startswith('role_0 bullet 2 ') and quote in task for task in result['tasks']['experience'])
+
+
 def test_default_missing_coverage_uses_a_patch_that_updates_duty_references(tmp_path,monkeypatch):
     ctx=context(tmp_path);f=current();captured=[]
     monkeypatch.setattr(T,'facts_block',lambda:'Owner policy')

@@ -982,6 +982,28 @@ def render(state: State) -> tuple[T.Filled, str, list[str], int, str]:
     return plan_space(state["ctx"], state["f"])
 
 
+def _finding_task(filled, finding) -> str:
+    """Bind a semantic repair to its unique currently displayed bullet.
+
+    Args:
+        filled: Exact resume version reviewed by the critic and adjudicator.
+        finding: Retained semantic error with its original accused quote.
+
+    Returns:
+        An explicit role/bullet task when unambiguous, otherwise the issue and
+        quote without inventing a target. Other sections retain their context.
+    """
+    quote = getattr(finding, 'claim_quote', '')
+    if finding.agent == 'experience' and quote:
+        matches = [(role.role, number) for role in filled.roles
+                   for number, bullet in enumerate(role.bullets, 1)
+                   if _review_quote(quote) in _review_quote(bullet.text)]
+        if len(matches) == 1:
+            role, number = matches[0]
+            return f'role_{role} bullet {number} ("{quote}"): {finding.issue}'
+    return finding.issue + (f' Accused claim: {quote}' if quote else '')
+
+
 def check_layout(state: State) -> dict:
     """Validator: checks the resume against the known failure list (one page, bullet rules, JD coverage, page filled,
     template bullets and skills used where they fit, enough full projects, no empty skills line), then the rendered
@@ -1091,7 +1113,7 @@ def check_layout(state: State) -> dict:
         if fd.severity == "suggestion":
             log(f"content review suggestion (no automatic rewrite): {fd.issue}")
         elif fd.agent != "skills":
-            tasks[fd.agent].append(fd.issue)
+            tasks[fd.agent].append(_finding_task(f, fd))
     visual_report = dict(state.get('visual_review') or {})
     if pages == 1 and not err and not state.get("reviewed"):
         # Vision runs once per cycle; semantic findings above are bound to each

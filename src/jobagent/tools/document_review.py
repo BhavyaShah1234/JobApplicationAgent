@@ -24,6 +24,9 @@ class ReviewVerdict(BaseModel):
 _DISPLAYED = r'(?:description|paragraph|text|claim|bullet|project|summary|draft|resume|entry)'
 _STATES = r'(?:mention|claim|state|say|show|describ|report|cit|assert|includ|present|contain|credit|attribut)\w*'
 _SOURCE_SUBJECT = re.compile(r"(?i)(?:source|repositor\w*|readme|benchmark|evidence|documents?|card)\W*(?:'s|s)?\W*[^.;]{0,25}$")
+_ROLE_ASSUMPTION = re.compile(
+    r'(?i)\b(?:may|might|would|does|do)\s+not\s+(?:typically|usually|normally)\s+(?:involve|include|entail)\b|'
+    r'\b(?:may|might)\s+not\s+align\s+with\b[^.;]{0,100}\b(?:responsibilities|duties|tasks)\b')
 
 
 def reason_blames_page_for(reason, absent):
@@ -199,6 +202,12 @@ def adjudicate(ctx, filled, findings):
             raise ValueError('Adjudicate every proposed error exactly once')
         for decision in result.verdicts:
             finding = errors[decision.finding]
+            if (finding.agent == 'experience' and decision.status != 'rejected'
+                    and _ROLE_ASSUMPTION.search(decision.reason)):
+                raise ValueError('A job title is not an exclusive job-family taxonomy. A role that may not '
+                                 'typically involve a duty is an assumption, not a factual contradiction. '
+                                 'Reject that objection, or identify a separate concrete source conflict '
+                                 'without relying on typical duties. Actual employer/site/date conflicts remain errors.')
             if decision.claim_id not in sections or sections[decision.claim_id] != finding.agent:
                 raise ValueError('A verdict cannot move the finding to another displayed section')
             if finding.claim_quote:
@@ -295,7 +304,8 @@ def adjudicate(ctx, filled, findings):
             source_concern = decision.claim_id.startswith('role-header:')
             prefix = 'Source input advisory' if source_concern else decision.status
             kept.append(M.Finding(agent=finding.agent, severity='suggestion' if source_concern else 'error',
-                issue=f'{prefix}: {finding.issue} Evidence {decision.source_id}: {decision.reason}'[:400]))
+                issue=f'{prefix}: {finding.issue} Evidence {decision.source_id}: {decision.reason}'[:400],
+                claim_quote=finding.claim_quote))
     for decision in result.verdicts:
         if decision.status == 'rejected':      # the rejected text is what lets a later audit tell a wrong critic from a wrong adjudicator
             ctx['log'](f'  content adjudication rejected [{errors[decision.finding].agent}] {errors[decision.finding].issue[:160]!r} '
