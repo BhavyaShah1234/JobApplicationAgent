@@ -1,0 +1,246 @@
+"""Regressions for observed document failures, with no live model requests."""
+import hashlib
+import json
+from types import SimpleNamespace as NS
+
+import pytest
+from pydantic import ValidationError
+
+from jobagent.config import get_settings
+from jobagent.state import JobDescription
+from jobagent.steps import multi_agent as M
+from jobagent.tools import projects as P, tailor as T, documents as D, cover_letter as C
+from test_tailor import TEX
+
+
+@pytest.mark.parametrize('condition', [
+    'Exhibit regular, reliable, punctual, and predictable attendance.',
+    'Must wear safety toe shoes, safety goggles, and hearing protection in production areas.',
+    "Must follow and comply with Plant's Dress and Hygiene Code (SOI).",
+    'Must follow and comply with all Company and Plant policies, procedures, rules and State and Federal laws.',
+    "Able to comply with the company's safety policy at all times.",
+    "Able to comply with the company's quality policy at all times.",
+    'Comfortable working in ISO 5 clean rooms and gowning.',
+])
+def test_working_conditions_remain_in_the_jd_without_becoming_past_achievements(condition):
+    duty='Design and validate Python inspection systems.'
+    jd=JobDescription(title='Engineer',company='Acme',responsibilities=[condition,duty],
+                      preferred_qualifications=['Experience with OpenCV.'])
+    before=jd.model_dump_json()
+    items=T.jd_items(jd)
+    assert [text for _,text,_ in items]==[duty,'Experience with OpenCV.']
+    assert all(need=='REQUIRED' for _,_,need in items)
+    assert jd.model_dump_json()==before
+
+
+@pytest.mark.parametrize('duty', [
+    'Evaluate and maintain proper machine safeties to protect employees operating automation.',
+    'Design safety interlocks and validate GMP processes.',
+    'Must wear safety glasses while troubleshooting PLC control systems.',
+    'Exhibit regular attendance and maintain automation systems.',
+    'Implement attendance tracking software using Python.',
+    'Follow security protocols and configure Azure network access.',
+])
+def test_mixed_conditions_and_real_technical_safety_work_are_not_dropped(duty):
+    jd=JobDescription(title='Engineer',company='Acme',responsibilities=[duty])
+    assert [text for _,text,_ in T.jd_items(jd)]==[duty]
+
+
+def current():
+    return T.Filled(summary='Data Engineer building Python services and reliable automated data pipelines.',
+        roles=[T.FillRole(role=0,bullets=[
+            T.FillBullet(text='Built Python services, reducing failed requests by 20%.',duties=[0]),
+            T.FillBullet(text='Validated OpenCV inputs to prevent malformed images.',duties=[]),
+            T.FillBullet(text='Automated PostgreSQL checks to prevent duplicate records.',duties=[])])],
+        skills=[T.SkillLine(category='Languages',terms=['Python']),T.SkillLine(category='Vision',terms=['OpenCV']),
+                T.SkillLine(category='Databases',terms=['PostgreSQL'])],notes='')
+
+
+def context(tmp_path):
+    return {'job_dir':tmp_path,'r':T.parse(TEX),'jd':JobDescription(title='Data Engineer',company='Acme',
+        responsibilities=['Build Python services.','Validate OpenCV images.']),
+        'company':'Company evidence','models':{name:'fixture' for name in M.DEFAULT_MODELS},'log':lambda _:None}
+
+
+def test_default_missing_coverage_uses_a_patch_that_updates_duty_references(tmp_path,monkeypatch):
+    ctx=context(tmp_path);f=current();captured=[]
+    monkeypatch.setattr(T,'facts_block',lambda:'Owner policy')
+    monkeypatch.setattr(M.llm,'writer',lambda *a,**kw:object())
+    def invoke(ctx,stage,model,schema,messages,**kw):
+        captured.append((schema,messages,kw))
+        return schema.model_validate({'fixes':[{'role':0,'bullet':2,
+            'text':f.roles[0].bullets[1].text,'duties':[1]}]})
+    monkeypatch.setattr(M,'_invoke',invoke)
+    _,out=M._run_agent(ctx,'experience',f,['REQUIRED JD item indices not covered by any NEW bullet: [1].'],'')
+    assert isinstance(out,M.IncrementalRepair)
+    assert 'current_coverage' in captured[0][1][-1].content
+    captured[0][2]['validator'](out)
+    updated=M._merge(ctx,f,{'experience':out})
+    assert updated.roles[0].bullets[1].duties==[1]
+    assert f.roles[0].bullets[1].duties==[]
+    assert T.fill_checks(ctx['r'],ctx['jd'],updated)[0]==[]
+
+
+def test_default_repair_stops_unchanged_content_but_allows_coverage_progress(tmp_path,monkeypatch):
+    ctx=context(tmp_path);f=current()
+    monkeypatch.setattr(M,'_run_agent',lambda *args:('experience',None))
+    result=M.edit_sections({'ctx':ctx,'f':f,'tasks':{'experience':['Fix required coverage']}})
+    assert result['layout_pass']==M.LAYOUT_PASSES
+    patch=M.IncrementalRepair(fixes=[M.IncrementalBulletFix(role=0,bullet=2,
+        text=f.roles[0].bullets[1].text,duties=[1])])
+    monkeypatch.setattr(M,'_run_agent',lambda *args:('experience',patch))
+    result=M.edit_sections({'ctx':ctx,'f':f,'tasks':{'experience':['Fix required coverage']}})
+    assert 'layout_pass' not in result
+    assert result['f'].roles[0].bullets[1].duties==[1]
+
+
+def card(name,title,summary):
+    return {'full_name':'me/'+name,'url':'https://github.com/me/'+name,'title':title,'summary':summary,
+            'readme':'','tech_stack':['Python'],'fields':['Software'],'owned':True,'kind':'application',
+            'substance':4,'results':[],'created_at':'2025-01-01T00:00:00Z'}
+
+
+def project_world(monkeypatch):
+    cards=[card('telemetry','Telemetry Service',
+        'The telemetry service uses Python to collect device messages and store them for later analysis. '
+        'It validates each incoming payload against the configured schema and rejects malformed events before storage. '
+        'A command line interface lets developers replay captured messages and investigate failures without connecting physical devices.'),
+        card('scheduler','Task Scheduler',
+        'The task scheduler uses Python to organize dependent background jobs and execute eligible work. '
+        'It records task state and error details so operators can identify failed work and restart a selected job. '
+        'A local command line interface exposes pending and completed jobs without requiring a separate web application.'),
+        card('tiny','Tiny Script','Prints hello.')]
+    refresh=[];invocations=[]
+    monkeypatch.setattr(P.repo_cards,'refresh',lambda *a,**kw:refresh.append(a[0]) or cards)
+    monkeypatch.setattr(P.repo_cards,'rank',lambda *a,**kw:[(1,c) for c in cards])
+    def invoke(*args,**kwargs):
+        invocations.append(args)
+        return P.Projects(projects=[P.ProjectPick(repo=c['full_name'],title=c['title'],stack=['Python'],
+               paragraph_sentences=[1]) for c in cards[:2]],notes='Source-grounded choices')
+    monkeypatch.setattr(P.llm,'structured_invoke',invoke)
+    return cards,refresh,invocations
+
+
+def test_usable_same_repo_fallback_avoids_repeated_impossible_sentence_requests(monkeypatch):
+    cards,refresh,calls=project_world(monkeypatch)
+    chosen=P.choose(NS(tex=''),JobDescription(title='Engineer',company='Acme'),object(),'me',log=lambda _:None)
+    assert len(calls)==1
+    assert 'me/tiny' not in calls[0][2][1].content
+    assert len(chosen.entries)==2
+    by_name={c['full_name']:c for c in cards}
+    assert all(P.bound_text(e.paragraph,by_name[e.repo]) is not None and len(e.paragraph)>=P.FULL_FLOOR
+               for e in chosen.entries)
+
+
+def test_repository_refresh_is_shared_only_within_this_account_and_generation(monkeypatch):
+    cards,refresh,calls=project_world(monkeypatch);sources={}
+    for _ in range(2):
+        P.choose(NS(tex=''),JobDescription(title='Engineer',company='Acme'),object(),'me',
+                 log=lambda _:None,source_cache=sources)
+    assert refresh==['me']
+    sources['user']='different-account'
+    P.choose(NS(tex=''),JobDescription(title='Engineer',company='Acme'),object(),'me',
+             log=lambda _:None,source_cache=sources)
+    assert refresh==['me','me']
+
+
+@pytest.mark.parametrize('terms',[[''],['Machine Learning']])
+def test_empty_rendered_skill_lines_fail_before_they_can_be_published(terms):
+    with pytest.raises(ValidationError,match='real rendered skills'):
+        T.SkillLine(category='Machine Learning',terms=terms)
+
+
+def test_document_roles_inherit_writer_without_using_unrelated_planner(monkeypatch):
+    from jobagent.config import Settings
+    settings=Settings(model_writer='writer-a',model_planner='planner-b',_env_file=None)
+    assert settings.document_reviewer=='writer-a'
+    settings.model_document_reviewer='review-c'
+    assert settings.document_reviewer=='review-c'
+    assert settings.repo_card_deadline_s>0
+
+
+def test_letter_cannot_be_rebound_to_a_different_resume_by_refresh(tmp_path,monkeypatch):
+    from test_documents import PDF,GOOD_RESUME,MET
+    monkeypatch.setattr(D,'_template_problem',lambda _: '')
+    for name,data in [('resume.pdf',PDF),('cover_letter.pdf',PDF),('resume.tex',b'old resume')]:
+        (tmp_path/name).write_bytes(data)
+    binding={'tex_sha256':hashlib.sha256(b'old resume').hexdigest(),'pdf_sha256':hashlib.sha256(PDF).hexdigest()}
+    kwargs=dict(resume=GOOD_RESUME,letter={'issues':[],'resume_binding':binding},ats=MET,policy='warn',target=90)
+    result=D.assess(tmp_path,**kwargs)
+    assert result['valid']
+    D.save(tmp_path,result)
+    (tmp_path/'resume.tex').write_text('changed resume')
+    monkeypatch.setattr(D,'resume_findings',lambda _: {'evidence':True,'reason':'','hard':[],'claims':[]})
+    result=D.refresh(tmp_path,'warn',90)
+    assert not result['valid']
+    assert any('different resume version' in x for x in result['blockers'])
+
+
+def test_changed_resume_during_letter_generation_removes_stale_letter(tmp_path,monkeypatch):
+    from test_generation_reliability import letter_world,letter
+    def compile_pdf(tex,directory,**kwargs):
+        (directory/'cover_letter.pdf').write_bytes(b'compiled')
+        (directory/'resume.tex').write_text('changed during generation')
+        return 1,''
+    letter_world(tmp_path,monkeypatch,[letter('Dear Team')],lambda *a,**kw:[],compile_pdf)
+    with pytest.raises(RuntimeError,match='source inputs changed'):
+        C.write(tmp_path,NS(),'',object(),rounds=1,log=lambda _:None)
+    assert not (tmp_path/'cover_letter.pdf').exists()
+
+
+def test_legacy_keeps_better_one_page_candidate_even_if_coverage_never_completes(tmp_path,monkeypatch):
+    from jobagent.steps import tailor as legacy
+    from jobagent.tools import skillgraph,layout
+    data=tmp_path/'data';state=tmp_path/'state';job=tmp_path/'job'
+    (data/'templates').mkdir(parents=True);(state/'companies').mkdir(parents=True);job.mkdir()
+    (data/'templates/resume.tex').write_text(TEX)
+    (state/'companies/acme.md').write_text('Company evidence')
+    jd=JobDescription(title='Data Engineer',company='Acme',responsibilities=['Build Python APIs.','Operate Kubernetes services.'])
+    (job/'jd.json').write_text(jd.model_dump_json())
+    monkeypatch.setattr(get_settings(),'data_dir',data);monkeypatch.setattr(get_settings(),'state_dir',state)
+    monkeypatch.setattr(P,'projects_span',lambda _:None)
+    monkeypatch.setattr(skillgraph,'for_tailor',lambda *a:{})
+    monkeypatch.setattr(skillgraph,'guard_resume',lambda *a:None)
+    monkeypatch.setattr(T.llm,'writer',lambda *a,**kw:object())
+    calls=[]
+    good=['Built Python APIs, reducing latency by 20%.','Validated Python payloads to prevent malformed requests.',
+          'Automated Python checks, reducing duplicate uploads by 10%.']
+    def invoke(model,schema,*args,**kwargs):
+        if schema is T.Repair:raise M.llm.StructuredError('No usable repair','content')
+        calls.append(1);texts=good if len(calls)==1 else ['Worked with Python services.']*3
+        return schema.model_validate({'summary':'Data Engineer with Python experience building reliable services.',
+            'role_0':[{'text':t,'duties':[0]} for t in texts],
+            'skills':[{'category':'Languages','terms':['Python']},{'category':'Containers','terms':['Kubernetes']},
+                      {'category':'Databases','terms':['PostgreSQL']}],'notes':''})
+    monkeypatch.setattr(T.llm,'structured_invoke',invoke)
+    def compile_pdf(tex,directory,**kw):
+        (directory/'resume.tex').write_text(tex);(directory/'resume.pdf').write_bytes(tex.encode())
+        (directory/'resume.layout.json').write_text('{"free_pt":5}')
+        return 1,''
+    monkeypatch.setattr(T,'compile_pdf',compile_pdf)
+    monkeypatch.setattr(layout,'check',lambda _:NS(issues=[],free_pt=5,short_skills=[]))
+    monkeypatch.setattr(layout,'review',lambda *a,**kw:[])
+    result=legacy.main(str(job),'acme',ats=False,letter=False,log=lambda _:None)
+    saved=T.Filled.model_validate_json((job/'filled.json').read_text())
+    assert len(calls)==5
+    assert [b.text for b in saved.roles[0].bullets]==good
+    assert result['uncovered']==[1]  # preserving a better draft must not fabricate success
+    assert (job/'resume.pdf').read_bytes()==(job/'resume.tex').read_bytes()
+
+
+def test_safe_owned_skill_allocation_is_not_blocked_by_unrelated_experience_findings(tmp_path,monkeypatch):
+    ctx=context(tmp_path);ctx['graph']={'owned':[{'skill':'Redis','via':'Databases','score':2}]}
+    f=current();f.roles[0].bullets[1].text='Used Python.';f.roles[0].bullets[2].text='Used PostgreSQL.'
+    lay=M.layout.Layout(pages=1,free_pt=0,short_skills=['Databases'],skill_fill={'Databases':.3})
+    monkeypatch.setattr(M,'render',lambda state:(state['f'],'draft',[],1,''))
+    monkeypatch.setattr(M.layout,'check',lambda _:lay)
+    monkeypatch.setattr(M.layout,'review',lambda *a,**kw:[])
+    monkeypatch.setattr(M,'_reviewed_content',lambda *a: {'content_findings':[],'semantic_hard':[],'content_error':''})
+    calls=[]
+    def allocate(state,f,tex,problems,pages,error,layout,attempt):
+        calls.append(attempt)
+        return f,tex,problems,pages,error,layout
+    monkeypatch.setattr(M,'_allocate_graph_skills',allocate)
+    result=M.check_layout({'ctx':ctx,'f':f})
+    assert result['tasks']['experience']
+    assert calls==[1]

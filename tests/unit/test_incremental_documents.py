@@ -221,6 +221,7 @@ def test_long_reasoner_reviews_dispatch_serially_while_other_reviews_remain_inde
     import threading,time
     from jobagent.steps import multi_agent as M
     from jobagent.tools import incremental_documents as I
+    monkeypatch.setattr(I.get_settings(),'model_document_reviewer',I.get_settings().model_planner)
     monkeypatch.setattr(M.T,'facts_block',lambda:'Owner policy')
     monkeypatch.setattr(I.llm,'writer',lambda *a,**kw:SimpleNamespace(model_name=kw['model']))
     lock=threading.Lock();active=0;peak=0;calls=[]
@@ -241,6 +242,7 @@ def test_long_reasoner_reviews_dispatch_serially_while_other_reviews_remain_inde
 def test_failed_review_cancels_queued_reasoner_calls_and_reports_the_actual_failed_section(tmp_path,monkeypatch):
     from jobagent.steps import multi_agent as M
     from jobagent.tools import incremental_documents as I
+    monkeypatch.setattr(I.get_settings(),'model_document_reviewer',I.get_settings().model_planner)
     monkeypatch.setattr(M.T,'facts_block',lambda:'Owner policy')
     monkeypatch.setattr(I.llm,'writer',lambda *a,**kw:SimpleNamespace(model_name=kw['model']))
     calls=[]
@@ -389,7 +391,7 @@ def test_summary_review_receives_current_date_and_target_company_context(tmp_pat
     assert json.loads(seen[1].content)['company_context']=='Beta builds robots.'
     assert json.loads(seen[1].content)['target_job_identity']=={'title':'Engineer','company':'Beta'}
     assert 'resume headline' in seen[0].content and 'not employment history' in seen[0].content
-    assert models['review:summary']==models['review:projects']==models['review:skills']==I.get_settings().model_planner
+    assert models['review:summary']==models['review:projects']==models['review:skills']==I.get_settings().document_reviewer
     assert models['review:experience']=='m'
 
 
@@ -665,10 +667,11 @@ def test_targeted_bullet_repair_uses_a_repair_budget_not_a_full_draft_budget(mon
     from jobagent.steps import multi_agent as M
     seen=[]
     monkeypatch.setattr(M.llm,'writer',lambda budget,**kwargs:seen.append(budget) or object())
-    monkeypatch.setattr(M.T,'build_repair_prompt',lambda *a:[])
+    monkeypatch.setattr(M.T,'build_repair_prompt',lambda *a,**kw:[])
     monkeypatch.setattr(M.llm,'structured_invoke',lambda *a,**kw:M.T.Repair.model_construct(fixes=[]))
-    ctx={'models':{'experience':'m'},'r':None,'jd':None,'log':lambda _:None}
-    M._run_agent(ctx,'experience',object(),['role_0 bullet 1 states no result'],'')
+    from jobagent.state import JobDescription
+    ctx={'models':{'experience':'m'},'r':None,'jd':JobDescription(title='Engineer',company='Acme'),'log':lambda _:None}
+    M._run_agent(ctx,'experience',SimpleNamespace(roles=[]),['role_0 bullet 1 states no result'],'')
     assert seen==[3000]
 
 

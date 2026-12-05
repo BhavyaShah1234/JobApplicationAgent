@@ -187,6 +187,13 @@ def assess(job_dir: Path, *, resume: dict, letter: dict | None, ats: dict, polic
         letter = {**letter, "issues": list(letter.get("issues", []))}
         if letter.get("header_matches_resume") is False:
             letter["issues"].append("the cover letter header differs from the resume")
+        binding = letter.get('resume_binding')
+        if binding is not None and (not isinstance(binding, dict) or
+                binding.get('tex_sha256') != _sha(job_dir/'resume.tex') or
+                binding.get('pdf_sha256') != _sha(job_dir/'resume.pdf')):
+            letter['issues'].append('the cover letter belongs to a different resume version; regenerate it')
+        if letter.get('valid') is False and not letter['issues']:
+            letter['issues'].append('the cover letter writer reported failed validation')
         l_valid = not lproblem and lpages == 1 and not letter.get("issues")
         if lproblem:
             blockers.append(f"cover letter: {lproblem}")
@@ -212,7 +219,8 @@ def assess(job_dir: Path, *, resume: dict, letter: dict | None, ats: dict, polic
                        "failure": resume.get("failure") or (rproblem if rproblem else None),
                        "build_failure": resume.get("failure")},
             "cover_letter": {"valid": bool(l_valid), "pages": lpages, "sha256": _sha(job_dir / "cover_letter.pdf"),
-                             "issues": list((letter or {}).get("issues", [])), "words": (letter or {}).get("words")},
+                             "issues": list((letter or {}).get("issues", [])), "words": (letter or {}).get("words"),
+                             "resume_binding": (letter or {}).get('resume_binding')},
             "ats": {"status": status, "average": ats.get("average"), "target": target, "complete": ats.get("complete", False),
                     "missing": list(ats.get("missing", [])), "policy": policy,
                     # the version this ATS result describes (a different PDF or job posting is a different result)
@@ -379,7 +387,8 @@ def refresh(job_dir: Path, policy: str, target: float, letter: dict | None = Non
         evidence_blockers.append(f"the hard and claims checks could not be re-run ({found['reason']}); earlier findings kept")
     if letter is None:
         had = old.get("cover_letter", {})
-        letter = {"issues": had.get("issues", []), "words": had.get("words")} if (job_dir / "cover_letter.pdf").exists() else None
+        letter = {"issues": had.get("issues", []), "words": had.get("words"),
+                  "resume_binding": had.get('resume_binding')} if (job_dir / "cover_letter.pdf").exists() else None
     new = assess(job_dir, resume={"produced": (job_dir / "resume.pdf").exists(), "hard_issues": hard, "claims_issues": claims,
                                   # Revalidation never invents new generation provenance or upgrades an old template.
                                   "template_sha256": old_resume.get("template_sha256"),

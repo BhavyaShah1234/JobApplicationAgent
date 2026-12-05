@@ -3,4 +3,7 @@
 # llm_max_retries: 4
 # llm_timeout_s: 120
 # llm_call_deadline_s: 180  # total for one structured call, including modes and retries
+# model_document_reviewer: ""  # empty inherits the document writer/router
+# model_repo_card: ""          # empty inherits model_writer
+# repo_card_deadline_s: 60      # optional repository analysis, per call
 # llm_structured_method: function_calling  # json_mode and json_schema remain available fallbacks

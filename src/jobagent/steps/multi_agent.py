@@ -474,8 +474,8 @@ def _invoke(ctx, stage, model, schema, messages, **kwargs):
 
 def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last: str) -> tuple[str, object]:
     """One section agent's call; returns (agent, output) or (agent, None) on failure."""
-    full_tasks=[t for t in tasks if not (ctx.get('incremental') and
-                t.startswith('REQUIRED JD item indices not covered by any NEW bullet:'))]
+    full_tasks=[t for t in tasks if not
+                t.startswith('REQUIRED JD item indices not covered by any NEW bullet:')]
     targeted = agent=='experience' and f is not None and not any(FULL_REWRITE.search(t) for t in full_tasks)
     model = llm.writer(3000 if targeted else (8000 if ctx.get('incremental') else 16000) if agent == "experience" else 4000 if agent == "projects" else 8000,
                        timeout=120 if targeted or agent == "projects" else 600, model=ctx["models"][agent])
@@ -514,28 +514,26 @@ def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last
         elif targeted:
             # targeted edit: only the bullets the validators named (a full rewrite moves every orphan word)
             msgs = T.build_repair_prompt(ctx["r"], ctx["jd"], f, tasks + ([f"LAST ROUND: {last}"] if last else []),
-                                        **({'section_coverage':True} if ctx.get('incremental') else {}))
-            if ctx.get('incremental'):
-                msgs.append(HumanMessage(json.dumps({
-                    'jd_items':[{'index':i,'text':text,'coverage_target':need}
-                                for i,(_,text,need) in enumerate(T.jd_items(ctx['jd']))],
-                    'current_coverage':[{'role':e.role,'bullet':i,'duties':b.duties}
-                                        for e in f.roles for i,b in enumerate(e.bullets,1)],
-                    'repair_rules':('Repair coverage gaps in suitable existing bullets, returning their resulting '
-                        'duties indices. An annotation-only change is allowed when the existing text already '
-                        'supports that JD item. Otherwise rewrite the text to support it. Preserve all previously '
-                        'covered indices across the section. For duplicate duties, change one to distinct relevant '
-                        'work rather than repeating the same duty with synonyms. Leave unrelated bullets alone. '
-                        'Prefer an annotation-only patch when the current NEW bullet already supports a missing item: '
-                        'copy its exact text and return the UNION of its old and newly supported duties. '
-                        'A partial repair that closes some gaps is accepted; never erase earlier coverage to fit all gaps '
-                        'in one response. Return no more than eight fixes and keep every text within the schema limit.')
-                })))
-                out=_invoke(ctx,agent,model,incremental_repair_schema(ctx['jd']),msgs,log=log,first='json_mode',
-                    validator=lambda repair:validate_incremental_repair(f,ctx['jd'],repair,template=ctx['r'],
-                                                                       require_coverage=ctx.get('_require_coverage',False)))
-            else:
-                out = _invoke(ctx, agent, model, T.Repair, msgs, log=log)
+                                        section_coverage=True)
+            # Both strategies repair text and coverage together.
+            msgs.append(HumanMessage(json.dumps({
+                'jd_items':[{'index':i,'text':text,'coverage_target':need}
+                            for i,(_,text,need) in enumerate(T.jd_items(ctx['jd']))],
+                'current_coverage':[{'role':e.role,'bullet':i,'duties':b.duties}
+                                    for e in f.roles for i,b in enumerate(e.bullets,1)],
+                'repair_rules':('Repair coverage gaps in suitable existing bullets, returning their resulting '
+                    'duties indices. An annotation-only change is allowed when the existing text already '
+                    'supports that JD item. Otherwise rewrite the text to support it. Preserve all previously '
+                    'covered indices across the section. For duplicate duties, change one to distinct relevant '
+                    'work rather than repeating the same duty with synonyms. Leave unrelated bullets alone. '
+                    'Prefer an annotation-only patch when the current NEW bullet already supports a missing item: '
+                    'copy its exact text and return the UNION of its old and newly supported duties. '
+                    'A partial repair that closes some gaps is accepted; never erase earlier coverage to fit all gaps '
+                    'in one response. Return no more than eight fixes and keep every text within the schema limit.')
+            })))
+            out=_invoke(ctx,agent,model,incremental_repair_schema(ctx['jd']),msgs,log=log,first='json_mode',
+                validator=lambda repair:validate_incremental_repair(f,ctx['jd'],repair,template=ctx['r'],
+                                                                   require_coverage=ctx.get('_require_coverage',False)))
         else:
             schema = (experience_schema(ctx['r'],compact=True, jd=ctx['jd'])
                       if agent=='experience' else {'skills':SkillsOut,'summary':IncrementalSummaryOut if ctx.get('incremental') else SummaryOut}[agent])
@@ -787,6 +785,7 @@ def write_initial(state: State) -> dict:
         token = optional_secret("github", "token")
         chosen = P.choose(r, jd, llm.writer(8000, timeout=300, model=ctx["models"]["projects"]),
                           github.profile_user(r.tex), token, rediscover=False, log=log,
+                          source_cache=ctx.setdefault('project_source_cache', {}),
                           feedback=ctx.get('draft_feedback', ''),
                           **({'cache':ctx['cache'],'model_name':ctx['models']['projects']} if ctx.get('incremental') else {}))
         P.save_state(ctx["job_dir"], list(chosen.entries), chosen)
@@ -913,7 +912,7 @@ def check_layout(state: State) -> dict:
     if uncovered:
         tasks["experience"].append(f"REQUIRED JD item indices not covered by any NEW bullet: {uncovered}.")
     tasks["summary"] += summary_issues(f.summary, bool(pages and pages > 1))
-    if ctx.get('incremental') and not _title_prefix(f.summary, jd.title):
+    if not _title_prefix(f.summary, jd.title):
         tasks['summary'].append(f'Open the summary with the exact posting title: {jd.title}')
     empty = [sl.category for sl in f.skills if not sl.render()]
     if empty:
@@ -924,7 +923,7 @@ def check_layout(state: State) -> dict:
                                "Do not restore a skill removed by the ownership gate.")
     lay = layout.check(job_dir / "resume.pdf") if pages == 1 and not err else None
     allocations = state.get("skills_allocations", 0)
-    if lay and lay.short_skills and (ctx.get("graph") or {}).get("owned") and allocations < 2 and not tasks["experience"] + tasks["skills"]:
+    if lay and lay.short_skills and (ctx.get("graph") or {}).get("owned") and allocations < 2 and not tasks["skills"]:
         allocations += 1
         f, tex, problems, pages, err, lay = _allocate_graph_skills(state, f, tex, problems, pages, err, lay, allocations)
     proj_path = job_dir / "projects.json"
@@ -1372,6 +1371,13 @@ def _review_hash(ctx: dict, f: T.Filled) -> str:
     return hashlib.sha256(json.dumps([_content_hash(ctx, f), estimates]).encode()).hexdigest()
 
 
+def _repair_fingerprint(ctx: dict, f: T.Filled) -> str:
+    """Track visible content and coverage/estimate authority for convergence."""
+    metadata = [(role.role, [(list(b.duties), b.original, list(b.estimated)) for b in role.bullets])
+                for role in f.roles]
+    return hashlib.sha256(json.dumps([_content_hash(ctx, f), metadata], sort_keys=True).encode()).hexdigest()
+
+
 def _reviewed_content(ctx: dict, f: T.Filled, state: dict) -> dict:
     from jobagent.tools.incremental_documents import ReviewUnavailable
     fingerprint = _review_hash(ctx, f)
@@ -1419,6 +1425,7 @@ def after_layout(state: State) -> str:
 def edit_sections(state: State) -> dict:
     """The agents with tasks edit their sections in parallel (projects.json is backed up for a rollback)."""
     ctx, f, tasks = state["ctx"], state["f"], state["tasks"]
+    before = _repair_fingerprint(ctx, f)
     ctx["log"]("editing: " + ", ".join(f"{a} ({len(t)})" for a, t in tasks.items()))
     proj_path = ctx["job_dir"] / "projects.json"
     proj_before = proj_path.read_text() if proj_path.exists() else None
@@ -1448,7 +1455,11 @@ def edit_sections(state: State) -> dict:
         outs = dict(ex.map(with_context(lambda a: _run_agent(ctx, a, f, tasks[a], state.get("last", ""))), list(tasks)))
     merged = _merge(ctx, f, outs)
     _scope_round(ctx, tasks, proj_before)
-    return {"f": merged, "tasks": {}}
+    result = {"f": merged, "tasks": {}}
+    if before == _repair_fingerprint(ctx, merged):
+        ctx['log']('No section repair made progress; stopping repeated identical repair rounds')
+        result['layout_pass'] = LAYOUT_PASSES
+    return result
 
 
 def _snapshot(ctx: dict, f: T.Filled, hard: list, reviewed: dict | None = None, ev: dict | None = None) -> dict:
@@ -1706,8 +1717,10 @@ def run_job(job_dir: Path, slug: str, models: dict, sites=SITES, log=print, *, d
     """
     strategy = document_strategy or getattr(get_settings(), 'document_strategy', 'current')
     started = time.monotonic()
+    project_sources = {}
     (job_dir / 'document-fallback.json').unlink(missing_ok=True)      # before the run: an exception must not leave an older run's "used: current" behind
-    result = _run_job(job_dir, slug, models, sites, log, document_strategy=strategy, ats_refine=ats_refine)
+    result = _run_job(job_dir, slug, models, sites, log, document_strategy=strategy, ats_refine=ats_refine,
+                      _project_sources=project_sources)
     if strategy != 'incremental' or result.get('produced') or result.get('source_inputs_changed'):
         return result
     first_seconds = time.monotonic() - started
@@ -1726,7 +1739,7 @@ def run_job(job_dir: Path, slug: str, models: dict, sites=SITES, log=print, *, d
         'Failed draft and metrics retained; this is not an incremental performance success.')
     fallback_started = time.monotonic()
     fallback = _run_job(job_dir, slug, models, sites, log, document_strategy='current', ats_refine=False,
-                        _final_only=True)
+                        _final_only=True, _project_sources=project_sources)
     provenance.update(current_seconds=time.monotonic() - fallback_started,
                       total_seconds=time.monotonic() - started, produced=bool(fallback.get('produced')))
     write_private(job_dir / 'document-fallback.json', provenance)
@@ -1734,7 +1747,7 @@ def run_job(job_dir: Path, slug: str, models: dict, sites=SITES, log=print, *, d
 
 
 def _run_job(job_dir: Path, slug: str, models: dict, sites=SITES, log=print, *, document_strategy=None, ats_refine=False,
-             _final_only=False) -> dict:  # noqa: C901
+             _final_only=False, _project_sources=None) -> dict:  # noqa: C901
     """One job through the agent graph; leaves the best one-page version in job_dir."""
     started = time.monotonic()
     panel_history = []
@@ -1756,6 +1769,10 @@ def _run_job(job_dir: Path, slug: str, models: dict, sites=SITES, log=print, *, 
            "r": T.parse(template_text),
            "jd_text": (job_dir / "jd.txt").read_text() if (job_dir / "jd.txt").exists() else "",
            "models": models, "log": log, "sites": () if strategy == "incremental" or _final_only else sites}
+    ctx['adjudicator_model'] = s.model_document_reviewer or models['router']
+    ctx['project_source_cache'] = _project_sources if _project_sources is not None else {}
+    log(f"Document models: sections={models}; reviewer={ctx['adjudicator_model']}; "
+        f"repository={s.model_repo_card or s.model_writer}; vision={s.model_vision}")
     (job_dir / "skill_allocation.json").unlink(missing_ok=True)       # a new generation never inherits an earlier one's allocation record
     ctx["graph"] = SG.for_tailor(job_dir, jd, ctx["r"])               # related skills (step 4c); {} when off or empty
     SG.guard_resume(ctx["r"], job_dir)                                # every render of this resume drops skills that are not the candidate's

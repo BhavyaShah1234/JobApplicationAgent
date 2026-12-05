@@ -215,7 +215,7 @@ def adjudicate(ctx, filled, findings):
         + M.P.SOURCE_POLICY)),
         HumanMessage(json.dumps({'claims': claims, 'sources': sources, 'code_verified': facts,
             'findings': [{'finding': i, **finding.model_dump()} for i, finding in enumerate(errors)]}, ensure_ascii=False))]
-    name = ctx.get('adjudicator_model') or get_settings().model_planner
+    name = ctx.get('adjudicator_model') or get_settings().document_reviewer
     result = llm.structured_invoke(review_model(name, 5000, timeout=120), _bound_schema(schema, bind), messages,
                                   first=_review_method(name), log=ctx['log'], deadline_s=180)
     bind(result)

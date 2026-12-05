@@ -1359,7 +1359,7 @@ def apply_edits(state: dict, edits: list, known: dict | None = None, vocabulary:
 
 
 def choose(r: Resume, jd: JobDescription, model, user: str, token: str | None = None, rediscover: bool = True,
-           log=print, *, cache=None, model_name="", feedback="") -> Chosen:
+           log=print, *, cache=None, model_name="", feedback="", source_cache=None) -> Chosen:
     """Refresh the repo cards (new/changed repos only), rank them for this job, pick and describe 2-4 projects.
 
     The model selects projects and numbered source sentences; the descriptions are composed from those sentences (`entry_from_pick`). A project whose
@@ -1367,7 +1367,11 @@ def choose(r: Resume, jd: JobDescription, model, user: str, token: str | None = 
     sentences is skipped and another ranked candidate is tried. Fewer than MIN_PROJECTS usable projects raises RuntimeError.
     """
     try:
-        cards = repo_cards.refresh(user, token, rediscover=rediscover, log=log)
+        if source_cache is not None and source_cache.get('user') == user.casefold():
+            cards = source_cache['cards']
+            log('projects: reusing this generation\x27s account-bound repository refresh')
+        else:
+            cards = repo_cards.refresh(user, token, rediscover=rediscover, log=log)
     except Exception as exc:
         # Only template-linked repos or repos already inventoried for THIS
         # account may be reused. Never scan another account's cards as fallback.
@@ -1389,6 +1393,8 @@ def choose(r: Resume, jd: JobDescription, model, user: str, token: str | None = 
         if not cards:
             raise RuntimeError('Project sources are unavailable and no account-bound saved repo cards exist') from exc
         log(f'projects: refresh unavailable ({type(exc).__name__}); reusing {len(cards)} account-bound saved repo cards')
+    if source_cache is not None:
+        source_cache.update(user=user.casefold(), cards=cards)
     job_text = " ".join([jd.title or ""] + jd.responsibilities + jd.basic_qualifications +
                         jd.preferred_qualifications + jd.technical_skills)
     cands = repo_cards.rank(cards, job_text, log=log)
@@ -1399,8 +1405,18 @@ def choose(r: Resume, jd: JobDescription, model, user: str, token: str | None = 
               if c["full_name"].lower() in known_repos and c["full_name"].lower() not in have]
     log("projects: top candidates: " + ", ".join(f"{c['full_name']} {s:.2f}" for s, c in cands))
     known = known_entries(r.tex)
-    by_name = {c["full_name"].lower(): c for _, c in cands}
     terms, vocab = job_terms(jd), tech_vocabulary([c for _, c in cands])
+    usable = []
+    for score, card in cands:
+        if faithful_variants(card, vocab, terms)[0]:
+            usable.append((score, card))
+        else:
+            log(f"projects: excluding {card['full_name']}: no source-bound full description fits")
+    cands = usable
+    if len(cands) < MIN_PROJECTS:
+        raise RuntimeError(f'only {len(cands)} candidate project(s) have usable source descriptions; '
+                           f'at least {MIN_PROJECTS} needed; refresh repository evidence')
+    by_name = {c["full_name"].lower(): c for _, c in cands}
     # Ground repository features in BOTH strategies: descriptions are the card's own sentences, selected by number.
     messages = build_prompt(cands, jd, known, grounded=True)
     if feedback:
@@ -1423,14 +1439,14 @@ def choose(r: Resume, jd: JobDescription, model, user: str, token: str | None = 
         chosen, bad = [], []
         for pick in picks:
             card = by_name[pick.repo.lower()]
-            try:
-                compose(card, pick.paragraph_sentences, FULL_LIMIT, FULL_FLOOR)
-            except ValueError as exc:
-                bad.append(f"{pick.repo}: {exc}")
             if entry := entry_from_pick(pick, card, vocab, terms, log=log):
+                # The actual source-bound fallback is already validated. A bad
+                # model selection does not require another call when this same
+                # repository has a usable faithful description.
                 chosen.append(entry)
             else:
                 skipped.add(pick.repo.lower())
+                bad.append(f'{pick.repo}: its own source cannot fill a full description; select another repository')
         chosen, repeated = distinct_projects(chosen, lambda e: identity_cues(by_name.get(e.repo.lower()), e.repo, e.title),
                                              lambda e: e.repo.lower() in known)
         if repeated:  # one project under two repositories/titles: keep one (the owner's template project first), never publish both
@@ -1440,17 +1456,17 @@ def choose(r: Resume, jd: JobDescription, model, user: str, token: str | None = 
                 messages = messages + [HumanMessage(f"{dup} repeats another selection: every entry must be a DIFFERENT project, and each "
                                                     "selection must use its own repo's SOURCE SENTENCES.")]
                 continue
-        # too short only when the card's own sentences could reach the wanted length (asking again cannot add facts a card lacks)
-        thin = [e.title for e in chosen if len(e.paragraph) < MIN_PARAGRAPH
-                and faithful_description(by_name[e.repo.lower()], FULL_LIMIT, MIN_PARAGRAPH, vocab, terms, minimum=MIN_PARAGRAPH)]
-        if MIN_PROJECTS <= len(chosen) <= MAX_PROJECTS and not bad and not thin:
-            break
-        if (bad or thin) and MIN_PROJECTS <= len(chosen) <= MAX_PROJECTS:
-            log(f"projects: unusable source sentence selection {bad or thin}; asking again")
-            messages = messages + [HumanMessage(
-                "These selections do not give a usable description: " + "; ".join(bad or [f"{t} is too short" for t in thin])
-                + ". Return only existing SOURCE SENTENCE numbers of that same repo, distinct, totalling 300-420 characters (200 at least, 470 at most).")]
-            continue
+        for entry in chosen:
+            if len(entry.paragraph) < MIN_PARAGRAPH:
+                fuller = faithful_description(by_name[entry.repo.lower()], FULL_LIMIT, MIN_PARAGRAPH,
+                                               vocab, terms, minimum=MIN_PARAGRAPH)
+                if fuller:
+                    entry.paragraph = fuller
+        if MIN_PROJECTS <= len(chosen) <= MAX_PROJECTS:
+            break  # unusable extras do not invalidate the usable source-bound choices
+        if skipped:
+            messages = messages + [HumanMessage(f"These repositories have insufficient usable source text: {sorted(skipped)}. "
+                                                'Do not select them again. Use other CANDIDATE repositories.')]
         messages = messages + [HumanMessage(f"Use {MIN_PROJECTS}-{MAX_PROJECTS} DIFFERENT repos, each exactly one "
                                             "of the CANDIDATE full_names.")]
     chosen = chosen[:MAX_PROJECTS]

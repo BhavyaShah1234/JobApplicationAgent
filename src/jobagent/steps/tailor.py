@@ -201,7 +201,8 @@ def main(job_dir: str, company_slug: str, rediscover: bool = True, ats: bool = T
             new = render(trial)
             log(f"round {attempt} repair {k}: {time.monotonic() - t0:.0f}s {len(new_dups)} bullet issues, "
                 f"{len(new_unc)} items missing → {new[2] or 'compile error'} page(s)")
-            if new[2] == 1 and not new_unc and len(new_dups) < len(dups):
+            if (new[2] == 1 and not new[3] and set(new_unc) <= set(uncovered)
+                    and len(new_dups) < len(dups)):
                 f, dups = trial, new_dups
                 tex, problems, pages, err = new
                 uncovered, missing, warn = new_unc, new_missing, new_warn
@@ -229,7 +230,7 @@ def main(job_dir: str, company_slug: str, rediscover: bool = True, ats: bool = T
         dups = T.duplicates(r, f) + T.quality(r, jd, f)
         uncovered, missing, warn = T.fill_checks(r, jd, f, max_bullets)     # F18: only what that many bullets can hold
         tex, problems, pages, err = render(f)
-        if dups and pages == 1 and not uncovered and not err:  # nearly there: fix just the flagged bullets
+        if dups and pages == 1 and not err:
             f, dups = repair(f, dups, attempt)
         n = sum(len(e.bullets) for e in f.roles)
         rounds.append(f"{n} bullets ({len(filled_in)} topped up), {len(dups)} bullet issues, {len(uncovered)} duties missing → "
@@ -260,7 +261,7 @@ def main(job_dir: str, company_slug: str, rediscover: bool = True, ats: bool = T
         if not multi_agent._title_prefix(f.summary, jd.title):
             summary_problems.append(f"Open the Summary with the exact posting title: {jd.title}")
         asks.extend(summary_problems)
-        if pages == 1 and not uncovered:
+        if pages == 1 and not err:
             # How the page reads (rendered PDF): blank bottom, wasted lines, half-empty skills lines. Project
             # paragraphs are fixed before the rounds, so their length is reported but isn't the rounds' to fix.
             T.compile_pdf(tex, job_dir)  # the accepted version (a rejected repair trial may be on disk)
@@ -271,11 +272,17 @@ def main(job_dir: str, company_slug: str, rediscover: bool = True, ats: bool = T
                 visual = [v for v in layout.review(job_dir / "resume.pdf", log=log)
                           if v.split(" ", 1)[0] in VISUAL_ONLY]
             log(f"round {attempt}: layout {len(lay_issues)} issue(s), visual {len(visual)}")
-            score = (len(dups) + len(summary_problems), len(lay_issues) + len(visual), -len(proj.entries) if proj else 0)
+            score = (len(dups) + len(uncovered) + len(summary_problems) + len(problems),
+                     len(uncovered), len(dups), len(lay_issues) + len(visual),
+                     -len(proj.entries) if proj else 0)
             if last_ok is None or score < last_ok[8]:  # keep the best one-page round
-                last_ok = (f, uncovered, missing, warn, problems, pages, filled_in, tex, score,
-                           (list(proj.entries), proj.short) if proj else None, lay.issues + visual)
-            if not dups and not summary_problems and not lay_issues and not visual:  # clean on paper and on the page: stop
+                last_ok = (f.model_copy(deep=True), list(uncovered), list(missing), list(warn),
+                           list(problems), pages, list(filled_in), tex, score,
+                           ([entry.model_copy(deep=True) for entry in proj.entries], set(proj.short)) if proj else None,
+                           lay.issues + visual,
+                           {name: (job_dir/name).read_bytes() for name in ('resume.pdf','resume.layout.json')
+                            if (job_dir/name).is_file()}, max_bullets)
+            if not uncovered and not dups and not summary_problems and not problems and not lay_issues and not visual:
                 break
             if lay_issues or visual:
                 pool = [t for t in template_skills if t.lower() not in tex.lower()][:12]
@@ -290,10 +297,11 @@ def main(job_dir: str, company_slug: str, rediscover: bool = True, ats: bool = T
     if last_ok is None and "f" not in locals():
         raise RuntimeError("every tailoring round failed: " + " → ".join(rounds))
     if last_ok:
-        f, uncovered, missing, warn, problems, pages, filled_in, tex, _, kept, layout_issues = last_ok
+        f, uncovered, missing, warn, problems, pages, filled_in, tex, _, kept, layout_issues, files, max_bullets = last_ok
         if proj:
             proj.entries, proj.short = kept
-        T.compile_pdf(tex, job_dir)  # the best round, not necessarily the last
+        from jobagent.tools import bundle
+        bundle.publish(job_dir, {'resume.tex': tex, **files})
     (job_dir / "filled.json").write_text(f.model_dump_json(indent=1))
     (job_dir / "changes.md").write_text(report(r, jd, f, pages, problems, uncovered, missing, warn, rounds, filled_in,
                                                      proj))

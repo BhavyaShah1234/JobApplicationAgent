@@ -528,6 +528,9 @@ def tailor_cmd(
         from jobagent.tools.cover_letter import template_path as letter_template_path
 
         model = s.model_writer  # the same model for every agent (chosen 2026-11-02)
+        document_models = {'writer': model, 'reviewer': s.model_document_reviewer or model,
+                           'repository': s.model_repo_card or model, 'vision': s.model_vision,
+                           'repository_deadline_s': s.repo_card_deadline_s}
         sites = () if no_ats else M.SITES
         resume_outputs = ["resume.pdf", "resume.tex", "filled.json", "resume.layout.json"]
         if "\\section{Projects}" in (s.data_dir / "templates" / "resume.tex").read_text():
@@ -541,8 +544,8 @@ def tailor_cmd(
                          inputs={"jd": jd_sha, "jd_text": txt_sha, "template": template_sha, "profile": profile_sha, "model": model,
                                  "sites": list(sites), "document_strategy":strategy,"ats_refine":ats_refine,
                                  "ats_providers":{name:M.ats_sites.provider_version(name) for name in sites},
-                                 "generation_version":job_context.model_version(),
-                                 **({'incremental_validators':{'projects':s.model_planner,'summary':s.model_planner,'letter':s.model_planner},
+                                 "generation_version":job_context.model_version(), "document_models": document_models,
+                                 **({'incremental_validators':{'projects':s.document_reviewer,'summary':s.document_reviewer,'letter':s.document_reviewer},
                                      'incremental_provider':{'base_url':s.openai_base_url,'method':s.llm_structured_method}} if strategy=='incremental' else {}),
                                  "claims_profile":W.sha_file(s.data_dir/'master_profile.yaml'),
                                  "skills": _skill_inputs(d, s), "document_provenance": 1,
@@ -560,12 +563,12 @@ def tailor_cmd(
             # Do not spend another model call when the source changed during generation.
             progress(log, "documents", "running", "Cover letter", detail=f"resume done: average {rj['average']}")
             cl, how = wf.run("cover_letter", lambda: cover_letter(d, company, log=log, **({"incremental":True} if letter_strategy=="incremental" else {})),
-                             inputs={"resume_tex": W.sha_file(d / "resume.tex"), "profile": profile_sha, "model": model,
+                             inputs={"resume_tex": W.sha_file(d / "resume.tex"), "resume_pdf": W.sha_file(d / "resume.pdf"), "profile": profile_sha, "model": model,
                                      "jd":jd_sha,"letter_template":W.sha_file(letter_template_path()),
                                      "document_strategy":letter_strategy, "requested_document_strategy":strategy,
-                                     "generation_version":job_context.model_version(),
+                                     "generation_version":job_context.model_version(), "document_models": document_models,
                                      "projects":W.sha_file(d/'projects.json'),
-                                     **({'incremental_validator':s.model_planner} if letter_strategy=='incremental' else {}),
+                                     **({'incremental_validator':s.document_reviewer} if letter_strategy=='incremental' else {}),
                                      **({'incremental_provider':{'base_url':s.openai_base_url,'method':s.llm_structured_method}} if letter_strategy=='incremental' else {}),
                                      "candidate_credentials": 1, "pdf_startup_policy": PDF_STARTUP_POLICY},
                              outputs=["cover_letter.pdf", "cover_letter.tex"], force=force, log=log,

@@ -323,6 +323,12 @@ class SkillLine(BaseModel):
     tools_for: list[ToolsFor] = Field(default_factory=list, max_length=6,
                                       description="Concrete tools for the abstract terms of this line")
 
+    @model_validator(mode='after')
+    def _nonempty_render(self):
+        if not self.category.strip() or not self.render():
+            raise ValueError('A skills category must have real rendered skills; remove empty categories or add distinct relevant terms')
+        return self
+
     def render(self) -> list[str]:
         """The terms of the line as they print: `Term (tool, tool)` where tools are known, with duplicates and tools already shown in parentheses removed.
 
@@ -543,6 +549,32 @@ def is_technical(text: str, jd: JobDescription) -> bool:
                 any(len(k) > 2 and k.lower() in low for k in jd.technical_skills))
 
 
+def working_condition(text: str) -> bool:
+    """Recognize ordinary employment conditions, retaining mixed technical duties.
+
+    This is a tailoring view only: raw posting and eligibility information stay
+    unchanged. Engineering safety systems or validating GMP processes is work;
+    agreeing to wear PPE or follow the employer's general policies is not an
+    achievement that should be invented for a previous employer.
+    """
+    low = ' '.join(text.casefold().replace('’', "'").split())
+    if re.search(r'\b(?:design|develop|implement|troubleshoot|repair|validate|calibrate|program|configure|'
+                 r'analy[sz]e|evaluate|optimi[sz]e|automate|install|build|test)\w*\b', low):
+        return False
+    if re.search(r'\b(?:maintain|support|inspect)\w*\b[^.;]{0,90}'
+                 r'\b(?:systems?|machines?|automation|software|networks?|equipment|devices?|servers?)\b', low):
+        return False
+    return bool(re.search(
+        r'\b(?:regular|reliable|punctual|predictable)\b[^.;]{0,80}\battendance\b|'
+        r'^(?:must|shall|will|is required to|you (?:must|will))\s+wear\b[^.;]{0,160}'
+        r'\b(?:safety (?:toe|shoes|goggles|glasses)|hearing protection|personal protective equipment|ppe)\b|'
+        r'^(?:(?:must|shall|will|able to|ability to)\s+)?(?:follow(?: and comply with)?|comply with)\s+'
+        r'(?:all\s+)?(?:(?:the|our)\s+)?(?:company|plant)(?:\x27s)?\b[^.;]{0,160}'
+        r'\b(?:polic(?:y|ies)|dress|hygiene|rules)\b|'
+        r'^(?:comfortable|able|available)\s+(?:working|to work)\b[^.;]{0,120}'
+        r'\b(?:shifts?|weekends?|iso\s*5|gowning|clean\s*rooms?)\b', low))
+
+
 def jd_items(jd: JobDescription) -> list[tuple[str, str, str]]:
     """Return required experience coverage under the existing all-preferred writing policy.
 
@@ -551,15 +583,15 @@ def jd_items(jd: JobDescription) -> list[tuple[str, str, str]]:
     and administrative clauses stay in the JD but are not work-experience duties.
     """
     from .jdtext import non_experience_category
-    # every responsibility, soft-sounding ones included, becomes Experience bullets (written as technical work)
     items = [("duty", d, "REQUIRED") for d in jd.responsibilities
-             if not NON_SKILL.search(d) and not ADMIN_DUTY.search(d) and not non_experience_category(d)]
+             if not NON_SKILL.search(d) and not ADMIN_DUTY.search(d) and not working_condition(d)
+             and not non_experience_category(d)]
     for kind, quals in (("basic", jd.basic_qualifications), ("preferred", jd.preferred_qualifications)):
         for q in quals:
             q = _YEARS.sub("", q.lstrip("-• ").strip())
             # a preferred qualification is bullet material even without a tool in it ("consumer goods / supply
             # chain experience"); a basic one only when technical (the rest are traits the summary carries)
-            if q and not NON_SKILL.search(q) and not NOT_BULLET.search(q) and not non_experience_category(q) and (kind == "preferred" or is_technical(q, jd)):
+            if q and not NON_SKILL.search(q) and not NOT_BULLET.search(q) and not working_condition(q) and not non_experience_category(q) and (kind == "preferred" or is_technical(q, jd)):
                 items.append((kind, q[0].upper() + q[1:], "REQUIRED"))
     return items
 
@@ -593,7 +625,12 @@ def build_fill_prompt(r: Resume, jd: JobDescription, company_md: str, max_bullet
     job = {"title": jd.title, "company": jd.company, "role_summary": jd.role_summary,
            "basic_qualifications": [q for q in jd.basic_qualifications if not NON_SKILL.search(q)],
            "preferred_qualifications": jd.preferred_qualifications, "technical_skills": jd.technical_skills}
-    text = (f"JD ITEMS (cover every REQUIRED index with NEW bullets):\n{duties}\n\nREST OF THE POSTING:\n"
+    required = len(coverage_target(jd, max_bullets)[0])
+    minimum_new = (required + ITEMS_PER_BULLET - 1) // ITEMS_PER_BULLET
+    text = (f"JD ITEMS (cover every REQUIRED index with NEW bullets):\n{duties}\n"
+            f"Coverage budget: {required} required items, at most {ITEMS_PER_BULLET} related items per new bullet; "
+            f"at least {minimum_new} NEW bullets are needed across all roles. Use up to {max_bullets} total bullets. "
+            "Ordinary attendance, PPE and general workplace conditions are not work achievements.\n\nREST OF THE POSTING:\n"
             f"{json.dumps(job, indent=1, ensure_ascii=False)}\n\nCOMPANY PROFILE:\n{company_md[:2500]}\n\n"
             f"CURRENT SUMMARY:\n{to_plain(r.summary)}\n\nROLES (fixed) AND ORIGINAL BULLETS:\n" + "\n\n".join(roles) +
             "\n\nCURRENT SKILLS:\n" + "\n".join(f"- {c}: {to_plain(v)}" for c, v in r.skills))
@@ -673,7 +710,9 @@ def facts_block() -> str:
              "- The candidate has every skill and tool the posting names.",
              "- Degrees, certifications, clearances, citizenship or work authorization, employers, job titles and "
              "dates: ONLY as already on the resume; never invent them.",
-             "- Never add a city, state, country or other location anywhere."]
+             "- Never add candidate-location claims or alter locked header, job or school locations. "
+             "The exact target posting title may include its stated location as a target headline; "
+             "that is not a claim about the candidate's residence."]
     return "\n".join(lines)
 
 

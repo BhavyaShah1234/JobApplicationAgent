@@ -24,7 +24,6 @@ from typing import Literal
 
 import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
 from jobagent.log import with_context
@@ -181,7 +180,8 @@ def build_card(repo: github.Repo, model) -> dict:
             f"Topics: {', '.join(repo.topics)}\n\nFILE TREE:\n" + "\n".join(tree) +
             "\n\nMANIFESTS:\n" + "\n\n".join(f"### {p}\n{t}" for p, t in list(snap.manifests.items())[:8]) +
             f"\n\nORIGINAL README:\n{repo.readme[:5000] or '(none)'}\n\nSOURCE FILES:\n{code_context(snap)}")
-    out: CardOut = llm.structured_invoke(model, CardOut, [SystemMessage(with_today(PROMPT)), HumanMessage(text)])
+    out: CardOut = llm.structured_invoke(model, CardOut, [SystemMessage(with_today(PROMPT)), HumanMessage(text)],
+                                        deadline_s=get_settings().repo_card_deadline_s)
     return {"full_name": repo.full_name, "url": repo.url, "owned": repo.owned, "pushed_at": repo.pushed_at,
             "head_sha": snap.sha or head_sha(repo.full_name),
             "analyzed_at": datetime.now(UTC).isoformat(timespec="seconds"), "files": len(snap.tree),
@@ -247,8 +247,7 @@ def refresh(user: str, token: str | None = None, workers: int = 6, force: bool =
         flags = list(pool.map(lambda r: force or needs_analysis(r, load(r.full_name)), repos))
     stale = [r for r, f in zip(repos, flags) if f]
     log(f"repo cards: {len(repos)} repos, {len(repos) - len(stale)} up to date, {len(stale)} to analyse")
-    model = (llm.build_openai_client(ChatOpenAI,model="glm-5-3", base_url=s.openai_base_url,
-                       api_key=s.openai_api_key, max_retries=1,timeout=400, temperature=0, max_tokens=12000)
+    model = (llm.writer(12000, timeout=s.repo_card_deadline_s, model=s.model_repo_card or s.model_writer)
              if stale else None)
 
     def one(repo: github.Repo) -> str:

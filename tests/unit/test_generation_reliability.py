@@ -409,7 +409,9 @@ def test_failed_incremental_draft_uses_current_and_retains_failure_and_panel(tmp
     monkeypatch.setattr(M, '_run_job', generate)
     result = M.run_job(tmp_path, 'company', {}, sites=panel, document_strategy='incremental', ats_refine=True, log=lambda _: None)
     assert len(calls) == 2 and all(sites == panel for sites, _ in calls)
-    assert calls[1][1] == {'document_strategy': 'current', 'ats_refine': False, '_final_only': True}
+    assert {k:v for k,v in calls[1][1].items() if k!='_project_sources'} == {
+        'document_strategy': 'current', 'ats_refine': False, '_final_only': True}
+    assert calls[0][1]['_project_sources'] is calls[1][1]['_project_sources']
     assert result['document_strategy'] == 'current' and result['produced']
     provenance = json.loads((tmp_path / 'document-fallback.json').read_text())
     assert provenance['requested'] == 'incremental' and provenance['used'] == 'current'
@@ -456,7 +458,8 @@ def test_fallback_generation_defers_entire_requested_panel_until_the_final_resum
     (job / 'resume.pdf').write_bytes(b'Validated graph output')
     f = filled()
     best = {'f': f, 'scores': {}, 'hard': []}
-    monkeypatch.setattr(M, 'get_settings', lambda: SimpleNamespace(data_dir=data, state_dir=state))
+    monkeypatch.setattr(M, 'get_settings', lambda: SimpleNamespace(data_dir=data, state_dir=state,
+        model_document_reviewer='fixture',model_repo_card='fixture',model_writer='fixture',model_vision='fixture'))
     monkeypatch.setattr(D, 'validate_template', lambda _: None)
     monkeypatch.setattr(T, 'parse', lambda _: SimpleNamespace(tex='', roles=[], skills=[]))
     monkeypatch.setattr(M.SG, 'for_tailor', lambda *args: {})

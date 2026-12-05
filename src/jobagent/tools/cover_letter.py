@@ -245,6 +245,11 @@ def header_matches(letter_template: str, resume_tex: str) -> bool:
 def write(job_dir: Path, jd: JobDescription, company_md: str, model, rounds: int = 3, log=print, *, incremental=False) -> dict:
     """cover_letter.tex/.pdf in job_dir from its resume.tex; returns a small report for changes.md."""
     started=time.monotonic()
+    from .job_context import SourceGuard
+    guard = SourceGuard([job_dir / name for name in ('resume.tex', 'resume.pdf', 'filled.json',
+                                                    'projects.json', 'jd.json', 'jd.txt')])
+    binding = {'tex_sha256': guard.before[str(job_dir/'resume.tex')],
+               'pdf_sha256': guard.before[str(job_dir/'resume.pdf')]}
     for stale in ("cover_letter.pdf", "cover_letter.tex"):     # an earlier letter must not pass as this one
         (job_dir / stale).unlink(missing_ok=True)
     resume_tex = (job_dir / "resume.tex").read_text()
@@ -316,7 +321,7 @@ def write(job_dir: Path, jd: JobDescription, company_md: str, model, rounds: int
         if incremental:
             for review_attempt in range(2):
                 try:
-                    issues += attribution.check(letter, bank, cache, get_settings().model_planner, log)
+                    issues += attribution.check(letter, bank, cache, get_settings().document_reviewer, log)
                     break
                 except llm.LLMConfigError:
                     raise
@@ -347,6 +352,12 @@ def write(job_dir: Path, jd: JobDescription, company_md: str, model, rounds: int
     if best is None:
         raise RuntimeError("every cover letter round failed")
     _, letter, issues, tex, pages, pdf, meta = best
+    try:
+        guard.check()
+    except RuntimeError:
+        for name in ('cover_letter.tex', 'cover_letter.pdf', 'cover_letter.layout.json'):
+            (job_dir / name).unlink(missing_ok=True)
+        raise
     # Publish the exact already-compiled best attempt, rather than recompiling
     # it and risking losing a good PDF to a final infrastructure failure.
     bundle.publish(job_dir, {"cover_letter.tex": tex, "cover_letter.pdf": pdf, "cover_letter.layout.json": meta})
@@ -354,5 +365,6 @@ def write(job_dir: Path, jd: JobDescription, company_md: str, model, rounds: int
         from .artifact_cache import write_private
         write_private(job_dir/'incremental-letter-metrics-v1.json', {'version':1,'elapsed_s':time.monotonic()-started,
                                                                     'rounds':attempt,'stages':cache.events})
-    return {"valid": not issues and pages == 1, "pages": pages, "letter": letter, "issues": issues, "words": sum(len(p.text.split()) for p in letter.paragraphs),
+    return {"valid": not issues and pages == 1, "pages": pages, "letter": letter, "issues": issues,
+            "resume_binding": binding, "words": sum(len(p.text.split()) for p in letter.paragraphs),
             "header_matches_resume": header_matches(template, resume_tex), "template": template_path().name}

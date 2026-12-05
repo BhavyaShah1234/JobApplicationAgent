@@ -182,7 +182,8 @@ def stub_run_job(monkeypatch, tmp_path, final):
     (data / "templates" / "resume.tex").write_text("x")
     d = job(tmp_path)
     (d / "jd.json").write_text(JobDescription(title="Engineer", company="Acme").model_dump_json())
-    monkeypatch.setattr(M, "get_settings", lambda: SimpleNamespace(state_dir=state, data_dir=data))
+    monkeypatch.setattr(M, "get_settings", lambda: SimpleNamespace(state_dir=state, data_dir=data,
+        model_document_reviewer='fixture',model_repo_card='fixture',model_writer='fixture',model_vision='fixture'))
     monkeypatch.setattr(M.T, "parse", lambda s: object())
     monkeypatch.setattr(D, "validate_template", lambda text: None)  # these graph/lifecycle fixtures are not real TeX
     monkeypatch.setattr(M, "build_graph", lambda: SimpleNamespace(invoke=lambda *a, **k: final))

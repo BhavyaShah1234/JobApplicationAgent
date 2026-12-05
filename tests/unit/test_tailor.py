@@ -57,7 +57,7 @@ def test_parse_roles_dates_and_backfill_markers():
 
 def test_repo_refresh_does_not_construct_a_provider_client_without_stale_cards(monkeypatch):
     monkeypatch.setattr(github,'discover_repos',lambda *a,**kw:[])
-    monkeypatch.setattr(repo_cards,'ChatOpenAI',lambda **kw:pytest.fail('No stale repository needs an analysis client'))
+    monkeypatch.setattr(repo_cards.llm,'writer',lambda *a,**kw:pytest.fail('No stale repository needs an analysis client'))
     assert repo_cards.refresh('fixture',log=lambda _:None)==[]
 
 
