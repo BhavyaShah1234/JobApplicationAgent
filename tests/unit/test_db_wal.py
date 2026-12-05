@@ -11,6 +11,7 @@ import pytest
 from jobagent import db
 from jobagent.config import get_settings
 from jobagent.dashboard import data as dashboard_data
+from jobagent.tools import queue_ingest
 
 
 @pytest.fixture(autouse=True)
@@ -66,6 +67,62 @@ def _probe(path):
     conn.execute("INSERT INTO wal_probe VALUES(1,0)")
     conn.commit()
     return conn
+
+
+@pytest.mark.parametrize('unmatched_legacy_request', [False, True])
+def test_current_queue_connection_does_not_wait_for_a_publication_writer(tmp_path, monkeypatch, unmatched_legacy_request):
+    """Current queue initialization stays readable even behind a held writer."""
+    settings = SimpleNamespace(state_dir=tmp_path / 'state')
+    keeper = queue_ingest.connect(settings)
+    queue_ingest.add(keeper, ['Acme'])
+    if unmatched_legacy_request:
+        keeper.execute("INSERT INTO queue_requests(company,company_key) VALUES ('Unresolved Legacy','unresolved-legacy')")
+        keeper.commit()
+    original_connect = db.connect
+
+    def short_wait(path):
+        connection = original_connect(path)
+        connection.execute('PRAGMA busy_timeout=50')
+        return connection
+
+    monkeypatch.setattr(db, 'connect', short_wait)
+    keeper.execute('BEGIN IMMEDIATE')
+    keeper.execute("UPDATE companies SET note='uncommitted writer' WHERE company_key='acme'")
+    try:
+        reader = queue_ingest.connect(settings)
+        try:
+            assert reader.total_changes == 0
+            assert not reader.in_transaction
+            assert reader.execute("SELECT note FROM companies WHERE company_key='acme'").fetchone()[0] != 'uncommitted writer'
+        finally:
+            reader.close()
+    finally:
+        keeper.rollback()
+        keeper.close()
+
+
+def test_queue_connection_repairs_late_legacy_identity_only_once(tmp_path):
+    """A matching NULL is repaired; unrelated request metadata stays intact."""
+    settings = SimpleNamespace(state_dir=tmp_path / 'state')
+    keeper = queue_ingest.connect(settings)
+    queue_ingest.add(keeper, ['Acme'])
+    cid = keeper.execute("SELECT id FROM companies WHERE company_key='acme'").fetchone()[0]
+    keeper.execute("UPDATE queue_requests SET company_id=NULL,note='retained',status='failed'")
+    keeper.commit()
+    repaired = queue_ingest.connect(settings)
+    try:
+        row = repaired.execute('SELECT company_id,note,status FROM queue_requests').fetchone()
+        assert tuple(row) == (cid, 'retained', 'failed')
+        assert repaired.total_changes == 1
+    finally:
+        repaired.close()
+        keeper.close()
+    current = queue_ingest.connect(settings)
+    try:
+        assert current.total_changes == 0
+        assert not current.in_transaction
+    finally:
+        current.close()
 
 
 def _stop(process):

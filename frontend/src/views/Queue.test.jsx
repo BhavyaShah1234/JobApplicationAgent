@@ -94,6 +94,43 @@ test("a failed add keeps what was typed", async () => {
   expect(screen.getByRole("textbox", { name: "Job links and companies" })).toHaveValue("Acme");
 });
 
+test.each(["success", "transport error"])("a delayed import locks its input until %s settles", async (outcome) => {
+  let resolveImport, rejectImport;
+  const pending = new Promise((resolve, reject) => { resolveImport = resolve; rejectImport = reject; });
+  const fetch = setup({ "/api/queue/add": () => pending });
+  await screen.findByText("Co1");
+  const input = screen.getByRole("textbox", { name: "Job links and companies" });
+  const retry = screen.getByRole("checkbox", { name: /Run earlier postings again/ });
+  const restore = screen.getByRole("checkbox", { name: /Re-add postings I deleted/ });
+  await type("Acme");
+  await userEvent.click(retry);
+  await userEvent.click(screen.getByRole("button", { name: "Add to queue" }));
+  expect(await screen.findByText("Saving queue inputs…")).toBeInTheDocument();
+  for (const control of [input, retry, restore]) expect(control).toBeDisabled();
+  await userEvent.type(input, " must not disappear");
+  await userEvent.click(restore);
+  expect(input).toHaveValue("Acme");
+  expect(restore).not.toBeChecked();
+  expect(sent(fetch, "/api/queue/add")).toEqual([{ inputs: ["Acme"], retry: true, restore_removed: false }]);
+
+  await act(async () => {
+    if (outcome === "success") resolveImport({ results: [{ input: "Acme", outcome: "added", note: "queued" }], actor: STATE.actor });
+    else rejectImport(new Error("connection lost after request"));
+  });
+  await waitFor(() => { for (const control of [input, retry, restore]) expect(control).toBeEnabled(); });
+  expect(retry).toBeChecked();
+  if (outcome === "success") {
+    expect(input).toHaveValue("");
+    expect(screen.getByText(/Saved 1 to the queue/)).toBeInTheDocument();
+  } else {
+    expect(input).toHaveValue("Acme");
+    expect(screen.getByText(/Check the queue and Runs before trying again/)).toBeInTheDocument();
+  }
+  await userEvent.type(input, "Next company");
+  expect(input).toHaveValue(outcome === "success" ? "Next company" : "AcmeNext company");
+  expect(sent(fetch, "/api/queue/add")).toHaveLength(1);
+});
+
 test("company lookups, pacing and leftovers are shown without an immediate removal bypass", async () => {
   const fetch = setup({ "/api/queue/status": { ...STATE, paced: [{ company: "acme", waiting: 3, recent: 2 }], requests: [
     { id: 4, company: "Beta", status: "pending", note: "", waiting: 0 }, { id: 5, company: "Gamma", status: "done", note: "4 queued", waiting: 3 }, { id: 6, company: "Delta", status: "failed", note: "discovery: no careers page found", waiting: 0 }] },

@@ -60,7 +60,9 @@ class ActorBusy(ValueError):
 def connect(settings) -> sqlite3.Connection:
     """The job database of `settings`, with the request table."""
     conn = db.connect(settings.state_dir / "jobs.sqlite")
-    conn.executescript(SCHEMA)
+    required = {'queue_requests', 'one_open_company_request'}
+    if not required <= {r[0] for r in conn.execute('SELECT name FROM sqlite_master')}:
+        conn.executescript(SCHEMA)
     if 'company_id' not in {r[1] for r in conn.execute('PRAGMA table_info(queue_requests)')}:
         conn.execute('BEGIN IMMEDIATE')
         try:
@@ -70,8 +72,16 @@ def connect(settings) -> sqlite3.Connection:
         except BaseException:
             conn.rollback()
             raise
-    with conn:
-        conn.execute('UPDATE queue_requests SET company_id=(SELECT c.id FROM companies c WHERE c.company_key=queue_requests.company_key) WHERE company_id IS NULL')
+    # Opening an already-current queue must remain a read-only operation. Even
+    # an UPDATE matching zero rows needs SQLite's sole writer lock and can wait
+    # behind discovery publication. Recheck the predicate in the real update.
+    unlinked = '''company_id IS NULL AND EXISTS
+        (SELECT 1 FROM companies c WHERE c.company_key=queue_requests.company_key)'''
+    if conn.execute(f'SELECT 1 FROM queue_requests WHERE {unlinked} LIMIT 1').fetchone():
+        with conn:
+            conn.execute(f'''UPDATE queue_requests SET company_id=
+                (SELECT c.id FROM companies c WHERE c.company_key=queue_requests.company_key)
+                WHERE {unlinked}''')
     return conn
 
 

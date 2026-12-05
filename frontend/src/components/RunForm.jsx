@@ -31,9 +31,10 @@ export default function RunForm({ onChanged, onStarted, selectedCompany, onClear
     return r.ok ? { text: `Started the queue (pid ${r.body.pid}): ${r.body.note}.`, ok: true } : { text: r.body.error || "Could not start.", ok: false };
   }
 
-  async function act(work) {
+  async function act(work, pendingText = "Starting queue…") {
     if (busy) return;
     setBusy(true);
+    setMsg({ text: pendingText, ok: true });
     try {
       setMsg(await work());
     } catch {
@@ -59,18 +60,18 @@ export default function RunForm({ onChanged, onStarted, selectedCompany, onClear
     if (r.body.actor?.active) return { text: `${saved} A run is already working, so no second one was started.${r.body.actor.kind === "queue runner" ? " It takes eligible new entries within its scope and limit." : " Start the waiting queue when it has finished."}`, ok: !missed };
     const started = await startRunner();
     return { text: `${saved} ${started.text}`, ok: started.ok && !missed };
-  });
+  }, "Saving queue inputs…");
 
-  const check = (label, value, set) => <p><label><input type="checkbox" checked={value} onChange={(e) => set(e.target.checked)} /> {label}</label></p>;
+  const check = (label, value, set, disabled = false) => <p><label><input type="checkbox" checked={value} disabled={disabled} onChange={(e) => set(e.target.checked)} /> {label}</label></p>;
   return (
     <div>
       <p className="mut">
         Paste many job links or company names, one per line. They are saved first and stay saved across restarts. CSV/XLSX files are parsed into companies and openings; files are not queued. Manage company discovery and removal in Companies. Processing takes postings one at a time and stops at the review screen: it cannot submit.
       </p>
       <p><strong>Processing scope:</strong> {selectedCompany ? <>{selectedCompany.company} only. <button type="button" className="act sm sec" onClick={onClearCompany}>Clear company scope</button></> : "All eligible companies in the queue."}</p>
-      <textarea rows={5} value={inputs} aria-label="Job links and companies" placeholder="One per line: job URLs, company names, or a CSV/XLSX file name in data/" onChange={(e) => setInputs(e.target.value)} />
-      {check("Run earlier postings again (failed, blocked, or only partly done)", retry, setRetry)}
-      {check("Re-add postings I deleted", restore, setRestore)}
+      <textarea rows={5} value={inputs} disabled={busy} aria-label="Job links and companies" placeholder="One per line: job URLs, company names, or a CSV/XLSX file name in data/" onChange={(e) => setInputs(e.target.value)} />
+      {check("Run earlier postings again (failed, blocked, or only partly done)", retry, setRetry, busy)}
+      {check("Re-add postings I deleted", restore, setRestore, busy)}
       <p>
         When processing, go as far as{" "}
         <select value={through} onChange={(e) => setThrough(e.target.value)} aria-label="Go as far as">

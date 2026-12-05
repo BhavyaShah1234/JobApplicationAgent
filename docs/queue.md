@@ -13,6 +13,11 @@ support sharing the state directory over a network filesystem. Use
 `scripts/agentctl backup` for a consistent SQLite snapshot, including committed
 WAL data; see [backup and restore](deploy.md#backup-and-restore).
 
+Imports keep their inputs disabled while saving. If the response is lost, the
+server may already have committed some or all items: check Companies/Openings
+and Runs before retrying. There is no automatic mutation retry or claim that a
+transport failure rolled back the import.
+
 ## Dashboard (Queue page)
 
 - **Add to queue** saves the pasted lines (job links, company names, or the name of a CSV/XLSX file in `data/`), up to 200 at once. Each line gets its own result; lines that were not queued stay in the box.
