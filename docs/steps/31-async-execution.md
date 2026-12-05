@@ -166,9 +166,56 @@ files** in the commit. It passed **651 installed-image execution/document checks
 in 19.43 s**, without a host application-code overlay or network access. This
 is a scoped installed gate, not a full-suite pass. The matching native release
 is provisioned; affected live retests and full container application validation
-remain separate gates. A
-synthetic runtime replay harness is prepared but unexecuted; it is explicitly
-not a live model/portal benchmark.
+remain separate gates.
+
+The `e1e1e0d` candidate subsequently completed both full **container** workers
+through unsubmitted review in **792 s**, with all **23 required fields** verified.
+Both exact receipts, upload hashes, canonical job associations, locked headers,
+Education records and PDF bounds passed independent audit. All 86 permits were
+released, both groups stopped with zero reservation, and no submission occurred.
+The total includes **48.24 s** of two optional-question waits. This is scoped
+feasibility evidence. Final MongoDB content still asserted Atlas control-plane
+work under TGen and historical Atlas-feature work in the letter, so its document
+policy audit is explicitly **not clean** despite passing application mechanics.
+
+Next-candidate commits `1949f37` and `0607bd4` add the advisory company context
+below, exact Experience role/bullet review binding, and a shared distinction
+between vendor-product use and institutional product ownership. Cover letters
+must not upgrade client work into vendor-internal work. An independent actual
+bound-schema reproduction accepted wrong-role evidence before and rejected it
+after; it uses deterministic responses and is not live semantic-model proof.
+The focused context/review scope passed **574 checks**. A new observation FK
+exposed two real queue-removal failures; the correction retains historical jobs
+through the existing soft-cancel path, preserving suppression and source history.
+Its related scope passed **275 checks**. The final frozen fast tier passed
+**4,889 tests in 178.59 s** (183.98 s wall), with all 892 inputs unchanged and
+networking disabled. The separate docstring audit still has two failures and one
+pass: 599 undocumented names versus its unchanged baseline of 506. All 14 new
+public names are documented; this feature did not increase that debt.
+The `0607bd4` image built in **29.39 s**, matches all **206 committed runtime
+files**, and passed **724 installed checks in 23.40 s** without host application
+source or networking. Its native release is provisioned. Actual semantic-model
+and fresh application content acceptance remain separate, pending gates.
+
+Two unchanged four-case actual Voyager probes each passed **three of four**.
+`0607bd4` falsely blocked source-supported contractor work; `24013e6` clarified
+original-role source authority and fixed that case, but then falsely blocked an
+ordinary administration duty for lacking an original mention. These failed
+cases are retained: a prompt clarification is not a complete semantic-reliability
+fix. The latter change passed **580 related checks in 20.36 s**. The complete
+4,889-test snapshot predates that final prompt-only clarification. The rebuilt
+`24013e6` image matches 206 files and passed **724 installed checks in 22.87 s**;
+its provisioned native package also matches all 206 source hashes. A fresh
+Multi-phase pair is checking the real document/application and company-context
+paths; its result is pending, and no production rollout or formal comparison is
+implied by the small semantic probes.
+
+The first explicitly synthetic runtime proof failed in **30.90 s**, because its
+modified interpreter wrapper rejected the real `websockify` display helper.
+Every group stopped. This failed fixture run and release remain preserved; the
+wrapper correction forwards only that helper to the original interpreter. The
+next proof and campaign remain pending. No synthetic result establishes live
+model or portal performance.
 
 ### Live prerequisite counterevidence (5 December)
 
@@ -434,6 +481,30 @@ establish candidate ownership. Existing ownership/relevance gates remain;
 automatic company-based resume reranking is a separately measured change and does
 not block queue acceptance.
 
+The source implementation passes current-image checks. In the fresh native
+Multi-phase run, accepted Zoox and MongoDB preparation each recorded one canonical
+posting; normal read-only CLI queries returned their sourced summaries (25 and
+nine observed skills respectively). Single live integration and replay
+idempotency across the remaining accepted phases still need validation. `company_skill_observations` retains append-only accepted-source
+observations; summaries use the latest accepted observation per canonical job.
+Refreshes retract that job's old skill contribution, and repeated imports or
+phase handoffs do not inflate posting support. Each source records the company,
+role family (or explicit unclassified state), source URL, capture/acceptance times,
+JD and acceptance hashes, structured field and exact quoted context. Mixed or
+optional qualification wording stays unspecified rather than being asserted as
+mandatory. Only fresh complete Single extractions or receipt-bound accepted
+managed sources contribute; old cached outputs are not backfilled silently.
+
+```bash
+jobagent skills company-context 'Company name'
+jobagent skills company-context 'Company name' --role ROLE_ID --json
+```
+
+These commands read without creating identities or schema. Missing evidence is
+reported explicitly. The feature makes no model calls, changes no ownership or
+graph ranking, and offers no claim about hiring probability. Historical queue
+removal retains these records while suppressing rediscovery.
+
 ## 3. Single-mode prerequisite acceptance
 
 Create four private CSVs from **ten distinct companies** in `asu_contacts.csv`,
@@ -571,15 +642,28 @@ checks, duplicate work and unfinished jobs cannot count as speed gains.
 Use two postings from each of **Lever, Greenhouse, Workday, Ashby and Workable**:
 ten postings in each mode, **40 unsubmitted review-stage attempts**, separate from
 the prerequisite's two review checks. Freeze inputs/models, pre-record randomized
-mode order and run one mode batch at a time. Use the same explicit two-request
-model budget; Single's production defaults remain unchanged.
+mode order and run one mode batch at a time. The primary live Single baseline
+must use the **actual existing dashboard queue endpoint and legacy queue runner**,
+not a managed Single execution. This corrects the provisional benchmark adapter
+before registration or any formal forty-attempt cohort has started.
 
-For the controlled mode comparison, Single means one managed whole-pipeline
-worker, using the same isolation, frozen inputs and shared request limiter as the
-other layouts. The dashboard's default Single path remains the legacy queue
-runner. Report those as distinct execution paths: managed-Single results cannot
-establish a speedup over the legacy runner's persistent-browser/cache behavior
-without a separate matched legacy measurement.
+Use the same candidate image, frozen initial data/cache/profile preparation and
+8 GiB worker budget. Preserve each mode's ordinary within-run reuse: legacy
+Single keeps its persistent browser profile across postings and may perform its
+existing preliminary pacing scrape plus forced pipeline scrape. Record both
+invocations rather than normalizing them away. The three managed layouts retain
+their shared two-request limiter. Legacy Single retains its existing request
+behavior; imposing a new limiter or proxy would change the requested baseline.
+Report this policy difference explicitly. Legacy HTTP/token/concurrency and
+LLM-permit submetrics remain **unmeasured**, not zero or copied from managed
+telemetry. Primary wall-time, completion, phase, HITL and kernel-resource endpoints
+are measured in all four layouts; distinguish control-plane resource accounting.
+
+In the separate controlled runtime replay, Single is an explicitly labelled
+managed whole-pipeline control with the same isolation and shared limiter as the
+other layouts. Those synthetic equal-budget results measure orchestration only.
+They cannot substitute for the actual current-workflow live baseline or establish
+a universal causal speedup from concurrency alone.
 
 Each mode's benchmark cohort uses an independent experiment state seeded from
 the same frozen baseline. All workers within that cohort share its one canonical

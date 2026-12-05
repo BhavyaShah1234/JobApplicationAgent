@@ -151,3 +151,14 @@ in all four modes, including failed or incomplete attempts. No speedup, higher A
 score or interview-rate improvement is established merely by implementing these
 modes. External ATS scans are excluded from the timed live comparison, and no
 application is submitted.
+
+
+The live comparison uses the actual legacy dashboard Single workflow as its
+baseline. Its ordinary profile reuse, preliminary pacing scrape and model-request
+behavior remain intact. Legacy HTTP/token/concurrency telemetry is not currently
+available and is reported as unmeasured. The other three layouts have managed
+request accounting and limits. Compare common wall-time, completed reviews,
+phase/HITL timings and clearly scoped resource measurements; do not attribute
+all differences solely to concurrency. The separately labelled synthetic replay
+uses managed Single as an equal-budget orchestration control, not a replacement
+for the production-default baseline.

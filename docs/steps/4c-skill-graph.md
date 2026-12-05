@@ -68,3 +68,26 @@ Positive candidate experience/project prose remains eligible ownership evidence.
 Incremental saved ingestion refreshes every configured role under the graph lock, including roles with no postings and role changes when the JD is unchanged. This local refresh makes no model call. Unknown new duty names must use posting vocabulary; an ungrounded name falls back to general tooling without losing the posting’s real skills. Canonical duties remain reusable. Existing graph data needs an operational rebuild before this new-ingestion guard can be claimed to have removed an old bad node.
 
 The combined implementation gate passed 388 tests in 110.49 seconds, including graph, source-routing and real local Chrome regressions; this is not a fresh full-suite or fresh tailoring acceptance claim. Live graph operations and current portal acceptance are recorded separately in PROJECT_STATUS.md.
+
+
+## Advisory company demand (Step 31, private candidate)
+
+`jobagent skills company-context 'Company name' [--role ROLE_ID] [--json]` reads
+accepted JD evidence by canonical employer and role family. It counts unique
+postings and distinguishes required, preferred, duty and unspecified mentions,
+retaining source quotes, URLs, capture times and acceptance hashes. Refreshes
+replace each posting's current contribution without deleting observation history.
+Mixed qualification wording is kept conservative rather than promoted to a
+mandatory requirement.
+
+This is a separate advisory ledger, not candidate ownership or automatic resume
+reranking. It makes no model calls and never changes `approved.json` or the
+profile. Incomplete extractions, unaccepted worker files and legacy cached JDs
+without a fresh acceptance marker add no evidence. A missing database or ledger
+returns an explicit no-evidence result without migration. CLI output limits the
+number of displayed skills and sources; counts remain observational demand,
+not a complete statement of hiring requirements or interview probability.
+
+The source and caller tests pass; current-image/live acceptance is recorded in
+[Step 31](31-async-execution.md). The existing Role → Duty → Skill suggestion and
+ownership gates above remain independent.

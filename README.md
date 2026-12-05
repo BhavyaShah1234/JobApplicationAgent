@@ -45,22 +45,36 @@ retained for audit; rejected observations are not thousands of queued applicatio
 DoorDash discovery remains blocked and Pure Storage resolution exhausted its
 budget; neither company is marked as a completed catalog.
 
-Proof scopes are separate: the execution fast-tier snapshot passed 4,765 tests
-in 176.53 seconds, excluding browser/simulation tests and the known separate
-docstring audit. The final request-recovery/kernel-metrics scope passed 41 tests;
-170 frontend tests and three bundle/provenance checks passed. An earlier installed
-candidate passed 438 checks without host application-source overlays; the latest
-installed `7dfdcd1` scope passed 475. A managed container scrape reached accepted
-publication and confirmed shutdown. The installed dashboard also launched two
-full native Multi-container agents: Zoox and MongoDB both reached accepted ready
-review, all 23 required fields verified, matching uploads and fully stopped
-groups. That pair took 1,137 seconds including 178.67 seconds of test-assistant
-wait. It proves functional overlap, not a controlled speedup or approval of new
-document claims. These are not a full-release or four-mode acceptance claim.
-Production remains unchanged. Subsequent mode
-acceptance includes both worker backends, dashboard controls, replay benchmarks
-and 40 unsubmitted attempts across ten real postings. The [execution guide](docs/execution.md)
-documents the implemented host-supervisor commands and their validation gate.
+Current validation scopes are separate:
+
+- The last complete frozen fast-tier snapshot passed **4,889 tests in 178.59 seconds**;
+  browser/simulation tests and the separately failing docstring audit are excluded.
+  The audit remains at 599 undocumented public names versus its 506 baseline.
+- The private `24013e6` image matches all 206 committed runtime files and passed
+  **724 installed execution/document checks in 22.87 seconds**, with no host
+  application-code mount or networking. It is not deployed to production.
+- Two full native Multi-container agents reached accepted Zoox/MongoDB review:
+  all 23 required fields verified, matching uploads, and both groups stopped.
+  Their 1,137-second total includes 178.67 seconds of test-assistant wait.
+- Hybrid accepted all six phases and both reviews, with exact artifact handoffs
+  and actual dashboard Pause/Resume/Drain checks. Its 723-second elapsed time
+  includes those controls and is not a comparable speed sample.
+- A one-group Multi-phase run failed during documents and produced no review.
+  Reproduced duplicate-repair routing and numeric-paraphrase defects are fixed;
+  the subsequent full-container retest reached both reviews in 792 seconds,
+  including 48.24 seconds of optional-question waits. Its final MongoDB packet
+  still has two narrow product-ownership concerns, so content acceptance is withheld.
+  Exact role-bound review is tested; vendor-attribution reliability remains partial:
+  two four-case Voyager probes each passed three cases, with different false blockers.
+  A fresh Multi-phase content/summary integration check is in progress.
+  Managed bare-URL employer pacing is corrected and independently reviewed.
+  Prior failures and the first failed synthetic-harness proof are retained.
+
+These checks do not establish a full-release pass, four-mode speedup, or approval
+of generated work claims. Production remains unchanged. Remaining mode acceptance
+includes both worker backends, replay benchmarks and 40 unsubmitted attempts
+across ten real postings. The [execution guide](docs/execution.md) documents
+host-supervisor commands and the validation gate.
 
 Each Hybrid edge below is an eligible handoff. It does not broadcast one opening
 to multiple workers: one durable owner claims each phase.
@@ -358,6 +372,8 @@ jobagent skills build
 jobagent skills show
 jobagent skills suggest outputs/COMPANY/JOB_ID
 jobagent skills explain 'PyTorch'
+# New private candidate: accepted employer/role demand, without ownership changes:
+jobagent skills company-context 'Company name' --json
 jobagent skills export --out /app/state/skills/graph.mmd
 # Explicit ownership assertion; run only when true:
 jobagent skills approve 'PyTorch'
