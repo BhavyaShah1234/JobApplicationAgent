@@ -212,19 +212,33 @@ def page_png(pdf: Path, dpi: int = 110) -> bytes:
         return Path(tmp, "page.png").read_bytes()
 
 
-def review(pdf: Path, model: str | None = None, log=None) -> list[str]:
+def review(pdf: Path, model: str | None = None, log=None, *, report: dict | None = None) -> list[str]:
     """Vision-model layout review of page 1 (settings.model_vision by default); [] if the model is unavailable."""
     from jobagent import llm
     from jobagent.config import get_settings
+    import time, hashlib
     name = model or get_settings().model_vision
+    started = time.monotonic()
+    if report is not None:
+        report.update(model=name, status='running')
     try:
+        fingerprint = hashlib.sha256(pdf.read_bytes()).hexdigest()
+        if report is not None:
+            report['pdf_sha256'] = fingerprint
         img = base64.b64encode(page_png(pdf)).decode()
         msgs = [SystemMessage(REVIEW_PROMPT),
                 HumanMessage(content=[{"type": "text", "text": "The resume page:"},
                                       {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img}"}}])]
-        out = llm.structured_invoke(llm.writer(3000, timeout=300, model=name), VisualReview, msgs, log=log)
+        out = llm.structured_invoke(llm.writer(3000, timeout=300, model=name), VisualReview, msgs, log=log,
+                                    deadline_s=get_settings().document_vision_deadline_s)
+        if hashlib.sha256(pdf.read_bytes()).hexdigest() != fingerprint:
+            raise ValueError('PDF changed during visual review')
     except Exception as e:
         if log:
             log(f"layout review ({name}) unavailable: {type(e).__name__}")
+        if report is not None:
+            report.update(status='unavailable', error=type(e).__name__, seconds=time.monotonic()-started)
         return []
+    if report is not None:
+        report.update(status='complete', findings=len(out.issues), seconds=time.monotonic()-started)
     return [f"{i.kind} at {i.where}: {i.detail}" for i in out.issues]

@@ -244,3 +244,43 @@ def test_safe_owned_skill_allocation_is_not_blocked_by_unrelated_experience_find
     result=M.check_layout({'ctx':ctx,'f':f})
     assert result['tasks']['experience']
     assert calls==[1]
+
+
+@pytest.mark.parametrize('failure',[False,True])
+def test_optional_visual_review_records_its_pdf_and_bounded_actual_outcome(tmp_path,monkeypatch,failure):
+    from jobagent.tools import layout
+    pdf=tmp_path/'resume.pdf';pdf.write_bytes(b'the actual PDF');report={};calls=[]
+    monkeypatch.setattr(layout,'page_png',lambda _:b'image')
+    monkeypatch.setattr(M.llm,'writer',lambda *a,**kw:object())
+    def invoke(*args,**kwargs):
+        calls.append(kwargs)
+        if failure:raise M.llm.StructuredError('vision timed out','timeout')
+        return layout.VisualReview(issues=[])
+    monkeypatch.setattr(M.llm,'structured_invoke',invoke)
+    assert layout.review(pdf,report=report)==[]
+    assert calls[0]['deadline_s']==get_settings().document_vision_deadline_s
+    assert report['status']==('unavailable' if failure else 'complete')
+    assert report['pdf_sha256']==hashlib.sha256(pdf.read_bytes()).hexdigest()
+
+
+def test_stale_visual_result_is_not_reported_as_a_clean_final_pdf(tmp_path,monkeypatch):
+    from jobagent.tools import layout
+    pdf=tmp_path/'resume.pdf';pdf.write_bytes(b'original');report={}
+    monkeypatch.setattr(layout,'page_png',lambda _:b'image')
+    monkeypatch.setattr(M.llm,'writer',lambda *a,**kw:object())
+    def invoke(*args,**kwargs):
+        pdf.write_bytes(b'changed');return layout.VisualReview(issues=[])
+    monkeypatch.setattr(M.llm,'structured_invoke',invoke)
+    assert layout.review(pdf,report=report)==[]
+    assert report['status']=='unavailable' and report['error']=='ValueError'
+
+
+def test_visual_unavailability_stays_visible_in_document_manifest(tmp_path,monkeypatch):
+    from test_documents import PDF,GOOD_RESUME,GOOD_LETTER,MET
+    for name in ['resume.pdf','cover_letter.pdf']:(tmp_path/name).write_bytes(PDF)
+    monkeypatch.setattr(D,'_template_problem',lambda _: '')
+    result=D.assess(tmp_path,resume={**GOOD_RESUME,'visual_review':{'status':'unavailable','model':'vision'}},
+        letter=GOOD_LETTER,ats=MET,policy='warn',target=90)
+    assert result['valid']  # optional is not a mandatory content/layout pass
+    assert any('Visual review unavailable' in x for x in result['warnings'])
+    assert result['resume']['visual_review']['status']=='unavailable'

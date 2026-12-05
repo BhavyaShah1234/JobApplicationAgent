@@ -203,6 +203,11 @@ def assess(job_dir: Path, *, resume: dict, letter: dict | None, ats: dict, polic
             blockers.append(f"cover letter: {i}")
     status = ats_status(ats.get("average"), ats.get("complete", False), target, ats.get("scored", False))
     warnings = []
+    visual = resume.get('visual_review') or {}
+    if visual.get('status') == 'unavailable':
+        warnings.append(f"Visual review unavailable ({visual.get('model')}); inspect the final PDF")
+    elif visual.get('status') == 'complete' and visual.get('pdf_sha256') != _sha(job_dir/'resume.pdf'):
+        warnings.append('Visual review covered an earlier draft; inspect the final PDF')
     for c in resume.get("coverage_limited", []):             # F18: arithmetic limits of the page, not a defect of the build
         warnings.append(f"resume coverage: {c}")
     if status != "met":
@@ -217,7 +222,7 @@ def assess(job_dir: Path, *, resume: dict, letter: dict | None, ats: dict, polic
                        "hard_issues": list(resume.get("hard_issues", [])), "claims_issues": list(resume.get("claims_issues", [])),
                        "build_findings": list(resume.get("build_findings", [])),
                        "failure": resume.get("failure") or (rproblem if rproblem else None),
-                       "build_failure": resume.get("failure")},
+                       "build_failure": resume.get("failure"), "visual_review": visual},
             "cover_letter": {"valid": bool(l_valid), "pages": lpages, "sha256": _sha(job_dir / "cover_letter.pdf"),
                              "issues": list((letter or {}).get("issues", [])), "words": (letter or {}).get("words"),
                              "resume_binding": (letter or {}).get('resume_binding')},
@@ -392,6 +397,7 @@ def refresh(job_dir: Path, policy: str, target: float, letter: dict | None = Non
     new = assess(job_dir, resume={"produced": (job_dir / "resume.pdf").exists(), "hard_issues": hard, "claims_issues": claims,
                                   # Revalidation never invents new generation provenance or upgrades an old template.
                                   "template_sha256": old_resume.get("template_sha256"),
+                                  "visual_review": old_resume.get('visual_review', {}),
                                   "build_findings": list(dict.fromkeys(build)), "evidence_blockers": evidence_blockers},
                  letter=letter, ats=ats, policy=policy, target=target)
     return save(job_dir, new)

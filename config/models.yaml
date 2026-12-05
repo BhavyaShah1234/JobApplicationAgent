@@ -6,4 +6,5 @@
 # model_document_reviewer: ""  # empty inherits the document writer/router
 # model_repo_card: ""          # empty inherits model_writer
 # repo_card_deadline_s: 60      # optional repository analysis, per call
+# document_vision_deadline_s: 90  # optional PDF visual review; unavailability is reported
 # llm_structured_method: function_calling  # json_mode and json_schema remain available fallbacks

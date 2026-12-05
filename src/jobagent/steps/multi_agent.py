@@ -374,6 +374,7 @@ class State(TypedDict, total=False):
     budget_feedback: dict            # initial limited-site feedback retained during unlimited-site refinements
     history: Annotated[list, operator.add]
     local_best: dict                 # locally validated version, retained even if a later edit/scorer fails
+    visual_review: dict              # optional visual outcome, bound to the PDF it actually inspected
     ats_unavailable: bool
 
 
@@ -1000,10 +1001,12 @@ def check_layout(state: State) -> dict:
             log(f"content review suggestion (no automatic rewrite): {fd.issue}")
         elif fd.agent != "skills":
             tasks[fd.agent].append(fd.issue)
+    visual_report = dict(state.get('visual_review') or {})
     if pages == 1 and not err and not state.get("reviewed"):
         # Vision runs once per cycle; semantic findings above are bound to each
         # visible content revision, so later edits cannot bypass the review.
-        tasks["experience"] += [v for v in layout.review(job_dir / "resume.pdf", log=log)
+        visual_report = {}
+        tasks["experience"] += [v for v in layout.review(job_dir / "resume.pdf", log=log, report=visual_report)
                                 if v.split(" ", 1)[0] in {"odd_characters", "overlap", "overflow", "alignment"}]
         reviewed = True
     else:
@@ -1019,7 +1022,7 @@ def check_layout(state: State) -> dict:
     kept = {}
     if pages == 1 and not err and not hard and all((job_dir / name).is_file() for name in ("resume.pdf", "resume.tex")):
         kept["local_best"] = _snapshot(ctx, f, hard, reviewed_content)
-    return {"f": f, "tasks": tasks, "layout_issues": [x for t in tasks.values() for x in t],
+    return {"f": f, "tasks": tasks, "visual_review": visual_report, "layout_issues": [x for t in tasks.values() for x in t],
             "hard": hard, **kept,
             "layout_pass": state.get("layout_pass", 0) + 1, "history": [f"validator {n}"],
             "reviewed": reviewed, "skills_padding_attempted": padding_attempted, "skills_allocations": allocations, **reviewed_content}
@@ -1863,6 +1866,7 @@ def _run_job(job_dir: Path, slug: str, models: dict, sites=SITES, log=print, *, 
             'elapsed_s':elapsed,'external_ats_s':ats_wait,'generation_s':max(0,elapsed-ats_wait),
             'ats_rounds':len(panel_history)})
     return {"document_strategy": strategy, "source_inputs_changed": source_inputs_changed,
+            "visual_review": final.get('visual_review', {}),
             "average": avg, "scores": summary["scores"],
             "template_sha256": documents.template_fingerprint(template_text),
             "average_sites": summary["sites"], "average_missing": summary["missing"],

@@ -530,7 +530,8 @@ def tailor_cmd(
         model = s.model_writer  # the same model for every agent (chosen 2026-11-02)
         document_models = {'writer': model, 'reviewer': s.model_document_reviewer or model,
                            'repository': s.model_repo_card or model, 'vision': s.model_vision,
-                           'repository_deadline_s': s.repo_card_deadline_s}
+                           'repository_deadline_s': s.repo_card_deadline_s,
+                           'vision_deadline_s': s.document_vision_deadline_s}
         sites = () if no_ats else M.SITES
         resume_outputs = ["resume.pdf", "resume.tex", "filled.json", "resume.layout.json"]
         if "\\section{Projects}" in (s.data_dir / "templates" / "resume.tex").read_text():

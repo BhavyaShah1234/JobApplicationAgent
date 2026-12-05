@@ -13,7 +13,7 @@ from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, Settings
 CONFIG_FILES = ("models", "forms", "ats", "browser", "queue", "learning", "logging", "skills", "documents")
 CONCERN = {                      # which file each setting belongs to
     "models": ["openai_base_url", "ollama_base_url", "model_planner", "model_vision", "model_fast", "model_embed", "model_writer",
-               "model_document_reviewer", "model_repo_card", "repo_card_deadline_s",
+               "model_document_reviewer", "model_repo_card", "repo_card_deadline_s", "document_vision_deadline_s",
                "fallback_planner", "fallback_vision", "fallback_fast", "fallback_embed", "llm_max_retries", "llm_timeout_s",
                "llm_call_deadline_s", "llm_max_calls", "llm_rate_retries", "llm_structured_method"],
     "forms": ["filling_strategy", "apply_max_pages"],
@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     model_document_reviewer: str = ""
     model_repo_card: str = ""
     repo_card_deadline_s: float = Field(default=60.0, gt=0)
+    document_vision_deadline_s: float = Field(default=90.0, gt=0)
 
     @property
     def document_reviewer(self) -> str:
