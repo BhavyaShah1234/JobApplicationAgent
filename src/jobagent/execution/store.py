@@ -13,6 +13,7 @@ import json
 import re
 import sqlite3
 import time
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 
@@ -375,14 +376,31 @@ def set_observed_state(conn, execution_id, state) -> dict:
         if run['observed_state'] in TERMINAL and state != run['observed_state']:
             raise Conflict('terminal execution observations cannot be reversed')
         if state in TERMINAL:
+            # An explicit cancel may close a run whose runtimes are all stopped while remote actions remain unresolved.
+            # Their tasks, reconciliation flags, named locks and pacing holds stay exactly as they are.
+            closing = int(state == 'cancelled' and run['requested_state'] == 'cancelled')
             if conn.execute('SELECT 1 FROM execution_attempts a JOIN execution_tasks t ON t.id=a.task_id WHERE t.execution_id=? AND a.stopped_at IS NULL', (run['id'],)).fetchone():
                 raise Conflict('execution still has an unacknowledged runtime scope')
             if conn.execute("SELECT 1 FROM execution_groups WHERE execution_id=? AND state!='stopped'", (run['id'],)).fetchone():
                 raise Conflict('execution still owns runtime capacity')
-            if conn.execute("SELECT 1 FROM execution_permits p JOIN execution_attempts a ON a.id=p.attempt_id JOIN execution_tasks t ON t.id=a.task_id WHERE t.execution_id=? AND p.state='held'", (run['id'],)).fetchone():
+            retained = ','.join('?' for _ in RESOURCE_LIMITS)
+            if conn.execute(f"""SELECT 1 FROM execution_permits p JOIN execution_attempts a ON a.id=p.attempt_id
+                    JOIN execution_tasks t ON t.id=a.task_id WHERE t.execution_id=? AND p.state='held'
+                    AND NOT (? AND a.reconciliation_required=1 AND p.resource NOT IN ({retained}))""",
+                    (run['id'], closing, *RESOURCE_LIMITS)).fetchone():
                 raise Conflict('execution still owns resource permits')
-            if conn.execute("SELECT 1 FROM execution_tasks WHERE execution_id=? AND state IN ('orphaned','reconciliation_required')", (run['id'],)).fetchone():
+            if conn.execute("""SELECT 1 FROM execution_tasks t LEFT JOIN execution_attempts a ON a.id=t.current_attempt_id
+                    WHERE t.execution_id=? AND t.state IN ('orphaned','reconciliation_required')
+                    AND NOT (? AND t.state='reconciliation_required' AND COALESCE(a.reconciliation_required,0)=1)""",
+                    (run['id'], closing)).fetchone():
                 raise Conflict('execution still requires reconciliation')
+            if closing:
+                # the legacy queue knows nothing of managed holds: a held opening must not stay in line there
+                conn.execute("""UPDATE jobs SET status='needs_attention',claimed_by=NULL,lease_until=NULL,
+                        notes='A managed application needs reconciliation before this opening is worked again'
+                    WHERE status IN ('queued','running','scraped','tailored') AND id IN (
+                        SELECT t.job_id FROM execution_tasks t JOIN execution_attempts a ON a.id=t.current_attempt_id
+                        WHERE t.execution_id=? AND a.reconciliation_required=1)""", (run['id'],))
             if state == 'completed' and conn.execute("SELECT 1 FROM execution_tasks WHERE execution_id=? AND state NOT IN ('succeeded','cancelled')", (run['id'],)).fetchone():
                 raise Conflict('execution has unfinished tasks')
         conn.execute('UPDATE execution_runs SET observed_state=?,updated_at=unixepoch() WHERE id=?', (state, run['id']))
@@ -485,6 +503,42 @@ def require_company_reservation(conn, attempt_id, token) -> dict:
     return result
 
 
+def opening_hold(conn, job_id, *, excluding=None) -> dict | None:
+    """The unresolved remote action on an opening, in any execution but `excluding`.
+
+    Args:
+        conn: Canonical connection.
+        job_id: Canonical opening ID.
+        excluding: An execution whose own tasks are not reported.
+
+    Returns:
+        `{'attempt_id', 'execution_id'}` of an attempt awaiting reconciliation, or None.
+    """
+    row = conn.execute("""SELECT a.id AS attempt_id,t.execution_id FROM execution_tasks t
+        JOIN execution_attempts a ON a.id=t.current_attempt_id
+        WHERE t.job_id=? AND a.reconciliation_required=1 AND t.execution_id!=? LIMIT 1""", (job_id, excluding or '')).fetchone()
+    return None if row is None else {'attempt_id': row[0], 'execution_id': row[1]}
+
+
+def account_hold(conn, url) -> dict | None:
+    """The unresolved remote action still holding the account lock of this posting's host, or None.
+
+    Args:
+        conn: Canonical connection.
+        url: Canonical posting address.
+
+    Returns:
+        `{'attempt_id', 'execution_id'}` of the attempt that keeps the lock until it is reconciled.
+    """
+    host = urlsplit(url or '').hostname
+    if not host:
+        return None
+    row = conn.execute("""SELECT a.id,t.execution_id FROM execution_permits p JOIN execution_attempts a ON a.id=p.attempt_id
+        JOIN execution_tasks t ON t.id=a.task_id WHERE p.resource=? AND p.state='held' AND a.reconciliation_required=1 LIMIT 1""",
+                       ('account:' + host.casefold(),)).fetchone()
+    return None if row is None else {'attempt_id': row[0], 'execution_id': row[1]}
+
+
 def _policy_allows(conn, run, task, worker_id, *, already_running=False):
     if run['observed_state'] in TERMINAL or run['requested_state'] == 'cancelled':
         return False
@@ -505,6 +559,11 @@ def _policy_allows(conn, run, task, worker_id, *, already_running=False):
                 and work['status'] in {'pending', 'running'})
     job = _row(conn, 'jobs', task['job_id'])
     company = _company(conn, job)
+    if opening_hold(conn, job['id'], excluding=run['id']) is not None:
+        return False
+    # an application that would have to wait on an unresolved account is not started at all, in this run or a new one
+    if run['through_stage'] == 'apply' and account_hold(conn, job['url']) is not None:
+        return False
     if task['kind'] in {'documents', 'apply'}:
         try:
             if not _reservation_result(conn, run['id'], task['job_id'])['confirmed']:
@@ -1062,6 +1121,9 @@ def reconcile_attempt(conn, attempt_id, token, *, safe_to_retry, note) -> dict:
         conn.execute('UPDATE execution_attempts SET reconciliation_note=? WHERE id=?', (note, attempt_id))
         if safe_to_retry:
             conn.execute("UPDATE execution_attempts SET reconciliation_required=0,remote_uncertain=0,state='failed' WHERE id=?", (attempt_id,))
+            # the runtime is stopped and the remote state is settled: the locks kept for this question are free again
+            conn.execute("UPDATE execution_permits SET state='released',released_at=unixepoch() WHERE attempt_id=? AND state='held'", (attempt_id,))
+            conn.execute("UPDATE execution_resource_waits SET state='released',released_at=? WHERE attempt_id=? AND state='acquired'", (time.time(), attempt_id))
             conn.execute("UPDATE execution_tasks SET state='failed',updated_at=unixepoch() WHERE id=?", (task['id'],))
         return _row(conn, 'execution_attempts', attempt_id)
 
@@ -1109,6 +1171,13 @@ def retry_task(conn, task_id) -> dict:
         task = _row(conn, 'execution_tasks', _uuid(task_id))
         if task['state'] not in {'failed', 'orphaned'} or not task['current_attempt_id']:
             raise Conflict('task is not retryable')
+        run = get_execution(conn, task['execution_id'])
+        if run['observed_state'] in TERMINAL or run['requested_state'] == 'cancelled':
+            ended = run['observed_state'] if run['observed_state'] in TERMINAL else 'being cancelled'
+            again = (f"queue it again if it is not queued (`jobagent queue requeue {task['job_id']}`), then start a new execution "
+                     f"(`jobagent execution start --job-id {task['job_id']} ...`)" if task['job_id'] is not None else
+                     f"import the company again, then start a new execution (`jobagent execution start --company-id {task['company_id']} ...`)")
+            raise Conflict(f"execution {run['id']} is {ended}: retry cannot reopen it. To work this again, {again}")
         attempt = _row(conn, 'execution_attempts', task['current_attempt_id'])
         if attempt['stopped_at'] is None or attempt['reconciliation_required']:
             raise Conflict('physical stop/reconciliation is required before retry')

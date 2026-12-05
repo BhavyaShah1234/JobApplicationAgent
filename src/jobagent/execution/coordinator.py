@@ -202,12 +202,25 @@ class Supervisor:
             # Readiness checks are advisory; claim_task rechecks and reserves
             # pacing under BEGIN IMMEDIATE. A paced, unadmitted candidate must
             # not consume the opening limit and starve a later employer.
+            unadmitted = "state='pending' AND job_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM execution_admissions a WHERE a.execution_id=execution_tasks.execution_id AND a.job_id=execution_tasks.job_id)"
+            admissions = conn.execute('SELECT COUNT(*) FROM execution_admissions WHERE execution_id=?', (run['id'],)).fetchone()[0]
+            if admissions >= run['opening_limit']:
+                with conn:
+                    conn.execute(f"UPDATE execution_tasks SET state='cancelled',note='Opening limit filled by other openings' WHERE execution_id=? AND {unadmitted}", (run['id'],))
+            paused = 0
             for pending in conn.execute("SELECT t.id AS task_id,j.* FROM execution_tasks t JOIN jobs j ON j.id=t.job_id WHERE t.execution_id=? AND t.state='pending' AND NOT EXISTS (SELECT 1 FROM execution_admissions a WHERE a.execution_id=t.execution_id AND a.job_id=t.job_id)", (run['id'],)).fetchall():
                 candidate = store.get_task(conn, pending['task_id'])
-                if (not store._pacing_allows(conn, dict(pending), pacing_policy, time.time())
-                        or not store._policy_allows(conn, run, candidate, 'coordinator-readiness')):
-                    with conn:
-                        conn.execute("UPDATE execution_tasks SET state='cancelled',note='Company pacing deferred new admission' WHERE id=? AND state='pending'", (pending['task_id'],))
+                allowed = store._policy_allows(conn, run, candidate, 'coordinator-readiness')
+                if not allowed and store._policy_allows(conn, run, candidate, 'coordinator-readiness', already_running=True):
+                    # only the company's pause stands in the way: the opening keeps its place and waits, without
+                    # using up the opening limit while others can be worked
+                    paused += 1
+                    continue
+                if allowed and store._pacing_allows(conn, dict(pending), pacing_policy, time.time()):
+                    continue
+                note = 'Company pacing deferred new admission' if allowed else 'No longer admissible: removed, cancelled, protected, held or not queued'
+                with conn:
+                    conn.execute("UPDATE execution_tasks SET state='cancelled',note=? WHERE id=? AND state='pending'", (note, pending['task_id']))
             if 'job_ids' not in scope:
                 query = "SELECT r.id,r.company_id FROM queue_requests r JOIN companies c ON c.id=r.company_id WHERE r.status='pending' AND c.paused=0 AND c.status!='removed'"
                 args = []
@@ -219,6 +232,7 @@ class Supervisor:
             from jobagent.tools import jobqueue
             jobs = list(jobqueue.pending(conn))
             selected = conn.execute("SELECT COUNT(DISTINCT t.job_id) FROM execution_tasks t WHERE t.execution_id=? AND t.job_id IS NOT NULL AND (t.state!='cancelled' OR EXISTS (SELECT 1 FROM execution_admissions a WHERE a.execution_id=t.execution_id AND a.job_id=t.job_id))", (run['id'],)).fetchone()[0]
+            selected -= paused
             for job in jobs:
                 if selected >= run['opening_limit']:
                     break
@@ -379,6 +393,10 @@ class Supervisor:
 
     def _dispatch(self, conn, run, backend, groups, snapshot, frozen):
         tasks = [dict(row) for row in conn.execute('SELECT t.*,j.company_id AS owner_company FROM execution_tasks t LEFT JOIN jobs j ON j.id=t.job_id WHERE t.execution_id=? ORDER BY t.rowid', (run['id'],))]
+        # A held task whose runtime is proved stopped occupies no slot: the opening and its locks stay held in the store.
+        stopped = {row[0] for row in conn.execute("""SELECT t.id FROM execution_tasks t JOIN execution_attempts a ON a.id=t.current_attempt_id
+            WHERE t.execution_id=? AND t.state IN ('orphaned','reconciliation_required') AND a.stopped_at IS NOT NULL""", (run['id'],))}
+        tasks = [task for task in tasks if task['id'] not in stopped]
         for task in tasks:
             task['company_id'] = task['company_id'] or task['owner_company']
             task['ready'] = task['state'] == 'pending' and not conn.execute("SELECT 1 FROM execution_dependencies d JOIN execution_tasks p ON p.id=d.prerequisite_id WHERE d.task_id=? AND (p.state!='succeeded' OR p.accepted_manifest_ref IS NULL)", (task['id'],)).fetchone()
@@ -421,6 +439,10 @@ class Supervisor:
             conn.execute("UPDATE execution_tasks SET waiting_reason='' WHERE execution_id=? AND state='pending'", (run['id'],))
             for blocked in plan['blocked']:
                 conn.execute("UPDATE execution_tasks SET waiting_reason=? WHERE id=? AND state='pending'", (blocked['reason'], blocked['task_id']))
+            conn.execute("""UPDATE execution_tasks SET waiting_reason='company is paused' WHERE execution_id=? AND state='pending'
+                AND job_id IN (SELECT j.id FROM jobs j JOIN companies c ON c.id=j.company_id WHERE c.paused=1)
+                AND NOT EXISTS (SELECT 1 FROM execution_admissions a WHERE a.execution_id=execution_tasks.execution_id
+                                AND a.job_id=execution_tasks.job_id)""", (run['id'],))
         return plan
 
     def _release_stopped(self, conn, attempt):
@@ -584,10 +606,16 @@ class Supervisor:
         rows = [dict(row) for row in conn.execute('SELECT t.*,a.stopped_at FROM execution_tasks t LEFT JOIN execution_attempts a ON a.id=t.current_attempt_id WHERE t.execution_id=?', (run['id'],))]
         active = any(row['current_attempt_id'] and row['stopped_at'] is None for row in rows)
         held = any(row['state'] in {'orphaned', 'reconciliation_required'} for row in rows)
-        if held:
+        # an explicit cancel closes a run once nothing is running, leaving unresolved openings held
+        closing = run['requested_state'] == 'cancelled' and not active
+        if held and not closing:
             return 'blocked'
         if active:
             return None
+        if held:
+            with conn:
+                conn.execute("""UPDATE execution_tasks SET state='failed',note='Stopped without a remote action; closed by cancel'
+                    WHERE execution_id=? AND state='orphaned'""", (run['id'],))
         if run['requested_state'] == 'paused':
             return 'paused'
         if run['requested_state'] in {'draining', 'cancelled'}:
@@ -613,16 +641,17 @@ class Supervisor:
         """Advance one supervised observation without sleeping inside DB transactions."""
         snapshot, frozen = self._snapshot(run)
         backend = self._backend(run, snapshot)
+        if run['requested_state'] == 'cancelled':
+            # stop first: a publication that cannot be replayed must never leave a cancelled run's workers running
+            self._stop_groups(conn, run, backend)
         self._replay_acceptance(conn, run, snapshot)
-        if conn.execute("SELECT 1 FROM execution_groups WHERE execution_id=? AND (state='stopping' OR capacity_pending=1) LIMIT 1", (run['id'],)).fetchone():
+        if run['requested_state'] != 'cancelled' and conn.execute("SELECT 1 FROM execution_groups WHERE execution_id=? AND (state='stopping' OR capacity_pending=1) LIMIT 1", (run['id'],)).fetchone():
             self._stop_groups(conn, run, backend)
             store.set_observed_state(conn, run['id'], 'blocked')
             write_private(self.root / 'blocked' / (run['id'] + '.json'), {'version': 1,
                 'revision': run['revision'], 'reason': 'Interrupted runtime operation reconciled by complete stop'})
             return
-        if run['requested_state'] == 'cancelled':
-            self._stop_groups(conn, run, backend)
-        else:
+        if run['requested_state'] != 'cancelled':
             if run['requested_state'] in {'running', 'draining'}:
                 self._seed(conn, run, frozen)
             groups = self._groups(conn, run, backend, snapshot)
@@ -645,6 +674,7 @@ class Supervisor:
             except BlockingIOError:
                 raise admission.ExecutionBusy('Another host supervisor owns this state') from None
             conn = self.connect()
+            failures = 0                                    # consecutive failed attempts to carry out a cancel
             try:
                 self.verify_backends()
                 while True:
@@ -662,13 +692,18 @@ class Supervisor:
                                     if run['observed_state'] in store.TERMINAL:
                                         break
                                     blocked = self.root / 'blocked' / (run['id'] + '.json')
-                                    if blocked.is_file() and read_private(blocked).get('revision') == run['revision']:
+                                    # A marker waits for the next command. A cancel is the last command there can be, and
+                                    # stopping is safe to repeat, so it is retried (more slowly each time) instead.
+                                    cancelling = run['requested_state'] == 'cancelled'
+                                    if (not cancelling and blocked.is_file()
+                                            and read_private(blocked).get('revision') == run['revision']):
                                         if once:
                                             return
                                         time.sleep(1)
                                         continue
                                     try:
                                         self.run_once(conn, run)
+                                        failures = 0
                                     except (runtime.RuntimeUnavailable, artifacts.ArtifactError, store.Conflict, context.ManagedContextError) as exc:
                                         self.log('Execution blocked: ' + type(exc).__name__ + '; retained ownership requires reconciliation')
                                         try:
@@ -683,7 +718,8 @@ class Supervisor:
                                         # or starts another attempt speculatively.
                                         if once:
                                             return
-                                        time.sleep(2)
+                                        failures = failures + 1 if cancelling else 0
+                                        time.sleep(min(60, 2 ** max(1, failures)))
                                         continue
                                     if once:
                                         return

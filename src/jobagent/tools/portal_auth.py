@@ -452,10 +452,20 @@ def _authentication_admission(fn):
             **kwargs: Original authentication options.
         """
         from contextlib import nullcontext
+        from jobagent.config import get_settings
+        from jobagent.execution.admission import account_refusal, resource_refusal
         from jobagent.execution.context import current
         scope = current()
-        identity = hashlib.sha256(email.strip().casefold().encode()).hexdigest() if scope else None
-        resource = scope.resource('authentication:' + identity) if scope else nullcontext()
+        name = 'authentication:' + hashlib.sha256(str(email or '').strip().casefold().encode()).hexdigest()
+        # A sign-in that an unresolved managed application never finished keeps this lock: nobody else signs in with the
+        # account until it is reconciled. Refused at once here rather than after waiting for the lock.
+        root = scope.state_root if scope else get_settings().state_dir
+        if why := resource_refusal(root, name):
+            raise PortalError(why)
+        # signing in, registering and resetting all change the account: none of them while an application holds it
+        if why := account_refusal(root, url, account_host(url, kwargs.get('account_url')), account_host):
+            raise PortalError(why)
+        resource = scope.resource(name) if scope else nullcontext()
         with resource:
             return fn(page, url, vault, inbox, hitl, email, *args, **kwargs)
     return wrapped
@@ -487,6 +497,7 @@ def ensure_account(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, email:
         return ensure_with_agent(page, url, vault, inbox, hitl, email, log=log, fresh=False, account_url=account_url)
 
 
+@_authentication_admission
 def reset_once(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, email: str, log=print,
                *, already_open: bool = False, account_url: str | None = None) -> PortalLogin:
     """User-approved, one time: reset the existing account's unknown password to the shared one (or the portal's own

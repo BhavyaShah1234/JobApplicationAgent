@@ -214,12 +214,14 @@ def worker_id() -> str:
 
 def claim(conn: sqlite3.Connection, worker: str, company: str | None = None, lease_s: int = LEASE_S,
           now: datetime | None = None, exclude: tuple[str, ...] | list[str] = (), companies: tuple[str, ...] | None = None,
-          pace: tuple[int, int] | None = None, include_deferred: bool = True) -> sqlite3.Row | None:
+          pace: tuple[int, int] | None = None, include_deferred: bool = True, through: str = 'apply') -> sqlite3.Row | None:
     """Atomically take the best queued job for `worker`: choose it and mark it running in ONE write transaction, so two
     runners cannot take the same job. None when nothing is queued. `companies` (slugs) limits the choice to those companies;
     `pace` = (max applications per company, window days) is applied INSIDE the transaction, counting the applications already
     started and the jobs other runners are working right now, so two runners cannot both take the last slot of one company.
-    Jobs deferred while the candidate was away are taken last, and not at all when `include_deferred` is False (still away)."""
+    Jobs deferred while the candidate was away are taken last, and not at all when `include_deferred` is False (still away).
+    An opening with an unresolved managed application is never taken; when the work goes `through` applying, neither is any
+    opening on an account host that such an application still holds."""
     now = now or datetime.now(UTC)
     if conn.in_transaction:
         conn.commit()
@@ -227,6 +229,8 @@ def claim(conn: sqlite3.Connection, worker: str, company: str | None = None, lea
     try:
         company, exclude, companies = _canonical_scope(conn, company, exclude, companies)
         sql, args = _filtered('SELECT id FROM jobs WHERE ' + _claim_eligibility(), company, exclude, companies)
+        held_sql, held_args = _unheld(conn, through)
+        sql, args = sql + held_sql, [*args, *held_args]
         if not include_deferred:
             sql += ' AND deferred_at IS NULL'
         if pace:
@@ -287,13 +291,28 @@ def _claim_eligibility():
     return "status='queued' AND company_cancel_requested=0 AND NOT EXISTS (SELECT 1 FROM companies c WHERE (c.status='removed' OR c.paused=1) AND (c.id=jobs.company_id OR (jobs.company_id IS NULL AND c.company_key=employer_key(COALESCE(NULLIF(jobs.company,''),jobs.company_slug,'')))))"
 
 
+def _unheld(conn, through: str) -> tuple[str, list]:
+    """Conditions leaving out what unresolved managed applications hold (see `admission.retained_holds`)."""
+    from jobagent.execution import admission
+    openings, hosts = admission.retained_holds(conn)
+    sql, args = '', []
+    if openings:
+        sql += f" AND id NOT IN ({','.join('?' * len(openings))})"
+        args += list(openings)
+    if through == 'apply' and hosts:
+        conn.create_function('account_held', 1, lambda url: int(admission.account_host(url) in hosts))
+        sql += ' AND NOT account_held(url)'
+    return sql, args
+
+
 def claimable_deferred(conn: sqlite3.Connection, company: str | None = None, exclude: tuple[str, ...] | list[str] = (),
-                       companies: tuple[str, ...] | None = None) -> int:
+                       companies: tuple[str, ...] | None = None, through: str = 'apply') -> int:
     """How many deferred jobs THIS runner could take once the candidate is back: same company filter, pacing exclusions and
     company list as its claims (another company's deferred job, or one paced out, is not a reason for it to wait)."""
     company, exclude, companies = _canonical_scope(conn, company, exclude, companies)
     sql, args = _filtered('SELECT COUNT(*) FROM jobs WHERE ' + _claim_eligibility() + ' AND deferred_at IS NOT NULL', company, exclude, companies)
-    return conn.execute(sql, args).fetchone()[0]
+    held_sql, held_args = _unheld(conn, through)
+    return conn.execute(sql + held_sql, [*args, *held_args]).fetchone()[0]
 
 
 def renew(conn: sqlite3.Connection, url: str, worker: str, lease_s: int = LEASE_S, now: datetime | None = None) -> bool:

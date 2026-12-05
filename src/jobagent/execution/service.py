@@ -125,10 +125,16 @@ def _dto(conn, row):
     admitted = conn.execute('''SELECT COUNT(*) FROM execution_attempts a JOIN execution_tasks t ON t.id=a.task_id
         WHERE t.execution_id=? AND t.current_attempt_id=a.id AND a.stopped_at IS NULL''', (raw['id'],)).fetchone()[0]
     active_groups = conn.execute("SELECT COUNT(*) FROM execution_groups WHERE execution_id=? AND state!='stopped'", (raw['id'],)).fetchone()[0]
+    held = conn.execute('''SELECT COUNT(*) FROM execution_attempts a JOIN execution_tasks t ON t.current_attempt_id=a.id
+        WHERE t.execution_id=? AND a.reconciliation_required=1''', (raw['id'],)).fetchone()[0]
+    note = 'Awaiting supervisor observation.' if raw['observed_state'] == 'queued' else ''
+    if held:
+        note = (f'{held} application(s) need reconciliation and stay held: `jobagent execution reconcile ATTEMPT --note ...`'
+                + ('.' if raw['observed_state'] in store.TERMINAL else ', or cancel this execution to close it with the holds kept.'))
     return {'id': raw['id'], 'request_id': raw['request_id'],
             **{key: request[key] for key in ('mode', 'backend', 'replicas', 'through', 'limit', 'scope', 'options')},
             'requested_state': raw['requested_state'], 'state': raw['observed_state'], 'revision': raw['revision'],
-            'note': 'Awaiting supervisor observation.' if raw['observed_state'] == 'queued' else '',
+            'note': note,
             'summary': {**_counts(conn, raw['id']), 'requested_workers': slots, 'admitted_workers': admitted,
                         'desired_groups': request['replicas'], 'active_groups': active_groups}}
 
@@ -243,6 +249,12 @@ def create(settings, body) -> tuple[dict, bool]:
                 raise KnownNotCreated(request_id, 'Execution mode or backend is not enabled by a current supervisor lease')
             if conn.execute("SELECT 1 FROM execution_runs WHERE observed_state NOT IN ('completed','failed','cancelled','drained') LIMIT 1").fetchone():
                 raise KnownNotCreated(request_id, 'Drain the current execution before requesting another execution')
+            for job_id in normalized['scope'].get('job_ids', []):
+                job = conn.execute('SELECT url FROM jobs WHERE id=?', (job_id,)).fetchone()
+                hold = store.opening_hold(conn, job_id) or (
+                    job and normalized['through'] == 'apply' and store.account_hold(conn, job[0]))
+                if hold:
+                    raise KnownNotCreated(request_id, f"Opening {job_id} is held until attempt {hold['attempt_id']} is reconciled")
             run = store.create_execution(conn, request_id, normalized)
             receipt = _dto(conn, run)
             conn.commit()

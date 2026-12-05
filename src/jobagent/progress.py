@@ -51,6 +51,7 @@ def job_command(stage):
             if not metadata().get('plan'):
                 details['plan'] = [stage]
             job_dir = values.get('job_dir')
+            jd = {}
             if isinstance(job_dir, (str, Path)):
                 d = Path(job_dir)
                 if not d.is_absolute():
@@ -84,6 +85,13 @@ def job_command(stage):
                 with lease(get_settings().state_dir), execution(**details), account:
                     progress(log, stage, 'running')
                     try:
+                        if scope is None and stage in ('apply', 'submit'):
+                            # a direct command does not pass through the queue: unresolved managed holds apply to it too
+                            from jobagent.execution.admission import entry_refusal
+                            if why := entry_refusal(get_settings().state_dir, jd):
+                                import typer
+                                log(f'[red]{stage}: {why}[/]')
+                                raise typer.Exit(4)
                         result = fn(*args, **kwargs)
                     except BaseException as exc:
                         code = getattr(exc, 'exit_code', getattr(exc, 'code', None))

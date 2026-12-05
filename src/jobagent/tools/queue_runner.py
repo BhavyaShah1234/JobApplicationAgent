@@ -208,6 +208,11 @@ def run_queue(conn, step: Callable[[list[str]], int] | None = None, *, through: 
     if back:
         log(f"queue: {back} job(s) whose runner is gone put back in the queue")
     done = taken = 0
+    from jobagent.execution.admission import retained_holds
+    openings, hosts = retained_holds(conn)
+    if openings or (through == 'apply' and hosts):
+        log(f"queue: {len(openings)} opening(s)" + (f" and the account(s) at {', '.join(sorted(hosts))}" if through == 'apply' and hosts else '')
+            + " wait for an unresolved managed application to be reconciled (`jobagent execution status`)")
     from jobagent.config import get_settings
     from jobagent.tools import pacing
     s = settings or get_settings()
@@ -225,9 +230,9 @@ def run_queue(conn, step: Callable[[list[str]], int] | None = None, *, through: 
                     f"(limit {s.pacing_max_per_company}); its other jobs wait")
         here = presence.available(s.state_dir)
         row = Q.claim(conn, worker, company, lease_s, exclude=tuple(paced), companies=companies,
-                      pace=(s.pacing_max_per_company, s.pacing_window_days), include_deferred=here)
+                      pace=(s.pacing_max_per_company, s.pacing_window_days), include_deferred=here, through=through)
         if row is None:
-            mine = Q.claimable_deferred(conn, company, tuple(paced), companies) if not here else 0
+            mine = Q.claimable_deferred(conn, company, tuple(paced), companies, through=through) if not here else 0
             if mine:
                 if not said_waiting:
                     log(f"queue: {mine} job(s) are waiting for you; resuming them when the dashboard shows you available")
