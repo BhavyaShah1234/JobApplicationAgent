@@ -73,7 +73,7 @@ export default function RunForm({ onChanged, onStarted, selectedCompany, onClear
   return (
     <div>
       <p className="mut">
-        Paste many job links or company names, one per line. They are saved first and stay saved across restarts. CSV/XLSX files are parsed into companies and openings; files are not queued. Manage company discovery and removal in Companies. Processing takes postings one at a time and stops at the review screen: it cannot submit.
+        Paste many job links or company names, one per line. They are saved first and stay saved across restarts. CSV/XLSX files are parsed into companies and openings; files are not queued. Manage company discovery and removal in Companies. Processing follows the selected execution mode and stops at the review screen: it cannot submit.
       </p>
       <p><strong>Processing scope:</strong> {selectedCompany ? <>{selectedCompany.company} only. <button type="button" className="act sm sec" onClick={onClearCompany}>Clear company scope</button></> : "All eligible companies in the queue."}</p>
       <textarea rows={5} value={inputs} disabled={busy} aria-label="Job links and companies" placeholder="One per line: job URLs, company names, or a CSV/XLSX file name in data/" onChange={(e) => setInputs(e.target.value)} />

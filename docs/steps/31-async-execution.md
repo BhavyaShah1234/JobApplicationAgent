@@ -44,8 +44,11 @@ not a completed managed application or a comparison between modes.
 
 Further independent integration review corrected authentication lock names
 (hash normalized mailboxes rather than placing `@` in a restricted resource
-name), full-pipeline application-entry recovery tracking, and definitive dashboard
-Start rejection handling. Unknown/lost request outcomes retain their original UUID;
+name) and definitive dashboard Start rejection handling. The earlier claim that
+full-pipeline application-entry tracking was missing was incorrect: the actual
+`main.apply_cmd` boundary already recorded it after preflight in `a60e4d0`.
+Tests now invoke that real CLI boundary, and duplicate marks are removed so a
+preflight failure stays unentered. Unknown/lost request outcomes retain their original UUID;
 only an identity-bound, transaction-proven not-created response unlocks that
 pending request. Final kernel samples retain child OOM evidence and do not turn
 missing I/O into zero usage. The updated fast snapshot passed **4,765 tests in
@@ -58,6 +61,22 @@ On the unchanged 5.15 MB embedding cache, an ABBA check measured **6.245–6.276
 with YAML versus **0.1159–0.1164 s** with JSON. This measures that scan only; it
 does not establish application speedup. The next immutable candidate must contain
 these additional corrections before managed application validation resumes.
+
+The installed `8d3d34f` dashboard then created a real two-process execution through
+its UI. Both native scrapes were accepted and both enclosing groups stopped;
+the request took **202 s**, with native phases of **4.63 s** (cached Zoox) and
+**95.54 s** (MongoDB). Their estimated service intervals had **zero overlap**:
+serial per-file input-copy syncs delayed the second dispatch. This is not a useful
+concurrency pass. The next candidate avoids syncing disposable, never-reused
+mutable-overlay files individually and avoids publishing unchanged warm caches
+in every accepted version. Immutable snapshots/receipts/accepted publication keep
+their existing sync and verification behavior. Cache deltas stay cumulative from
+the original snapshot, and research JSON/Markdown stay receipt-bound as a pair.
+The staging and corrected real-CLI entry scope passed **475 tests in 27.00 s**,
+including nine filesystem/store efficiency cases and preflight/reconciliation
+regressions. Explicit worker start/finish timestamps now distinguish actual
+service overlap from merely reserved/running group records. Live overlapping
+application validation is still pending.
 
 ### Live prerequisite counterevidence (5 December)
 
