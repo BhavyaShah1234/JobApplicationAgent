@@ -134,8 +134,12 @@ below. The renewed private Voyager key works; production credentials are unchang
   tests in 215.49 s** (222.55 s wall), with **3,832** browser/simulation cases
   deselected, all **821** input hashes unchanged and networking disabled. The
   documentation audit is included. Docstrings are committed separately as
-  `b3430ec`. A fresh immutable image, installed checks and the original process
-  recovery rerun still precede the forty registered live attempts.
+  `b3430ec`. The resulting `7e0fb8e` image matches all 206 committed runtime
+  files and passes 564 installed checks, with all 709 installed source/test files
+  matching that freeze and no host application-source mount. Its fresh original
+  process checks pass P1 41/41 and P2 18/18; the canonical publication was still
+  missing both before and after committed Cancel, so the real race was exercised.
+  These use fictional callbacks and do not measure application speed.
   The dispatched attempt lease measures supervisor ownership, not worker progress;
   a hung phase has no automatic whole-phase deadline. Retained named-account and
   per-job uncertainty must not be cleared merely to let an execution end.
@@ -145,6 +149,35 @@ below. The renewed private Voyager key works; production credentials are unchang
   setup artifact. Future audits check each attempt's own frozen full JD and any
   explicit letter instruction. No JD/prompt was modified to force the phrase.
   The preflight's Description-only text does not establish a normal scraper defect.
+
+The subsequent `7e0fb8e` formal Hybrid cohort is **quality-failed/interrupted**,
+not a successful timing sample. Five preparations and three document pairs were
+accepted before an independent audit found target-employer SSE pipeline ownership
+misattributed to Logos Robotics Lab in Zoox’s resume and letter. Normal Pause let
+the two active document jobs finish; Cancel then stopped both groups with zero
+held permits/reservations. No application-filling attempt started and nothing was
+submitted. The other three registered mode arms never started. Evidence is under
+`mode-benchmark-design/formal-live-7e0fb8e-01/hybrid-quality-interruption.json`;
+all attempts and clocks remain intact. Worker document times were 544.93 s
+(Zoox), 542.67 s (Arrive) and 302.11 s (MongoDB); these overlap, include native
+repairs, and cannot be added or presented as successful end-to-end speed results.
+83 model calls completed with HTTP 200; one recovered 120.57-second read timeout
+also remains in the timings.
+
+The audit additionally exposed explicit candidate requirements being erased by a
+blanket values-heading rule, and inline minimum/preferred lists being merged.
+Corrections preserve original JD text, explicit degree alternatives and genuine
+motivational traits. The diagram/language wording concern is advisory: unfamiliar
+tools alone do not prove impossible work. Source/claim corrections passed independent review and the final combined gate:
+**5,176 fast tests in 209.65 s** (220.56 s wall), 3,832 browser/simulation cases
+deselected, all 903 source/private-input hashes unchanged and no networking.
+The affected browser scope separately passed **90 tests in 13.21 s**. An earlier
+combined attempt failed 14 incomplete role fakes; the fixtures now use real Role
+objects with their required title, preserving every assertion. Its failure is
+retained. A fresh installed candidate, native source check and new preregistration
+still precede live retesting. Existing accepted artifacts are preserved, not
+silently rewritten; old manifests do not acquire new content checks merely when
+code is deployed, so regenerate old packets before using them.
 
 Forty clean current-candidate live attempts and independent final review remain
 pending. Production is unchanged; the three additional modes stay unreleased.

@@ -12,7 +12,7 @@ specific application.** Human challenges (CAPTCHA, Cloudflare, phone/Google chec
 
 **Completion:** 23 of 35 numbered/lettered steps are checked off in their recorded scope; six of the eight latest named completion targets pass. Step 12’s bounded acceptance is restored after the native checkbox revalidation. The detailed tables and remaining work are in [`PROJECT_STATUS.md`](PROJECT_STATUS.md). SAP’s two roles and ServiceNow meet the bounded SmartRecruiters matrix, alongside accepted Dayforce/Workable/Workday cases. Fresh SAP Palo Alto verifies 84/87 (all required) plus 85 saved-date checks; corrected ServiceNow screening verifies 21/21 plus 50 final checks joined to 85 earlier history checks. Earlier unsupported-source failures are retained. Private synthetic choices and borrowed PDFs are explicit: no application was submitted or new job documents generated in these tests.
 
-**Document-generation candidate — 5 December UTC / 4 December Phoenix:** all seven requested West Pharmaceutical roles now have freshly generated resume/cover-letter pairs, each one page and manually inspected. Selected successful attempts took 4 min 32 s–11 min 16 s (median 6 min 37 s), using the owner's current template and Voyager. The original Vision Engineer failure case also passes (12 min 33 s), and all seven saved snapshots pass common final-image checks. Repairs cover ineffective coverage/quality edits, own-source projects, optional skill preservation, unsupported qualifications/worksites and exact resume-to-letter binding. The owner has approved the exact eight presented document pairs, completing Step 9’s bounded acceptance. They remain unscored, some keyword/style gaps remain, and this is not submission authorization. The runtime fast tier passes **4,050 tests with the documentation audit excluded**; that separately run audit still has **two failures** (600 undocumented names versus baseline 506). The full current suite has not passed, and this candidate has **not replaced production**. See the [detailed generation report](docs/document-generation-reliability.md) and [project status](PROJECT_STATUS.md).
+**Document-generation candidate — 5 December UTC / 4 December Phoenix:** all seven requested West Pharmaceutical roles now have freshly generated resume/cover-letter pairs, each one page and manually inspected. Selected successful attempts took 4 min 32 s–11 min 16 s (median 6 min 37 s), using the owner's current template and Voyager. The original Vision Engineer failure case also passes (12 min 33 s), and all seven saved snapshots pass common final-image checks. Repairs cover ineffective coverage/quality edits, own-source projects, optional skill preservation, unsupported qualifications/worksites and exact resume-to-letter binding. The owner has approved the exact eight presented document pairs, completing Step 9’s bounded acceptance. They remain unscored, some keyword/style gaps remain, and this is not submission authorization. The later `7e0fb8e` candidate passes **5,128 fast tests including the documentation audit** (215.49 s); 3,832 browser/simulation cases are deselected. The ratchet now passes with 499 undocumented names against its unchanged 506 baseline. Its live Hybrid audit exposed a separate target-team attribution defect; the preserved cohort stopped before application filling, and that correction is under review. The full current suite has not passed, and this candidate has **not replaced production**. See the [detailed generation report](docs/document-generation-reliability.md) and [project status](PROJECT_STATUS.md).
 
 The ATS panel remains **4/5, average unavailable**; account validation, iCIMS’s expanded matrix and UKG remain incomplete. Dashboard core/design acceptance and owner-device HITL notification delivery are now checked off (Step 17). The owner received a native background alert, clicked to Questions and answered done on the private current-image instance at port 8767. Production deployment is separate; see [verification](docs/dashboard-verification-20261205.md). Accepted portal matrices retain their revisions and supervised limits; latest-image live smokes across all accepted services are a separate pending follow-up. Explicit access restrictions still stop a site. These results establish neither universal autonomy nor improved ATS scores/interview rates.
 
@@ -47,9 +47,9 @@ budget; neither company is marked as a completed catalog.
 
 Current validation scopes are separate:
 
-- The last complete frozen fast-tier snapshot passed **4,889 tests in 178.59 seconds**;
-  browser/simulation tests and the separately failing docstring audit are excluded.
-  The audit remains at 599 undocumented public names versus its 506 baseline.
+- The latest complete frozen fast-tier snapshot passed **5,176 tests in 209.65 seconds**,
+  including the documentation audit; 3,832 browser/simulation tests are deselected.
+  Earlier 4,889/5,097-test snapshots retain their separate scope and results.
 - The private `24013e6` image matches all 206 committed runtime files and passed
   **724 installed execution/document checks in 22.87 seconds**, with no host
   application-code mount or networking. It is not deployed to production.
@@ -97,14 +97,27 @@ are retained, both worker groups stopped, and no submission occurred. Correction
 and a newly registered comparison are required; this is not a completed four-mode
 benchmark or a production release.
 
-The latest complete offline fast gate passes **5,128 tests in 215.49 s**,
+The latest complete offline fast gate passes **5,176 tests in 209.65 s**,
 including the documentation audit; only browser and simulation tests are
 deselected. An earlier candidate passed 5,097 installed tests but exposed a real
 Cancel-during-save race in its process recovery check. Its failure is retained
 and that candidate is ineligible for live cohorts. The reviewed source fix keeps
 opening/account protection through canonical application saving and safely
-finishes an already accepted result after Cancel. A fresh image and runtime
-recheck precede the live comparison. Worker ownership leases do not prove progress or provide a
+finishes an already accepted result after Cancel. The `7e0fb8e` image matches
+all 206 committed runtime files and passes 564 installed checks; its original
+process recovery sequences pass 41 and 18 checks. The real Cancel race window
+was observed, in addition to the deterministic regression.
+
+The subsequent registered Hybrid run accepted five preparations and three
+document pairs, then stopped on an independent content audit: Zoox’s internal
+SSE team pipelines were described as work at Logos Robotics Lab. MongoDB’s
+structured JD also lost explicit candidate requirements under a values heading.
+Both source corrections now pass the combined fast gate and 90 affected browser
+checks; a fresh installed candidate and live retest are still required. No
+application-filling phase started and no
+application was submitted. The failed-quality cohort and its timings are retained;
+the other three modes were not started. This is not a completed speed comparison.
+Worker ownership leases do not prove progress or provide a
 whole-phase timeout. The [execution guide](docs/execution.md) records recovery
 limits and commands.
 
