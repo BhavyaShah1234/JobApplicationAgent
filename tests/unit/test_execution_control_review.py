@@ -237,7 +237,7 @@ def test_a_direct_command_cannot_enter_a_held_opening_or_account(quiet, stage):
     assert ran[-1] == stage
 
 
-def test_an_opening_without_an_account_lock_is_still_held_for_direct_commands(quiet):
+def test_a_held_opening_and_its_account_history_stay_refused_after_the_permit_is_released(quiet):
     supervisor, conn, run, _ = quiet
     _, attempt, lock = ended_attempt(quiet, run)
     S.reconcile_attempt(conn, attempt['id'], attempt['token'], safe_to_retry=False, note='unknown')
@@ -245,7 +245,9 @@ def test_an_opening_without_an_account_lock_is_still_held_for_direct_commands(qu
     conn.commit()
     with pytest.raises(typer.Exit):
         direct('apply', posting(supervisor, 'held', 'https://jobs.test/acme/1?utm_source=x'), [])
-    direct('apply', posting(supervisor, 'sibling', 'https://jobs.test/acme/2'), ran := [])
+    with pytest.raises(typer.Exit):
+        direct('apply', posting(supervisor, 'sibling', 'https://jobs.test/acme/2'), [])
+    direct('apply', posting(supervisor, 'other', 'https://other.test/jobs/2'), ran := [])
     assert ran == ['apply']
 
 

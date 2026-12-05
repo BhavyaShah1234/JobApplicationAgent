@@ -367,7 +367,11 @@ def _ownership(conn, scope, *, publish=False):
                 or task['state'] not in {'awaiting_acceptance', 'succeeded'}):
             raise ArtifactError('Only a stopped successful current owner may publish')
         run = store.get_execution(conn, scope.execution_id)
-        if run['requested_state'] == 'cancelled' or run['observed_state'] in store.TERMINAL:
+        # Acceptance is the commit point: a cancel stops new work and the acceptance of results, but the bytes already
+        # accepted from a stopped, current attempt may still be written to their local canonical places.
+        accepted = (attempt['state'] == 'succeeded' and task['state'] == 'succeeded'
+                    and bool(task['accepted_manifest_ref']) and bool(task['accepted_manifest_sha256']))
+        if run['observed_state'] in store.TERMINAL or (run['requested_state'] == 'cancelled' and not accepted):
             raise ArtifactError('Execution no longer authorizes publication')
         if scope.job_id is not None:
             job = store._row(conn, 'jobs', scope.job_id)

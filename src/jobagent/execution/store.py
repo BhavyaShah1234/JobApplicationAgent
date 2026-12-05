@@ -503,6 +503,60 @@ def require_company_reservation(conn, attempt_id, token) -> dict:
     return result
 
 
+def canonical_commit(conn, job_id, attempt_id, token, manifest_sha256) -> bool:
+    """Whether exactly this accepted result reached the canonical record.
+
+    True only for the publication marker of this attempt and token whose value names this opening, this accepted
+    manifest and a filled application, together with the application row it was committed with. A marker that is
+    missing, unreadable or different in any of these proves nothing.
+    """
+    if not manifest_sha256 or job_id is None:
+        return False
+    row = conn.execute('SELECT value FROM kv WHERE key=?', (f'execution-publication:{attempt_id}:{token}',)).fetchone()
+    if row is None:
+        return False
+    try:
+        value = json.loads(row[0])
+    except (TypeError, ValueError):
+        return False
+    if (not isinstance(value, dict) or set(value) != {'job_id', 'manifest_sha256', 'relative', 'state'}
+            or value['job_id'] != job_id or value['manifest_sha256'] != manifest_sha256 or value['state'] != 'filled'
+            or not isinstance(value['relative'], str)):
+        return False
+    relative = value['relative']
+    parts = relative.split('/')
+    if len(parts) != 2 or any(not part or part.startswith('.') for part in parts):         # company/opening, nothing else
+        return False
+    # `db.job_key` stores `outputs/<company>/<opening>` for the usual root and the absolute folder for a configured one;
+    # readers here do not share the publisher's settings, so the opening's own folder is matched under either spelling.
+    return any(folder == 'outputs/' + relative or (str(folder).startswith('/') and str(folder).endswith('/' + relative))
+               for folder, in (tuple(found) for found in
+                               conn.execute('SELECT job_dir FROM applications WHERE job_id=?', (job_id,))))
+
+
+def unpublished_applications(conn) -> list[dict]:
+    """Applications that were entered and ended in a stopped success which has not reached the canonical record.
+
+    Derived from durable rows, so it protects the opening and its account even if nothing ever runs again; no lock is
+    taken back for it. The account hosts are those the attempt held a lock for, released or not.
+
+    Returns:
+        `{'job_id', 'attempt_id', 'execution_id', 'hosts'}` per such attempt.
+    """
+    found = []
+    for row in conn.execute("""SELECT t.job_id,t.execution_id,t.accepted_manifest_sha256,a.id,a.token FROM execution_tasks t
+            JOIN execution_attempts a ON a.id=t.current_attempt_id
+            WHERE t.kind IN ('apply','full') AND a.entered_application=1 AND a.stopped_at IS NOT NULL
+            AND a.reconciliation_required=0 AND a.state IN ('awaiting_acceptance','succeeded')""").fetchall():
+        job_id, execution_id, manifest, attempt_id, token = tuple(row)
+        if canonical_commit(conn, job_id, attempt_id, token, manifest):
+            continue
+        hosts = sorted({permit[0].split(':', 1)[1] for permit in conn.execute(
+            "SELECT resource FROM execution_permits WHERE attempt_id=? AND resource LIKE 'account:%'", (attempt_id,))})
+        found.append({'job_id': job_id, 'attempt_id': attempt_id, 'execution_id': execution_id, 'hosts': hosts})
+    return found
+
+
 def opening_hold(conn, job_id, *, excluding=None) -> dict | None:
     """The unresolved remote action on an opening, in any execution but `excluding`.
 
@@ -517,7 +571,10 @@ def opening_hold(conn, job_id, *, excluding=None) -> dict | None:
     row = conn.execute("""SELECT a.id AS attempt_id,t.execution_id FROM execution_tasks t
         JOIN execution_attempts a ON a.id=t.current_attempt_id
         WHERE t.job_id=? AND a.reconciliation_required=1 AND t.execution_id!=? LIMIT 1""", (job_id, excluding or '')).fetchone()
-    return None if row is None else {'attempt_id': row[0], 'execution_id': row[1]}
+    if row is not None:
+        return {'attempt_id': row[0], 'execution_id': row[1]}
+    return next(({'attempt_id': item['attempt_id'], 'execution_id': item['execution_id']} for item in unpublished_applications(conn)
+                 if item['job_id'] == job_id and item['execution_id'] != (excluding or '')), None)
 
 
 def account_hold(conn, url) -> dict | None:
@@ -534,9 +591,12 @@ def account_hold(conn, url) -> dict | None:
     if not host:
         return None
     row = conn.execute("""SELECT a.id,t.execution_id FROM execution_permits p JOIN execution_attempts a ON a.id=p.attempt_id
-        JOIN execution_tasks t ON t.id=a.task_id WHERE p.resource=? AND p.state='held' AND a.reconciliation_required=1 LIMIT 1""",
+        JOIN execution_tasks t ON t.id=a.task_id WHERE p.resource=? AND a.reconciliation_required=1 LIMIT 1""",
                        ('account:' + host.casefold(),)).fetchone()
-    return None if row is None else {'attempt_id': row[0], 'execution_id': row[1]}
+    if row is not None:
+        return {'attempt_id': row[0], 'execution_id': row[1]}
+    return next(({'attempt_id': item['attempt_id'], 'execution_id': item['execution_id']} for item in unpublished_applications(conn)
+                 if host.casefold() in item['hosts']), None)
 
 
 def _policy_allows(conn, run, task, worker_id, *, already_running=False):
@@ -698,6 +758,8 @@ def _admission_holds_pacing(conn, execution_id, job_id):
     tasks = conn.execute('SELECT * FROM execution_tasks WHERE execution_id=? AND job_id=?',
                          (execution_id, job_id)).fetchall()
     if not tasks:
+        return True
+    if any(item['execution_id'] == execution_id and item['job_id'] == job_id for item in unpublished_applications(conn)):
         return True
     for row in tasks:
         if row['state'] in {'orphaned', 'reconciliation_required'}:
@@ -1116,7 +1178,14 @@ def reconcile_attempt(conn, attempt_id, token, *, safe_to_retry, note) -> dict:
     note = _text(note, 'reconciliation note', 2000)
     with _atomic(conn):
         attempt, task = _owned(conn, attempt_id, token)
-        if attempt['stopped_at'] is None or not attempt['reconciliation_required']:
+        # a finished execution can no longer publish: what it left unpublished is settled here, like any other hold
+        orphaned = (get_execution(conn, task['execution_id'])['observed_state'] in TERMINAL
+                    and any(item['attempt_id'] == attempt['id'] for item in unpublished_applications(conn)))
+        if orphaned:
+            conn.execute("""UPDATE execution_attempts SET state='reconciliation_required',reconciliation_required=1,remote_uncertain=1
+                WHERE id=?""", (attempt_id,))
+            conn.execute("UPDATE execution_tasks SET state='reconciliation_required' WHERE id=?", (task['id'],))
+        elif attempt['stopped_at'] is None or not attempt['reconciliation_required']:
             raise Conflict('attempt is not a stopped reconciliation hold')
         conn.execute('UPDATE execution_attempts SET reconciliation_note=? WHERE id=?', (note, attempt_id))
         if safe_to_retry:
@@ -1155,6 +1224,45 @@ def accept_manifest(conn, attempt_id, token, manifest_ref, manifest_sha256) -> d
         conn.execute("UPDATE execution_attempts SET state='succeeded' WHERE id=?", (attempt_id,))
         conn.execute("UPDATE execution_tasks SET state='succeeded',accepted_manifest_ref=?,accepted_manifest_sha256=?,updated_at=unixepoch() WHERE id=?", (manifest_ref, manifest_sha256, task['id']))
         return _row(conn, 'execution_tasks', task['id'])
+
+
+def refuse_publication(conn, attempt_id, token, *, note) -> bool:
+    """Settle a stopped result that a cancelled execution will never publish.
+
+    An application that was entered and has no canonical record becomes a reconciliation hold, keeping its named locks
+    and any accepted manifest for inspection. Anything else is settled without a hold and releases its named locks; an
+    accepted result whose canonical record was already committed stays succeeded.
+
+    Args:
+        conn: Coordinator connection.
+        attempt_id: Current stopped attempt UUID.
+        token: Current task token.
+        note: Why publication was refused.
+
+    Returns:
+        True when a reconciliation hold now protects the opening.
+    """
+    note = _text(note, 'refusal note', 1000)
+    with _atomic(conn):
+        attempt, task = _owned(conn, attempt_id, token)
+        if (get_execution(conn, task['execution_id'])['requested_state'] != 'cancelled' or attempt['stopped_at'] is None
+                or attempt['state'] not in {'awaiting_acceptance', 'succeeded'}):
+            raise Conflict('only a stopped result of a cancelled execution can be refused')
+        accepted_record = (attempt['state'] == 'succeeded'
+                           and canonical_commit(conn, task['job_id'], attempt_id, token, task['accepted_manifest_sha256']))
+        hold = bool(not accepted_record and task['kind'] in {'apply', 'full'} and attempt['entered_application'])
+        if hold:
+            conn.execute("""UPDATE execution_attempts SET state='reconciliation_required',reconciliation_required=1,remote_uncertain=1,
+                note=? WHERE id=?""", (note, attempt_id))
+            conn.execute("UPDATE execution_tasks SET state='reconciliation_required',note=?,updated_at=unixepoch() WHERE id=?",
+                         (note, task['id']))
+            return True
+        if not accepted_record:
+            conn.execute("UPDATE execution_attempts SET state='failed',note=? WHERE id=?", (note, attempt_id))
+            conn.execute("UPDATE execution_tasks SET state='failed',note=?,updated_at=unixepoch() WHERE id=?", (note, task['id']))
+        conn.execute("UPDATE execution_permits SET state='released',released_at=unixepoch() WHERE attempt_id=? AND state='held'",
+                     (attempt_id,))
+        return False
 
 
 def retry_task(conn, task_id) -> dict:

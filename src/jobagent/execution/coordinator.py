@@ -447,7 +447,12 @@ class Supervisor:
 
     def _release_stopped(self, conn, attempt):
         permits = conn.execute("SELECT * FROM execution_permits WHERE attempt_id=? AND state='held' ORDER BY parent_id IS NULL", (attempt['id'],)).fetchall()
+        # A successful result keeps its named locks (the account above all) until it is published: if publication is
+        # refused afterwards, the hold still owns them and nothing has to be taken back from a later worker.
+        unpublished = attempt['state'] in {'awaiting_acceptance', 'succeeded'}
         for permit in permits:
+            if unpublished and permit['resource'] not in store.RESOURCE_LIMITS:
+                continue
             try:
                 store.release_resource(conn, permit['id'], attempt['id'], attempt['token'])
             except store.Conflict:
@@ -464,6 +469,17 @@ class Supervisor:
                 ('done' if succeeded else 'failed', note[:400], task['discovery_request_id']))
             company_queue.mark_discovery(conn, task['company_id'], 'done' if succeeded else 'failed', note[:400])
 
+    def _release_published(self, conn, attempt_id):
+        """Release the named locks a successful attempt kept until its publication was settled."""
+        attempt = store.get_attempt(conn, attempt_id)
+        if attempt['reconciliation_required']:
+            return                                  # a hold keeps its locks until it is reconciled
+        for permit in conn.execute("SELECT * FROM execution_permits WHERE attempt_id=? AND state='held' ORDER BY parent_id IS NULL", (attempt_id,)).fetchall():
+            store.release_resource(conn, permit['id'], attempt['id'], attempt['token'])
+
+    def _committed(self, conn, scope, published) -> bool:
+        return store.canonical_commit(conn, scope.job_id, scope.attempt_id, scope.token, published['sha256'])
+
     def _complete_publication(self, conn, scope, published):
         """Finalize each accepted result once; replay only interrupted publication work."""
         from jobagent.execution.publication import finalize
@@ -477,8 +493,13 @@ class Supervisor:
             old = read_private(path)
             if {key: old.get(key) for key in expected} != expected:
                 raise artifacts.ArtifactError('Accepted publication acknowledgment changed')
+            # a refusal record is never read as a publication: only the canonical record frees what it left
+            if 'refused' not in old or self._committed(conn, scope, published):
+                self._release_published(conn, scope.attempt_id)
             return
         final = finalize(conn, scope, published, self.settings)
+        if self._committed(conn, scope, published):
+            self._release_published(conn, scope.attempt_id)     # the account is free from the canonical commit on
         caches = publish_caches(conn, scope, published, self.settings)
         learning = publish_learning(conn, scope, published, self.settings)
         try:
@@ -491,6 +512,7 @@ class Supervisor:
                      + type(exc).__name__ + ')')
         write_private(path, {**expected, 'final': final, 'caches': caches, 'learning': learning,
                              'company_context': company_context})
+        self._release_published(conn, scope.attempt_id)
 
     def _collect(self, conn, run, groups, snapshot):
         """Accept only receipts followed by the native descendant-stop acknowledgment."""
@@ -558,15 +580,48 @@ class Supervisor:
             attempt = store.get_attempt(conn, task['current_attempt_id'])
             group = dict(conn.execute('SELECT * FROM execution_groups WHERE id=?', (attempt['group_id'],)).fetchone())
             scope = self._scope(run, task, attempt, group, snapshot)
+            if run['requested_state'] == 'cancelled':
+                self._settle_cancelled(conn, scope, task, attempt)
+                continue
             if task['state'] == 'awaiting_acceptance':
                 published = artifacts.publish_receipt(conn, scope, attempt['receipt_ref'], expected_fingerprint=task['input_fingerprint'],
                     publish_root=self._execution_root(run['id']) / 'versions')
                 store.accept_manifest(conn, attempt['id'], attempt['token'], published['path'], published['sha256'])
             else:
-                path = Path(task['accepted_manifest_ref'])
-                published = {'root': str(path.parent), 'path': str(path), 'sha256': task['accepted_manifest_sha256'],
-                             'manifest': json.loads(path.read_text())}
+                published = self._accepted_version(task)
             self._complete_publication(conn, scope, published)
+
+    def _accepted_version(self, task):
+        path = Path(task['accepted_manifest_ref'])
+        return {'root': str(path.parent), 'path': str(path), 'sha256': task['accepted_manifest_sha256'],
+                'manifest': json.loads(path.read_text())}
+
+    def _settle_cancelled(self, conn, scope, task, attempt):
+        """Under cancel, finish publishing what was already accepted; settle durably whatever cannot be.
+
+        A result that is wrong or no longer permitted is refused once and for all. Other operating-system and database
+        errors say nothing about the result: they are raised, so the cancel is tried again.
+        """
+        path = self._execution_root(scope.execution_id) / 'accepted' / (scope.attempt_id + '.json')
+        try:
+            if path.is_file():
+                old = read_private(path)
+                if old.get('task_id') == task['id'] and old.get('token') == attempt['token']:
+                    # settled earlier; a refusal record frees nothing unless the canonical record exists
+                    if 'refused' not in old or self._committed(conn, scope, {'sha256': task['accepted_manifest_sha256']}):
+                        self._release_published(conn, attempt['id'])
+                    return
+            if task['state'] == 'awaiting_acceptance':
+                raise artifacts.ArtifactError('The result had not been accepted when cancel was requested')
+            self._complete_publication(conn, scope, self._accepted_version(task))
+        except (ValueError, FileNotFoundError, NotADirectoryError) as exc:
+            note = f'Not published under cancel: {type(exc).__name__}: {str(exc)[:300]}'
+            held = store.refuse_publication(conn, attempt['id'], attempt['token'], note=note)
+            write_private(path, {'version': 1, 'task_id': task['id'], 'token': attempt['token'],
+                                 'manifest_sha256': task['accepted_manifest_sha256'], 'refused': type(exc).__name__, 'held': held})
+            self._record_discovery(conn, task, succeeded=False, note='Managed result refused under cancel')
+            self.log(f"cancel: {task['kind']} result refused ({type(exc).__name__})"
+                     + ('; the application needs reconciliation' if held else ''))
 
     def _stop_groups(self, conn, run, backend):
         """Stop exact enclosing runtimes before acknowledging interrupted attempts."""

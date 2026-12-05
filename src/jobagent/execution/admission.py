@@ -57,7 +57,13 @@ def retained_holds(conn) -> tuple[dict, dict]:
             JOIN execution_attempts a ON a.id=t.current_attempt_id WHERE t.job_id IS NOT NULL AND a.reconciliation_required=1""")}
         hosts = {row[0].split(':', 1)[1]: row[1] for row in conn.execute("""SELECT p.resource,a.id FROM execution_permits p
             JOIN execution_attempts a ON a.id=p.attempt_id
-            WHERE p.state='held' AND a.reconciliation_required=1 AND p.resource LIKE 'account:%'""")}
+            WHERE a.reconciliation_required=1 AND p.resource LIKE 'account:%'""")}
+        # a finished application that has not reached the canonical record is protected the same way, from the rows alone
+        from jobagent.execution import store
+        for item in store.unpublished_applications(conn):
+            openings.setdefault(item['job_id'], item['attempt_id'])
+            for host in item['hosts']:
+                hosts.setdefault(host, item['attempt_id'])
     except sqlite3.Error as exc:
         raise HoldsUnreadable(f'The managed ownership record cannot be read ({type(exc).__name__})') from exc
     return openings, hosts
