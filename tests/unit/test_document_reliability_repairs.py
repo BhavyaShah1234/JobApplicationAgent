@@ -158,6 +158,14 @@ def test_optional_skills_padding_cannot_erase_the_existing_jd_skills(tmp_path,mo
     assert M._run_agent(ctx,'skills',f,['Correct the erroneous category.'],'')[1] is result
 
 
+def test_plain_problem_counts_are_estimates_even_when_latex_comments_contain_the_number():
+    r=T.parse(TEX+'\n% section heading spacing: 15pt\n');f=current()
+    jd=JobDescription(title='Engineer',company='Acme',responsibilities=['Build Python services.'])
+    f.roles[0].bullets[0]=T.FillBullet(text='Solved 15+ technical problems using Python and SQL.',duties=[0])
+    T.fill_checks(r,jd,f)
+    assert '15+ technical problems' in f.roles[0].bullets[0].estimated
+
+
 def test_default_full_coverage_fallback_validates_actual_result_before_acceptance(tmp_path,monkeypatch):
     from test_multi_agent import _coverage_repair_fixture,_coverage_template
     jd,f=_coverage_repair_fixture();checked=[]

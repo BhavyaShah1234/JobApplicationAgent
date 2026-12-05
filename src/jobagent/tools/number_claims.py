@@ -32,7 +32,7 @@ WORD_PERCENT = re.compile(rf"(?i)\b((?:{'|'.join(_TENS)})(?:[- ](?:{'|'.join(_ON
 _COUNTED = ("endpoints?|services?|microservices?|users?|customers?|clients?|records?|events?|requests?|queries|transactions?|tests?|test cases?|pipelines?|dashboards?|"
             "models?|engineers?|developers?|technicians?|teams?|repositories|repos?|jobs?|tickets?|datasets?|stations?|systems?|applications?|apps?|integrations?|workflows?|"
             "APIs?|sensors?|devices?|machines?|documents?|images?|files?|rows|messages|alerts?|incidents?|releases?|features?|modules?|components?|environments?|clusters?|"
-            "nodes?|containers?|seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|secs?|mins?|hrs?|s|h")
+            "nodes?|containers?|problems?|seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|secs?|mins?|hrs?|s|h")
 _SIZE_OR_TIME = re.compile(r"(?i)^(?:seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|s|secs?|mins?|hrs?|h)$")
 # Compact durations written without a space: "1.5s", "40s", "10min", "2hrs". "1990s"/"in the 90s" are decades, not durations. Milliseconds ("40ms") are METRIC's.
 COMPACT_TIME = re.compile(rf"(?<![\w.$])({_NUM})(s|secs?|mins?|hrs?|h)\b", re.I)
