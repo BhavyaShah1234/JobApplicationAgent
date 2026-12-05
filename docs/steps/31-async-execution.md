@@ -107,11 +107,35 @@ below. The renewed private Voyager key works; production credentials are unchang
   remains unaccepted. The 5,081-test freeze predates these follow-ups;
   current-image and live acceptance have not passed yet. Final source evidence:
   `combined-controls-content-fast-02/` under the verification root.
-- The separate current documentation audit remains **2 failed / 1 passed**:
-  600 public names lack docstrings against a baseline of 506. The baseline
-  was not reset and these failures are not counted as passing functional
-  tests. Evidence: `current-controls-doc-audit-01/`. Execution-control fixes
-  are committed as `e4b546b`; the image/install/live gates still remain.
+- The separate documentation audit initially failed **2 cases / 1 passed**:
+  600 public names lacked docstrings against a baseline of 506. Evidence:
+  `current-controls-doc-audit-01/`. Subsequently, 101 docstrings across 20 files
+  restored the audit without changing its baseline. Independent normalized-AST
+  comparison confirms those files differ only in docstrings; 499 names remain
+  undocumented. All three audit tests now pass in the final full fast gate.
+- Candidate `974cc28` passed **5,097 installed fast tests in 210.32 s**, with
+  all 707 installed source/test files matching the accepted freeze and no host
+  application-source mounts. Its native process recovery check then exposed a
+  real Cancel/publication race: an accepted review could remain without its
+  canonical application record or duplicate protection. `p1-01` failed and is
+  retained. The later wait-for-publication variant passed 40 checks, but does
+  not clear that failure; same-run Pause/reconcile/retry/Resume passed 18 checks.
+  That candidate remains ineligible; no formal live arm started on it.
+- Publication correction `8806c23` keeps stopped successful applications held
+  until the exact canonical marker and paired application record commit. Cancel
+  permits only the same already-accepted local result to finish; rejected or
+  damaged results retain reconciliation. Historical released account permits
+  still identify an uncertain account without reacquisition, including after a
+  negative reconciliation note. Tests cover a separate-connection Cancel after
+  the durable intent, missing/mismatched markers, custom output roots, failures
+  after canonical saving, and managed/legacy entry protection. Baseline and
+  preliminary failures remain in the verification tree.
+- Final frozen source gate `final-publication-docs-fast-02/` passes **5,128
+  tests in 215.49 s** (222.55 s wall), with **3,832** browser/simulation cases
+  deselected, all **821** input hashes unchanged and networking disabled. The
+  documentation audit is included. Docstrings are committed separately as
+  `b3430ec`. A fresh immutable image, installed checks and the original process
+  recovery rerun still precede the forty registered live attempts.
   The dispatched attempt lease measures supervisor ownership, not worker progress;
   a hung phase has no automatic whole-phase deadline. Retained named-account and
   per-job uncertainty must not be cleared merely to let an execution end.

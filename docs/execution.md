@@ -154,6 +154,21 @@ backend is available, cancellation attempts physical stop before replaying
 publications. A malformed publication remains an error requiring repair; it is
 never accepted merely to complete Cancel.
 
+A stopped successful worker also keeps its opening and account protected until
+the canonical application record is committed. An accepted artifact manifest
+alone does not establish that save. Cancel can finish saving the same verified,
+accepted result locally; it cannot start another worker or accept an unaccepted
+result. Named account locks release at the canonical save, independently of
+later cache or learning acknowledgements. A rejected or damaged result remains
+visible and retains reconciliation protection when the application was entered.
+
+This protection also covers older executions whose account permit was already
+released before the save. Recording an uncertain reconciliation note keeps that
+protection; only explicit safe reconciliation clears it. If an application row
+is manually deleted while its successful execution history remains, the result
+is treated as unfinished until reconciled. Archiving an entire state root and
+starting with separate state does not copy those old execution holds.
+
 Record evidence after checking the remote account/draft. Add `--safe-to-retry`
 only when that check establishes that another attempt will not duplicate remote
 effects; omitting it records the note and preserves the hold:
