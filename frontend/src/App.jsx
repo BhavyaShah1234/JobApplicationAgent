@@ -50,7 +50,15 @@ export default function App() {
     return () => window.removeEventListener("signed-out", out);
   }, []);
   useEffect(() => {      // on a narrow screen the route strip scrolls: keep the current page in view
-    document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "center" });
+    const nav = document.querySelector('nav[aria-label="Main"]');
+    const selected = nav?.querySelector('a[aria-current="page"]');
+    if (!selected || nav.scrollWidth <= nav.clientWidth) return;
+    const link = selected.getBoundingClientRect(), strip = nav.getBoundingClientRect();
+    if (link.left < strip.left || link.right > strip.right) {
+      // scrollIntoView on the link changes Chrome's sequential keyboard starting point,
+      // making the first Tab skip "Skip to content". Scroll only the strip instead.
+      nav.scrollLeft += link.left - strip.left - (nav.clientWidth - link.width) / 2;
+    }
   }, [tab]);
   function go(id) {
     const path = "/" + id;
