@@ -30,6 +30,7 @@ BUDGET_STEPS, STEP_MS = 20, 100                   # one budget of about two seco
 
 @dataclass(frozen=True)
 class Intent:
+    """The owning document URL captured before an explicitly requested terms checkbox check."""
     url: str
 
 

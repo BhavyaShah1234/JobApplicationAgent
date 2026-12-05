@@ -58,6 +58,7 @@ def decode_content(content: str) -> dict:
         raise DraftError('content_unicode')
 
     def pairs(items):
+        """Build a JSON object while rejecting repeated keys rather than keeping the last value."""
         value = {}
         for key, item in items:
             if key in value:
@@ -66,6 +67,7 @@ def decode_content(content: str) -> dict:
         return value
 
     def constant(_):
+        """Reject non-JSON numeric constants such as NaN and Infinity."""
         raise ValueError('non-JSON constant')
 
     invalid_json = False
@@ -117,6 +119,7 @@ def read_draft_request(url, method, resource_type, post_data, *, origin: str, po
             return None
 
         def pairs(items):
+            """Reject duplicate request-object keys before checking its exact captured shape."""
             value = dict(items)
             if len(value) != len(items):
                 raise ValueError('duplicate key')

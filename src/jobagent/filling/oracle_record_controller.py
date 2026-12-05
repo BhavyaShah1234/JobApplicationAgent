@@ -197,6 +197,7 @@ def _degree_same(shown, fact) -> bool:
     words = [w.casefold() for w in re.findall(r"[A-Za-z]+", match[2]) if w.casefold() not in {'of', 'the', 'and', 'in'}]
 
     def prefixes(left, remaining):
+        """Check whether successive word prefixes exactly consume an award code."""
         if not remaining:
             return not left
         return any(left.startswith(remaining[0][:n]) and prefixes(left[n:], remaining[1:])
@@ -269,6 +270,7 @@ def source_records(facts, entity: str) -> tuple[dict, list[str]]:
     identity = ("company", "title", "start") if entity == "experience" else ("school", "degree", "field")
 
     def agrees(a, b):
+        """Compare shared source values and require compatible record identity roles."""
         shared = [r for r in a if r in b and not r.startswith("_")]
         return all((_month(a[r].value) == _month(b[r].value)) if r in ("start", "end") and _month(a[r].value) else
                    _text(a[r].value) == _text(b[r].value) for r in shared) and all(r in a and r in b for r in identity if r in a or r in b)
@@ -351,6 +353,7 @@ def compare(entity: str, values: dict, record: dict, latest: bool | None) -> tup
     differences, unknown = [], []
 
     def differs(role, expected):
+        """Append the displayed and expected values for one differing field role."""
         differences.append({"role": role, "shown": values.get(role, ""), "expected": expected})
     if entity == "skills":
         if "name" not in values:
@@ -515,10 +518,16 @@ class _Audit:
                        "editor_left_open": False}
 
     def view(self):
+        """Return a form-reader view restricted to this posting's application frames."""
         return SimpleNamespace(frames={i: frame for i, frame in enumerate(self.page.frames)
                                       if application_handoff.same_application(frame.url, frame.url, self.posting)})
 
     def gate(self):
+        """Refuse challenges, dialogs, or changes to the bound application document.
+
+        Raises:
+            _Stop: The route, challenge state, dialog state, or pinned document fails.
+        """
         if not application_handoff.same_application(self.page.url, self.page.url, self.posting):
             raise _Stop("the open page is not an application route of the requested posting")
         if challenge.detect(self.page) is not None:
@@ -532,18 +541,33 @@ class _Audit:
                 raise _Stop("the document or address changed")
 
     def mapped(self):
+        """Return the sole recognized record frame, refusing zero or multiple frames."""
         frames = oracle_record_view.map_records(self.view())["frames"]
         if len(frames) != 1:
             raise _Stop(f"application frames holding records: {len(frames)}")
         return frames[0]
 
     def block(self, block_id):
+        """Return the uniquely mapped collection with the requested block ID."""
         found = [b for b in self.mapped()["blocks"] if b["block_id"] == block_id]
         if len(found) != 1:
             raise _Stop("the record block is no longer exactly one block")
         return found[0]
 
     def node(self, block_id, tile_id, kind):
+        """Return one owned tile, editor, or action node, refusing ambiguous nodes.
+
+        Args:
+            block_id: Identifier of the mapped collection block.
+            tile_id: Identifier of the record card within that block.
+            kind: Node kind understood by the record mapper.
+
+        Returns:
+            The uniquely identified browser element handle.
+
+        Raises:
+            _Stop: The requested node is missing or not unique.
+        """
         handle = self.frame.evaluate_handle(_NODE, [block_id, tile_id, kind])
         element = handle.as_element()
         if element is None:
@@ -559,9 +583,26 @@ class _Audit:
 
     @contextmanager
     def guarded(self, phase, button, block_id, tile_id, editor=None, fingerprint=None):
+        """Hold an action-bound submit guard and observe non-read request metadata.
+
+        Args:
+            phase: Edit or footer action being performed.
+            button: Authored action element whose identity is checked at dispatch.
+            block_id: Collection containing the pinned record.
+            tile_id: Record card receiving the action.
+            editor: Held editor node when the action requires one.
+            fingerprint: Optional editor fingerprint checked by the dispatch guard.
+
+        Yields:
+            The live guard handle for the caller's single owned action.
+
+        Raises:
+            _Stop: Ownership, action metadata, or the installed guard changes.
+        """
         observed = []                                       # (request object, its index in result["requests"])
 
         def seen(request):
+            """Record non-read request shape and classification without storing its body."""
             if request.method not in ("GET", "HEAD", "OPTIONS"):
                 observed.append((request, len(self.result["requests"])))
                 hints = _operation_hints(request)
@@ -570,6 +611,7 @@ class _Audit:
                                                 **_shape(request.url), "body_keys": _body_keys(request), **hints, **known})
 
         def answered(response):                             # status only: never a body or header, nothing fetched again
+            """Record response status only for requests observed in this guard window."""
             for request, index in observed:
                 if response.request == request:
                     self.result["responses"].append({"request_index": index, "status": response.status})
@@ -611,6 +653,16 @@ class _Audit:
                 raise _Stop('the owned action was refused at dispatch: '+state['rejected'][0])
 
     def wait(self, block_id, ready, deadline=None):
+        """Poll one collection until its predicate succeeds or the deadline expires.
+
+        Args:
+            block_id: Identifier of the collection to remap on each poll.
+            ready: Predicate that accepts the latest mapped block.
+            deadline: Optional monotonic deadline, otherwise the audit timeout applies.
+
+        Returns:
+            The last mapped block, which may still fail ready when time expires.
+        """
         until = deadline if deadline is not None else time.monotonic() + self.timeout_s
         while True:
             block = self.block(block_id)
@@ -630,9 +682,11 @@ class _Audit:
             pass                                            # unknown stays "left open"
 
     def unclassified(self) -> bool:
+        """Report whether unsettled requests include anything except known telemetry."""
         return any(r.get("classification") != "external_telemetry" for r in self.result["requests"][self.settled:])
 
     def cards(self, block):
+        """Return each mapped card's ID, title, and subtitle in display order."""
         return [(r["tile_id"], r["title"], r["subtitle"]) for r in block["records"]]
 
     def reveal_edit(self, block_id, tile_id, before):
@@ -830,6 +884,11 @@ class _Audit:
         return blocks
 
     def run(self, facts):
+        """Audit supported collection shapes and record blockers in this report.
+
+        Args:
+            facts: Compiled candidate facts used to check saved history and skills.
+        """
         blocks = self.bind()
         shown = {b["entity"] for b in blocks}
         for title, entity in SECTIONS.items():
@@ -852,6 +911,12 @@ class _Audit:
                 self.result["blockers"].append(f"{title or 'untitled'}: saved records of a kind that cannot be audited")
 
     def skills(self, block, facts):
+        """Compare saved skill names with source lists and record invalid duplicates.
+
+        Args:
+            block: Mapped Skills collection and its saved records.
+            facts: Compiled candidate facts supplying allowed skill names.
+        """
         allowed = allowed_skills(facts)
         names = [_text(r["title"]) for r in block["records"]]
         extra = [r["title"] for r in block["records"] if allowed is not None and _text(r["title"]) not in allowed]
@@ -865,6 +930,16 @@ class _Audit:
             self.result["blockers"].append("Skills: repeated, blank or invalid skill entries")
 
     def history(self, block, entity, facts):
+        """Read saved history editors and attribute each to a unique source record.
+
+        Args:
+            block: Mapped Education or Experience collection.
+            entity: Source-record entity name used for comparison.
+            facts: Compiled candidate history facts.
+
+        Raises:
+            _Stop: Reading or closing an editor triggers an unsafe or unknown state.
+        """
         title, block_id = block["entity"], block["block_id"]
         records, problems = source_records(facts, entity)
         self.result["unknown"] += [f"{title}: {p}" for p in problems]

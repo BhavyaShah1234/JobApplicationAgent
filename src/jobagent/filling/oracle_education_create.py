@@ -126,6 +126,7 @@ def update_intent(path: Path, data: dict) -> None:
 class _Create(W._Write):
     @property
     def add_caption(self):
+        """Return the page-authored Add caption expected for this collection."""
         return "Add Skill" if self.entity == "skills" else "Add " + self.title
 
     def preserved(self, others: dict) -> None:
@@ -141,6 +142,7 @@ class _Create(W._Write):
         """Education retains the established open-after-readback behaviour; a policy may close inside this same held transaction."""
 
     def new_roles(self, record):
+        """Return required new-study roles, including GPA only when sourced."""
         return {"school", "degree", "field", "graduated", "latest"} | ({"gpa"} if "gpa" in record else set())
 
     def new_editor(self, block_id: str, facts_of_record: dict, before=()):
@@ -172,6 +174,18 @@ class _Create(W._Write):
         return tile, node
 
     def focus_add(self, block_id, transaction_guard):
+        """Focus the owned Add control and recheck the transaction before entry.
+
+        Args:
+            block_id: Identifier of the pinned collection block.
+            transaction_guard: Live handle holding the transaction's submit guard.
+
+        Returns:
+            The single owned Add element after focus has been verified.
+
+        Raises:
+            W._Halt: Ownership, focus, guard, or request accounting no longer holds.
+        """
         button = self.audit.frame.evaluate_handle(_ADD_NODE, block_id).as_element()
         if button is None:
             raise W._Halt('refused', 'there is no single owned Add to focus')
@@ -222,6 +236,18 @@ class _Create(W._Write):
             raise W._Halt("add_refused", "the Add press was refused at dispatch: " + rejected[0])
 
     def create(self, facts, source_record, intent_path, intent, result):
+        """Add one sourced record to a declared empty, required collection.
+
+        Args:
+            facts: Compiled candidate facts from which the record is reconstructed.
+            source_record: ID of the source record to create.
+            intent_path: File that must durably record intent before the Add press.
+            intent: Initial intent metadata persisted before the action.
+            result: Mutable report updated with the created tile and guard outcomes.
+
+        Raises:
+            W._Halt: A source, ownership, intent, or validation check refuses progress.
+        """
         audit = self.audit
         records, _ = C.source_records(facts, self.entity)
         record, latest = records[source_record], self.latest(records)
@@ -289,14 +315,35 @@ class _Append(_Create):
         self.accounted = []                 # actual completed validation objects, never caller receipts
 
     def foreign(self):
+        """Return requests excluding validations already accounted for by this run."""
         return [r for r in super().foreign() if not any(r is old for old in self.accounted)]
 
     def retained_unchanged(self, retained):
+        """Require each retained card to remain connected with identical markup.
+
+        Args:
+            retained: Held card nodes, original HTML, and their action handles.
+
+        Raises:
+            W._Halt: A previously verified card was replaced or changed.
+        """
         for held, html, _, _ in retained:
             if not held.evaluate("(n, html) => n.isConnected && n.outerHTML === html", html):
                 raise W._Halt("stopped", "a previously verified card changed; nothing more is entered or saved")
 
     def create(self, facts, source_record, intent_path, intent, result):
+        """Verify existing cards, then optionally append one absent sourced record.
+
+        Args:
+            facts: Compiled candidate facts for the collection.
+            source_record: ID of the source record to append when append mode allows.
+            intent_path: Durable intent path for the sole permitted Add action.
+            intent: Metadata recorded before adding a missing record.
+            result: Mutable report receiving inspections, state, and guard outcomes.
+
+        Raises:
+            W._Halt: Attribution, closed-card preservation, or a guarded action fails.
+        """
         audit = self.audit
         records, _ = C.source_records(facts, self.entity)
         record, latest = records[source_record], self.latest(records)

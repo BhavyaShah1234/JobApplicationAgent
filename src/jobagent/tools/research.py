@@ -189,6 +189,7 @@ def _organizations(markup: str) -> list[dict]:
     remaining = [256]
 
     def walk(value, depth=0):
+        """Yield organization objects within the shared node budget and maximum nesting depth."""
         if depth > 6 or remaining[0] <= 0:
             return
         remaining[0] -= 1

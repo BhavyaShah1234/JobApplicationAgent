@@ -80,5 +80,13 @@ def unverified_sections(view) -> list[dict]:
 
 
 def blockers(view) -> list[str]:
+    """Return distinct reasons that visible Oracle record sections remain unverified.
+
+    Args:
+        view: Form-reader view containing the application's browser frames.
+
+    Returns:
+        Human-readable blockers, including live receipt invalidation reasons.
+    """
     return list(dict.fromkeys(s["reason"] + (" (" + s['verification_invalidated'] + ")" if s.get('verification_invalidated') else "")
                              for s in unverified_sections(view)))

@@ -141,6 +141,7 @@ ACTION_JS = r"""([i, kind, value]) => {
 
 
 class AuthAction(BaseModel):
+    """One bounded model-selected authentication action referring to a captured frame and element."""
     thought: str = Field(max_length=300, description="What the page shows and why this action")
     action: Literal["fill", "click", "check", "select", "press_enter", "wait", "signed_in", "signed_out", "code_sent",
                     "link_sent", "no_account_needed", "need_human", "failed"]
@@ -252,6 +253,15 @@ def _frame_in_auth_scope(frame) -> bool:
 def snapshot(page: Page) -> tuple[str, dict]:
     # CAPTCHA providers' frames are left out: invisible ones sit on many sign-in pages; a visible challenge is caught
     # by challenge.detect() and handed to the user before the model is asked anything
+    """Read authentication controls and text with frame-local epoch identities.
+
+    Args:
+        page: Browser page whose authentication frames are inspected.
+
+    Returns:
+        Model-facing text and the retained frames/control snapshots used to bind actions.
+        CAPTCHA frames and frames outside the authentication scope are omitted.
+    """
     frames = [page.main_frame] + [f for f in page.frames if f != page.main_frame and f.url.startswith("http")
                                   and not CAPTCHA_FRAME.search(f.url)]
     parts, kept = [], _AuthFrames()
@@ -540,6 +550,7 @@ def _body_has_code(body: str, code: str) -> bool:
         return False
     from urllib.parse import parse_qsl
     def contains(value, depth=0):
+        """Search bounded JSON values for the selected code without retaining its contents."""
         if depth > 8:
             return False
         if isinstance(value, str):
@@ -571,6 +582,7 @@ class _ReceiptWatch:
         self.receipt_reason = ''
 
     def clear(self, reason):
+        """Invalidate a pending receipt and erase the transient selected code."""
         if self.receipt is not None:
             self.receipt.invalidate(reason)
         self.receipt = None
@@ -579,11 +591,13 @@ class _ReceiptWatch:
         self.invalid = reason
 
     def begin(self, code, url):
+        """Start a fresh code-submission window bound to this page's origin."""
         self.clear('another code submission')
         self.code, self.started, self.origin = code, time.monotonic(), portal_receipts.origin_of(url)
         self.transitions, self.invalid = [], ''
 
     def navigation(self, frame):
+        """Record main-frame origin changes and invalidate receipts that leave their origin."""
         if frame.parent_frame is not None:
             return
         if self.code:
@@ -592,6 +606,17 @@ class _ReceiptWatch:
             self.receipt.note_navigation(frame.url)
 
     def finish(self, mail, verdict, recipient, posts):
+        """Create deferred proof only for one completed, identity-bound code POST.
+
+        Args:
+            mail: Exact verification message whose code was submitted.
+            verdict: Immediate verification result; only unproven can need deferred proof.
+            recipient: Candidate address to bind to the message.
+            posts: Request metadata observed during this code submission.
+
+        Returns:
+            None; updates the pending receipt or its fixed refusal reason.
+        """
         self.code = ''
         self.dispatching = False
         self.receipt_reason = ''
@@ -661,16 +686,21 @@ def run(page: Page, url: str, values: dict, inbox, hitl, host: str, log=print, m
         if selected:
             requests[r] = record
     def response_received(response):
+        """Attach the observed HTTP status to an owned code-submission request."""
         if record := requests.get(response.request):
             record['status'] = response.status
     def request_finished(request):
+        """Mark an owned request complete and stop tracking its browser request object."""
         if record := requests.pop(request, None):
             record['completed'] = True
     def request_failed(request):
+        """Drop a failed request so it cannot count as completed code verification."""
         requests.pop(request, None)
     def interrupt(*_):
+        """Invalidate deferred code proof when a popup, download or dialog intervenes."""
         watch.clear('a popup, download or dialog interrupted authentication')
     def dialog_opened(dialog):
+        """Invalidate code proof and preserve Playwright's normal dialog dismissal behavior."""
         interrupt()
         try:
             dialog.dismiss()  # preserve Playwright's default without a listener

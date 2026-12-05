@@ -83,6 +83,14 @@ def _owned(state: dict) -> bool:
 
 
 def is_digit_box(target) -> bool:
+    """Return whether the element has a recognized single-digit code-box label.
+
+    Args:
+        target: Browser element whose own label is inspected.
+
+    Returns:
+        False if the label does not match or the element cannot be inspected.
+    """
     try:
         return digit_box(target.evaluate("e => e.getAttribute('aria-label') || [...(e.labels || [])].map(l => l.textContent).join(' ').trim()")) is not None
     except Exception:

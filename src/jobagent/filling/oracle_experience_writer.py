@@ -36,12 +36,24 @@ class _Experience(W._Write):
     classify_validation = staticmethod(oracle_validation.classify_experience)
 
     def latest(self, records):
+        """Return None because employment records do not use a latest-study flag."""
         return None
 
     def could_be(self, card, record, others):
         # Summaries cannot disambiguate repeated roles at the same company by dates; refuse rather than assume which is which.
+        """Check whether both employment captions fit this record's source text.
+
+        Args:
+            card: Tile ID, displayed job title, and displayed company caption.
+            record: Sourced employment facts, including company and title.
+            others: Other source records, unused by this caption-only policy.
+
+        Returns:
+            Whether both captions match sourced wording or an allowed truncation.
+        """
         title, company = (C._text(v).rstrip(" .\u2026") for v in card[1:])
         def summary(shown, fact):
+            """Match a nonempty caption to a sourced value or its declared variants."""
             return bool(shown and fact) and any(
                 shown == C._text(v) or len(shown) >= 8 and C._text(v).startswith(shown) or
                 bool(C._text(v) and re.search(r"(?<!\w)" + re.escape(C._text(v)) + r"(?!\w)", shown))
@@ -49,6 +61,16 @@ class _Experience(W._Write):
         return summary(company, record.get("company")) and summary(title, record.get("title"))
 
     def wanted(self, record, source_record, latest):
+        """Build employment values, deriving current status only from the sourced end.
+
+        Args:
+            record: Sourced company, title, start, and end facts.
+            source_record: Source ID accepted for writer-policy compatibility.
+            latest: Unused latest-study marker accepted by the shared writer.
+
+        Returns:
+            Field values with an end date only when the job is not ongoing.
+        """
         ongoing = C._text(record["end"].value) in C.sdk_records.ONGOING
         values = {role: record[role].value for role in ("company", "title", "start")}
         values["current"] = "Yes" if ongoing else "No"
@@ -57,9 +79,25 @@ class _Experience(W._Write):
         return values
 
     def changes(self, differences, wanted, operation, invalid):
+        """Select all roles for forced or invalid saves, otherwise differing roles."""
         return set(wanted) if operation == "force_save" or invalid else {d["role"] for d in differences}
 
     def part_control(self, block_id, tile_id, node, role, part):
+        """Find one usable native month or year control in the held date field.
+
+        Args:
+            block_id: Pinned Experience collection identifier.
+            tile_id: Pinned employment card identifier.
+            node: Held editor node used to verify field ownership.
+            role: Start or end date role.
+            part: Month or year component to locate.
+
+        Returns:
+            The current form view and its uniquely owned component field.
+
+        Raises:
+            W._Halt: The authored date pair or reader control is ambiguous or unusable.
+        """
         editor = self.held(block_id, tile_id, node)
         declared = [f for f in editor["fields"] if f["key"] == self.keys[role] and f["kind"] == "month_year"]
         if len(declared) != 1:
@@ -83,6 +121,19 @@ class _Experience(W._Write):
         return view, found[0]
 
     def enter(self, block_id, tile_id, node, role, fact, want):
+        """Enter a sourced value, selecting both native components for date pairs.
+
+        Args:
+            block_id: Pinned Experience collection identifier.
+            tile_id: Pinned employment card identifier.
+            node: Held editor node whose identity must remain unchanged.
+            role: Employment field role being entered.
+            fact: Source fact used by the shared writer for non-date roles.
+            want: Desired sourced field value, including a parseable month/year date.
+
+        Raises:
+            W._Halt: Source parsing, control selection, or request accounting fails.
+        """
         if role not in ("start", "end"):
             return super().enter(block_id, tile_id, node, role, fact, want)
         parsed = C._month(want)
@@ -129,10 +180,25 @@ class _CreateExperience(A._Create, _Experience):
         self.saved_validations = []
 
     def foreign(self):
+        """Return requests not accounted for by this instance's saved validations."""
         return [r for r in super().foreign() if not any(r is old for old in self.saved_validations)]
 
     def finish(self, guard, block_id, record, records, source_record, latest, result):
         # No old dictionary grants permission: this same instance just validated, reopened and source-matched its own new row.
+        """Close a newly saved record only after matched reopen and validation.
+
+        Args:
+            guard: Live transaction submit guard.
+            block_id: Pinned collection containing the newly saved record.
+            record: Source facts for the new employment record.
+            records: All source records used to disambiguate readback.
+            source_record: ID of the new record's source.
+            latest: Shared writer's latest-record marker.
+            result: Mutable operation report containing the saved tile and readback.
+
+        Raises:
+            W._Halt: The sole Save validation or matched reopen cannot be proved.
+        """
         pending = self.foreign()
         if (result.get("state") != "saved_reopen_matched_editor_open" or len(pending) != 1 or
                 pending[0].get("validation_result") != "validation_passed" or pending[0]["phase"] != "save"):
@@ -151,6 +217,7 @@ class _CreateExperience(A._Create, _Experience):
             snapshot["nodes"].dispose()
 
     def new_roles(self, record):
+        """Require employment identity, start and current roles, plus a sourced end."""
         return {"company", "title", "start", "current"} | ({"end"} if C._text(record["end"].value) not in C.sdk_records.ONGOING else set())
 
 

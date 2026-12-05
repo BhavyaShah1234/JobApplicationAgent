@@ -172,6 +172,7 @@ def _grounded_apply_board(markup: str, base: str) -> dict | None:
                 return board
 
     def postings(value):
+        """Yield JobPosting objects from JSON-LD lists and nested @graph containers."""
         if isinstance(value, list):
             for child in value:
                 yield from postings(child)

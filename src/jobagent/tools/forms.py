@@ -1119,6 +1119,7 @@ FIELDS_JS = r"""(start) => {
 
 @dataclass
 class Field:
+    """One extracted form control with its value, options, requirements and ownership metadata."""
     id: int
     kind: str  # text email tel url number date textarea spin select radio checkbox checkboxes combobox file
     label: str

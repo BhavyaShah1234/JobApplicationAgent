@@ -46,6 +46,7 @@ def verification_location(page, *, desktop: bool = False) -> str:
 
 
 class Blocked(RuntimeError):
+    """Navigation or application work stopped for a human challenge or access restriction."""
     pass
 
 

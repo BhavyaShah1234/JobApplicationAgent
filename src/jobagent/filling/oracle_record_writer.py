@@ -124,11 +124,13 @@ def _could_be(card, record, others) -> bool:
     title, below = (C._text(card[1]).rstrip(" .\u2026"), C._text(card[2]).rstrip(" .\u2026"))
 
     def values(row, role):
+        """Return normalized primary and variant values for a sourced field role."""
         fact = row.get(role)
         return [C._text(v) for v in [fact.value, *fact.variants] if C._text(v)] if fact else []
 
     def stands(shown, wanted):
         # whole words only ("ms" is not inside "systems"); a shortened summary counts when it is long enough to say something
+        """Recognize whole sourced wording or a sufficiently long shortened caption."""
         return bool(shown) and any(re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", shown) or (len(shown) >= 8 and w.startswith(shown))
                                    for w in wanted)
     school = stands(below, values(record, "school")) or stands(title, values(record, "school"))
@@ -182,18 +184,22 @@ class _Write:
     classify_validation = staticmethod(oracle_validation.classify_education)
 
     def latest(self, records):
+        """Return the uniquely most recent sourced study, or None when unsettled."""
         return C._latest(records)
 
     def could_be(self, card, record, others):
+        """Check whether a closed card's captions could identify this sourced study."""
         return _could_be(card, record, others)
 
     def wanted(self, record, source_record, latest):
+        """Build sourced study values with explicit graduated and latest selections."""
         values = {r: record[r].value for r in ("school", "degree", "field", "gpa") if r in record}
         values["graduated"] = "Yes" if C._text(record["graduated"].value) in C._YES else "No"
         values["latest"] = "Yes" if latest == source_record else "No"
         return values
 
     def changes(self, differences, wanted, operation, invalid):
+        """Select differing roles and reselect school and degree catalogue entries."""
         return {d["role"] for d in differences} | {"school", "degree"}
 
     def __init__(self, page, posting, timeout_s):
@@ -206,6 +212,12 @@ class _Write:
 
     # passive record of every non-read request of the whole transaction, also outside the short press windows
     def seen(self, request):
+        """Observe a non-read request and classify only bound known operations.
+
+        Args:
+            request: Browser request emitted during this transaction. Its bounded
+                shape and operation hints are recorded without retaining its body.
+        """
         if request.method in ("GET", "HEAD", "OPTIONS"):
             return
         hints = C._operation_hints(request)
@@ -323,6 +335,16 @@ class _Write:
         return editor, ""
 
     def only_completed_drafts(self, sent, seen):
+        """Check that recent non-telemetry writes are accepted bound draft saves.
+
+        Args:
+            sent: Starting index in this writer's passive request observations.
+            seen: Starting index in the audit's guarded request observations.
+
+        Returns:
+            Whether at least one matching draft finished successfully and all observed
+            guarded writes can be accounted for by those draft PATCH requests.
+        """
         audit = self.audit
         mine = [r for r in self.requests[sent:] if r.get("classification") != "external_telemetry"]
         watched = [r for r in audit.result["requests"][seen:] if r.get("classification") != "external_telemetry"]
@@ -330,6 +352,7 @@ class _Write:
                     and len(watched) <= len(mine) and all(r['method'] == 'PATCH' for r in watched))
 
     def answered(self, response):
+        """Attach status and response handles to this transaction's observed requests."""
         for index, (request, entry) in enumerate(zip(self.objects, self.requests)):
             if response.request == request:
                 entry["status"] = response.status
@@ -347,6 +370,7 @@ class _Write:
         return entry.get("classification") == self.validation_kind and not self.completed[index] and not entry["failed"]
 
     def broke(self, failed):
+        """Mark an observed browser request as failed without treating it as accepted."""
         for request, entry in zip(self.objects, self.requests):
             if failed == request:
                 entry["failed"] = True
@@ -389,6 +413,7 @@ class _Write:
         return "http_2xx" if mine else "none_observed"
 
     def settle(self):
+        """Wait within the audit budget for pending writes and a quiet request interval."""
         until, quiet, count = self.audit.timeout_s * 10, 0, -1
         for _ in range(int(until)):
             pending = [r for r in self.foreign() if r["status"] is None and not r["failed"] or self.unfinished_validation(r)
@@ -401,6 +426,19 @@ class _Write:
 
     # the held editor
     def held(self, block_id, tile_id, node):
+        """Revalidate the application, pinned card, and exact live editor node.
+
+        Args:
+            block_id: Identifier of the pinned collection.
+            tile_id: Identifier of the pinned record card.
+            node: Original held editor element handle.
+
+        Returns:
+            The current mapper description of the same active editor.
+
+        Raises:
+            _Halt: The editor is absent, belongs to another record, or was replaced.
+        """
         self.audit.gate()
         self.audit.pinned(block_id, tile_id)
         editor = self.audit.block(block_id)["editor"]
@@ -441,6 +479,19 @@ class _Write:
             raise _Halt("backend_changed", "the pinned API-base declaration changed; nothing more is done")
 
     def reading(self, editor, record, is_latest, result, records, source_record):
+        """Compare editor values with source facts and require unique attribution.
+
+        Args:
+            editor: Current mapped editor and its declared fields.
+            record: Source facts expected in this editor.
+            is_latest: Whether this is the latest sourced study, or None if unknown.
+            result: Mutable report receiving differences and unreadable-role details.
+            records: All source records used to check unique attribution.
+            source_record: Expected source-record ID.
+
+        Returns:
+            Whether every readable role matches and identifies only this source record.
+        """
         values, unreadable = C.readback(self.entity, editor["fields"])
         differences, unknown = C.compare(self.entity, values, record, is_latest)
         result["differences"], result["unknown"] = differences, unknown + unreadable
@@ -448,12 +499,26 @@ class _Write:
                 [i for i, row in records.items() if C._identifies(self.entity, values, row)] == [source_record])
 
     def enter(self, block_id, tile_id, node, role, fact, want):
+        """Fill one owned field, resolving school and degree from sourced wording.
+
+        Args:
+            block_id: Pinned collection identifier.
+            tile_id: Pinned record-card identifier.
+            node: Held editor node used to bind the control.
+            role: Field role to fill.
+            fact: Source fact and declared variants for catalogue resolution.
+            want: Desired sourced field value.
+
+        Raises:
+            _Halt: The field cannot be uniquely located or safely filled.
+        """
         view, f = self.control(self.held(block_id, tile_id, node), node, role)
         extra = {}
         if role in ("school", "degree"):
             same = C._degree_same if role == "degree" else C._school_same
 
             def resolve(options):
+                """Choose one primary source option before trying its declared variants."""
                 for source in (replace(fact, variants=[]), fact):          # the primary wording first, then declared variants
                     hits = [o for o in options if same(o, source)]
                     if len(hits) == 1:

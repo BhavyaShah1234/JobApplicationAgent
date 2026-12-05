@@ -57,6 +57,7 @@ def declined_blockers(view, records):
     supersedes it. JSON-loaded records use lists where in-memory keys use tuples.
     """
     def identity(value):
+        """Normalize tuple/list field keys to the same JSON identity; reject other shapes."""
         return json.dumps(value, ensure_ascii=False) if isinstance(value, (tuple, list)) else None
     current = {}
     for row in records:

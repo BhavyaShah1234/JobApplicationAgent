@@ -92,6 +92,7 @@ class Submission:
 
 @dataclass(frozen=True)
 class Proof:
+    """Read-only verification outcome, its explanation and the number of allowed profile hops."""
     accepted: bool
     reason: str
     hops: int = 0
@@ -111,9 +112,11 @@ class Receipt:
         self.action_id = action_id
 
     def expired(self) -> bool:
+        """Return whether the monotonic lifetime exceeds this receipt's time budget."""
         return self.clock() - self.started > self.ttl_s
 
     def live(self) -> bool:
+        """Return whether the receipt is unspent, uninvalidated and within its lifetime."""
         return not self.reason and not self.spent and not self.expired()
 
     def invalidate(self, reason: str) -> None:
@@ -148,6 +151,7 @@ class Receipt:
         return True
 
     def note_navigation(self, url: str) -> None:
+        """Permanently invalidate the receipt when navigation leaves its permitted origin."""
         if not same_origin(url, self.origin):
             self.invalidate(f"left the origin ({origin_of(url) or 'unknown'})")
 

@@ -27,6 +27,14 @@ GOVERNMENT_HISTORY=frozenset({'current or former government employee',
 
 
 def government_employment_question(text):
+    """Recognize employment by government while excluding questions about relatives.
+
+    Args:
+        text: The complete question caption to classify.
+
+    Returns:
+        Whether its wording asks about the applicant's government employment.
+    """
     q=norm(text)
     if q in GOVERNMENT_HISTORY:return True
     if re.search(r'\b(?:relative|family|spouse|partner|parent|child|referred|related|married)\b',q):return False

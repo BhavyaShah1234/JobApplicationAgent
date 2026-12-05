@@ -97,6 +97,16 @@ class PendingSlot:
         self.adapter = None
 
     def verify(self, name, expected, size):
+        """Verify the replacement slot within the original document and application.
+
+        Args:
+            name: Supplied document filename expected in the filled slot.
+            expected: SHA-256 digest of the supplied document.
+            size: Supplied document size in bytes.
+
+        Returns:
+            Whether the owned Download action delivered those exact bytes.
+        """
         if not self.host or not self.frame.evaluate('([doc,host])=>document===doc&&host.isConnected', [self.document,self.host]):
             return False
         if self.frame.url != self.address and not application_handoff.same_application(self.address, self.frame.url):
@@ -106,6 +116,7 @@ class PendingSlot:
         return bool(self.adapter and self.adapter.verify(name, expected, size))
 
     def close(self):
+        """Release the upload adapter and retained document/component handles."""
         if self.adapter:
             self.adapter.close()
         for handle in (self.document, self.host):
@@ -141,6 +152,7 @@ class SlotAttachment:
         return now if now == self.bound or application_handoff.same_application(self.bound, now) else self.bound
 
     def current_widget(self):
+        """Return the original connected, declared component in its bound document, or None."""
         if (self.document is None or self.frame.url != self.route or
                 not self.frame.evaluate("old => document === old", self.document)):
             return None
@@ -160,6 +172,15 @@ class SlotAttachment:
         return button, button.is_visible()
 
     def owns(self, element, name) -> bool:
+        """Check that an element belongs to this component's slot for the named file.
+
+        Args:
+            element: Browser element whose ownership is being checked.
+            name: Expected filename in this component's filled slot.
+
+        Returns:
+            Whether the slot exists and contains the supplied element.
+        """
         button, _ = self._state(name)
         if button is None:
             return False
@@ -243,15 +264,19 @@ class SlotAttachment:
             owned_sources.add(page)
 
             def opened(popup):                    # Playwright needs a plain function, not a bound built-in
+                """Remember a popup opened by the one owned Download action."""
                 popups.append(popup)
 
             def listen(source):
+                """Attach a download listener and retain it for deterministic cleanup."""
                 def started(item):
+                    """Associate an observed download with the page that emitted it."""
                     downloads.append((source, item))
                 source.on('download', started)
                 listeners.append((source, started))
 
             def new_page(popup):
+                """Record a new page and observe downloads before its popup event arrives."""
                 created.append(popup)
                 listen(popup)  # context emits before popup: do not miss an immediate child download
 
@@ -352,6 +377,7 @@ class SlotAttachment:
         raise ValueError(f"The saved {self.caption} was not proven to be the supplied document ({self.failure_reason}); {keep}")
 
     def close(self):
+        """Dispose of the retained document handle without changing the attachment."""
         if self.document is not None:
             try:
                 self.document.dispose()

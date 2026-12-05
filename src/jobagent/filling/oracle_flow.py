@@ -60,6 +60,15 @@ class _Receipt:
         self.handle = frame.evaluate_handle(_HOLD)
 
     def valid(self, entity):
+        """Recheck the held document and collection nodes for one verified entity.
+
+        Args:
+            entity: Collection title whose live receipt is being checked.
+
+        Returns:
+            True only while the entity and captured structure still match; failures
+            also update last_rejection with a bounded diagnostic.
+        """
         try:
             result = self.frame.evaluate(_VALID, self.handle) if entity in self.entities else 'entity_not_verified'
             self.last_rejection = None if result is True else result
@@ -70,6 +79,15 @@ class _Receipt:
 
 
 def verified(frame, entity):
+    """Check that this frame still owns a valid live receipt for the entity.
+
+    Args:
+        frame: Browser frame holding the application collections.
+        entity: Collection title to verify, such as Education or Experience.
+
+    Returns:
+        Whether a receipt bound to this exact frame still passes its live checks.
+    """
     receipt = getattr(frame, '_jobagent_oracle_collections', None)
     return isinstance(receipt, _Receipt) and receipt.frame is frame and receipt.valid(entity)
 

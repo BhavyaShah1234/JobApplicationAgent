@@ -25,6 +25,7 @@ class Box:
 
 @dataclass(frozen=True)
 class Intent:
+    """A requested checkbox action and its reason, distinct from a disclosure answer."""
     action: str            # TICK, CLEAR, DECLINED (leave blank by choice) or UNRESOLVED (ask; touch nothing)
     reason: str
 
