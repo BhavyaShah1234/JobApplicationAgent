@@ -196,8 +196,13 @@ def _feedback(exc: BaseException) -> str:
         parts = []
         for e in cause.errors()[:6]:
             where = ".".join(str(x) for x in e["loc"]) or "answer"
-            parts.append(f"{where}: {str(e['msg']).removeprefix('Value error, ')}")
-        return "; ".join(parts)[:900]
+            detail=f"{where}: {str(e['msg']).removeprefix('Value error, ')}"
+            value=e.get('input')
+            if e['type']=='string_too_long' and isinstance(value,str):
+                excerpt=repr(value[:240])+(' [truncated]' if len(value)>240 else '')
+                detail+=f". Rejected value ({len(value)} characters): {excerpt}. Rewrite the complete text within the limit"
+            parts.append(detail)
+        return "; ".join(parts)[:2200]
     return f"{type(exc).__name__}: {str(exc)[:400]}"
 
 
@@ -298,8 +303,9 @@ def structured_invoke(model: ChatOpenAI, schema: type[BaseModel], messages: list
 
     order = (first, *[m for m in _METHODS if m != first])
     bad = _LOOPS.get(model.model_name, set())
+    feedback = ""
     for method in [m for m in order if m not in bad] + [m for m in order if m in bad]:
-        feedback, content_tries = "", 0
+        content_tries = 0
         while content_tries < 2:
             if time.monotonic() >= stop_at:
                 raise fail("deadline", "the time budget for this call ran out")

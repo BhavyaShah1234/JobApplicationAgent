@@ -195,12 +195,20 @@ def retain_repair_coverage(f, repair):
     for fix in repair.fixes:
         role=by_role.get(fix.role)
         if role is None or not 1 <= fix.bullet <= len(role.bullets):
-            raise ValueError('Each repair must name an existing role and 1-based bullet')
+            allowed={f'role_{key}':list(range(1,len(value.bullets)+1)) for key,value in by_role.items()}
+            raise ValueError(f'Each repair must name an existing role and 1-based bullet; '
+                             f'got role_{fix.role} bullet {fix.bullet}. Allowed targets: {allowed}')
         fixes.append(WordingBulletFix(**fix.model_dump(),duties=list(role.bullets[fix.bullet-1].duties)))
     return WordingRepair(fixes=fixes)
 
 
-def validate_incremental_repair(f, jd, repair, *, template, require_coverage=False):
+def _quality_keys(issues):
+    """Compare target/problem identities without treating the quoted draft as a rule."""
+    return {re.sub(r'^(role_\d+ bullet \d+) \(".*?"\)(?= (?:is|does|uses|has|names|states|says)\b)',
+                   r'\1',issue) for issue in issues}
+
+
+def validate_incremental_repair(f, jd, repair, *, template, require_coverage=False, require_quality_progress=False):
     """Reject invalid targets, lost coverage and no-progress output before caching.
 
     Args:
@@ -209,6 +217,7 @@ def validate_incremental_repair(f, jd, repair, *, template, require_coverage=Fal
         repair: Proposed in-place text and coverage edits.
         template: Source roles and skills used by the final quality checks.
         require_coverage: Require this coverage-only request to clear all feasible required gaps.
+        require_quality_progress: A local-quality repair must resolve at least one old defect.
 
     Raises:
         ValueError: Targets or references are invalid, coverage is lost, or no edit changes anything.
@@ -217,7 +226,8 @@ def validate_incremental_repair(f, jd, repair, *, template, require_coverage=Fal
     for fx in repair.fixes:
         target=(fx.role,fx.bullet)
         if target in targets or fx.role not in by_role or not 1<=fx.bullet<=len(by_role[fx.role].bullets):
-            raise ValueError('Each repair must name a distinct existing role and 1-based bullet')
+            raise ValueError(f'Each repair must name a distinct existing role and 1-based bullet; '
+                             f'got role_{fx.role} bullet {fx.bullet}'+(' more than once' if target in targets else ''))
         targets.add(target)
         if len(set(fx.duties))!=len(fx.duties) or any(d>=n for d in fx.duties):
             raise ValueError('duties must be distinct existing JD item indices')
@@ -225,7 +235,11 @@ def validate_incremental_repair(f, jd, repair, *, template, require_coverage=Fal
     apply_incremental_repair(proposed,repair)
     covered=lambda v:{d for e in v.roles for b in e.bullets if b.original is None for d in b.duties if 0<=d<n}
     if lost:=covered(f)-covered(proposed):
-        raise ValueError(f'Repair removed previously covered JD indices: {sorted(lost)}')
+        old={f'role_{fx.role} bullet {fx.bullet}':by_role[fx.role].bullets[fx.bullet-1].duties for fx in repair.fixes}
+        new={f'role_{fx.role} bullet {fx.bullet}':fx.duties for fx in repair.fixes}
+        raise ValueError(f'Repair removed previously covered JD indices: {sorted(lost)}. '
+                         f'Existing annotations of edited targets: {old}; proposed replacements: {new}. '
+                         'Keep those indices supported across the section while adding the missing items.')
     if require_coverage:
         slots=len(template.roles)*T.MAX_BULLETS
         # fill_checks reconciles estimate metadata; validation must not mutate
@@ -239,9 +253,13 @@ def validate_incremental_repair(f, jd, repair, *, template, require_coverage=Fal
            by_role[fx.role].bullets[fx.bullet-1].duties==fx.duties and
            by_role[fx.role].bullets[fx.bullet-1].original is None for fx in repair.fixes):
         raise ValueError('Repair made no text or coverage change; address the supplied findings')
-    previous=set(T.quality(template,jd,f))
-    if regressions:=[issue for issue in T.quality(template,jd,proposed) if issue not in previous]:
+    previous=_quality_keys(T.quality(template,jd,f))
+    after=T.quality(template,jd,proposed)
+    if regressions:=[issue for issue in after if _quality_keys([issue])-previous]:
         raise ValueError('Repair introduced quality defects: '+'; '.join(regressions[:2]))
+    if require_quality_progress and not _quality_keys(after)<previous:
+        raise ValueError('Quality-only repair must resolve at least one existing problem; '
+                         'rephrasing the same unresolved defect is not progress. Remaining: '+'; '.join(after[:2]))
     changed_targets={(fx.role,fx.bullet) for fx in repair.fixes
                      if by_role[fx.role].bullets[fx.bullet-1].text!=fx.text}
     repeated=[issue for issue in T.duplicates(template,proposed,substantive=True) if
@@ -569,7 +587,8 @@ def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last
                     'each target bullet\'s existing duty indices. Do not return duty annotations or retag work.'))
                 out=_invoke(ctx,agent,model,T.Repair,msgs,log=log,first='json_mode',
                     validator=lambda repair:validate_incremental_repair(f,ctx['jd'],
-                        retain_repair_coverage(f,repair),template=ctx['r']))
+                        retain_repair_coverage(f,repair),template=ctx['r'],
+                        require_quality_progress=bool(set(tasks)&set(T.quality(ctx['r'],ctx['jd'],f)))))
                 out=retain_repair_coverage(f,out)
                 log(f"  {agent} agent ({ctx['models'][agent]}): {time.monotonic() - t0:.0f}s")
                 return agent,out

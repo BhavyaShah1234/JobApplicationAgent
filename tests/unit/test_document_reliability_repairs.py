@@ -166,6 +166,34 @@ def test_plain_problem_counts_are_estimates_even_when_latex_comments_contain_the
     assert '15+ technical problems' in f.roles[0].bullets[0].estimated
 
 
+def test_partial_quality_repairs_keep_real_progress_without_accusing_reworded_old_defects(tmp_path):
+    ctx=context(tmp_path);f=current()
+    f.roles[0].bullets[1].text='Prepared OpenCV image arrays for model development.'
+    f.roles[0].bullets[2].text='Configured PostgreSQL connections for internal applications.'
+    patch=T.Repair(fixes=[
+        T.BulletFix(role=0,bullet=2,text='Validated OpenCV inputs, reducing malformed images by 20%.',estimated=['20%']),
+        T.BulletFix(role=0,bullet=3,text='Prepared PostgreSQL queries for internal applications.')])
+    bound=M.retain_repair_coverage(f,patch)
+    M.validate_incremental_repair(f,ctx['jd'],bound,template=ctx['r'])
+    before=f.model_copy(deep=True)
+    M.apply_incremental_repair(f,bound)
+    assert len(T.quality(ctx['r'],ctx['jd'],f))==1
+    assert 'role_0 bullet 3' in T.quality(ctx['r'],ctx['jd'],f)[0]
+    cosmetic=T.Repair(fixes=[T.BulletFix(role=0,bullet=3,text='Configured PostgreSQL queries for reporting applications.')])
+    with pytest.raises(ValueError,match='Quality-only repair must resolve'):
+        M.validate_incremental_repair(f,ctx['jd'],M.retain_repair_coverage(f,cosmetic),
+            template=ctx['r'],require_quality_progress=True)
+    regression=T.Repair(fixes=[T.BulletFix(role=0,bullet=1,text='Configured Python services for internal applications.')])
+    with pytest.raises(ValueError,match='introduced quality defects'):
+        M.validate_incremental_repair(before,ctx['jd'],M.retain_repair_coverage(before,regression),template=ctx['r'])
+
+
+def test_quality_identity_retains_the_rule_and_its_quoted_explanation():
+    detail='has a metric-direction contradiction: claimed ("increased latency") as an improvement'
+    issue=f'role_0 bullet 1 ("Changed Python services.") {detail}'
+    assert M._quality_keys([issue])=={f'role_0 bullet 1 {detail}'}
+
+
 def test_default_full_coverage_fallback_validates_actual_result_before_acceptance(tmp_path,monkeypatch):
     from test_multi_agent import _coverage_repair_fixture,_coverage_template
     jd,f=_coverage_repair_fixture();checked=[]

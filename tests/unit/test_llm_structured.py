@@ -86,6 +86,32 @@ def test_empty_answer_retried_then_next_method():
     assert m.calls == ["json_schema", "json_schema", "function_calling"]
 
 
+def test_refused_length_value_and_feedback_survive_the_switch_to_another_method():
+    from pydantic import Field, ValidationError
+    class Budgeted(BaseModel):
+        text: str = Field(max_length=10)
+    rejected='A rejected sentence that needs shortening.'
+    try:
+        Budgeted(text=rejected)
+    except ValidationError as exc:
+        refusal=exc
+    seen=[]
+    class Recording(FakeModel):
+        def with_structured_output(self,schema,method):
+            bound=super().with_structured_output(schema,method)
+            class Request:
+                def invoke(self,messages):
+                    seen.append((method,[m.content for m in messages]))
+                    return bound.invoke(messages)
+            return Request()
+    model=Recording({'json_schema':[refusal,refusal],'function_calling':[Budgeted(text='Short.')],'json_mode':[]})
+    assert llm.structured_invoke(model,Budgeted,[HumanMessage('Write the sentence.')]).text=='Short.'
+    assert [method for method,_ in seen]==['json_schema','json_schema','function_calling']
+    for _,messages in seen[1:]:
+        assert rejected in messages[-1]
+        assert f'{len(rejected)} characters' in messages[-1] and 'at most 10 characters' in messages[-1]
+
+
 def test_unsupported_method_falls_through_to_plain_json():
     m = FakeModel({"json_schema": [bad_request()], "function_calling": [bad_request()],
                    "json_mode": ['Sure! {"name": "plain"}']})
