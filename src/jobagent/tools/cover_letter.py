@@ -22,7 +22,7 @@ from jobagent.config import get_settings
 from jobagent.state import JobDescription
 from jobagent.tools.tailor import DASH, TOOLISH, compile_pdf, proper_nouns, to_latex, to_plain
 from jobagent.tools.letter_attribution import Binding
-from jobagent.tools import bundle
+from jobagent.tools import bundle, target_claims
 
 SLOTS = ("<<RECIPIENT>>", "<<SUBJECT>>", "<<SALUTATION>>", "<<BODY>>", "<<CLOSING>>")
 # Words TOOLISH matches that aren't technologies (letter boilerplate, degrees, places).
@@ -149,7 +149,8 @@ def build_prompt(resume: str, jd: JobDescription, company_md: str, feedback: str
     return [SystemMessage(with_today(PROMPT)), HumanMessage(text)]
 
 
-def consistency(letter: Letter, resume: str, jd: JobDescription, company_md: str, *, source_bank=None) -> list[str]:
+def consistency(letter: Letter, resume: str, jd: JobDescription, company_md: str, *, source_bank=None,
+                owner_source: str = '') -> list[str]:
     """Numbers and technologies in the letter that appear nowhere in the resume, the JD or the company profile."""
     sources = "\n".join([resume, company_md, jd.model_dump_json()])
     low = sources.lower()
@@ -198,6 +199,7 @@ def consistency(letter: Letter, resume: str, jd: JobDescription, company_md: str
             if mine and (past_result or not future_intent):
                 for why in MD.contradictions(sentence) + MD.inversions(sentence, to_plain(resume)):
                     issues.append(f"paragraph {k}: metric-direction contradiction: {why}")
+        issues += [f'paragraph {k}: {why}' for why in target_claims.letter_issues(p.text, jd, to_plain(owner_source))]
         tool_text = NC.without_quantity_magnitude_suffixes(p.text)
         for name in sorted((set(TOOLISH.findall(tool_text)) | proper_nouns(tool_text)) - _NOT_TOOLS):
             if name.lower() not in low:
@@ -349,7 +351,9 @@ def write(job_dir: Path, jd: JobDescription, company_md: str, model, rounds: int
             "closing": DASH.sub(", ", letter.closing),
             "paragraphs": [p.model_copy(update={"text": DASH.sub(", ", p.text)}) for p in letter.paragraphs],
         })
-        issues = consistency(letter, resume, jd, company_md, source_bank=bank)
+        owner = get_settings().data_dir / 'templates' / 'resume.tex'    # the candidate's own words, not this generated resume
+        issues = consistency(letter, resume, jd, company_md, source_bank=bank,
+                             owner_source=owner.read_text() if owner.is_file() else '')
         if not header_matches(template, resume_tex):
             issues.append("the cover letter header differs from the resume")
         if incremental:

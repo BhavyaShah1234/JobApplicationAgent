@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, model_validator
 from jobagent import llm
 from jobagent.clock import with_today
 from jobagent.state import JobDescription
+from jobagent.tools import target_claims
 
 
 # --- parsing the template ------------------------------------------------------------------------------------
@@ -443,6 +444,9 @@ PRODUCT_ATTRIBUTION_POLICY = (
     "consultants and client engineers need not be employed directly by the vendor to perform source-supported work. "
     "Without that support, describe portable systems built using or integrating with the product. Merely mentioning a vendor "
     "or product is not such an ownership claim. "
+    "A team, group or organisation the posting names as the employer's own, including its initials, is one of those internals: "
+    "never present it as the candidate's work or team without that source. Each statement should describe one coherent piece of "
+    "work, with tools that plausibly produce what is named: do not splice unrelated posting requirements into one claim. "
 )
 
 
@@ -1253,6 +1257,12 @@ def quality(r: Resume, jd: JobDescription, f: Filled) -> list[str]:
                            "Preserve a complete thought; do not just trim words or append punctuation to a fragment")
             if DASH.search(b.text):
                 out.append(f"{where} uses a dash as punctuation; rewrite with a comma, semicolon or colon")
+            if not is_verbatim(r, e.role, b):    # bound to this role's own template heading and bullets, never generated text
+                own = r.roles[e.role] if e.role < len(r.roles) else None
+                originals = ' '.join(to_plain(x) for x in (own.title, own.company, *own.bullets)) if own else ''
+                for name in target_claims.unsupported(b.text, jd, originals):
+                    out.append(f"{where} claims the target employer's own \"{name}\" as this role's work; the posting names it as "
+                               "the employer's and this role's source never does: describe the transferable work without that name")
             if not is_verbatim(r, e.role, b):    # a verbatim template original is the owner's own recorded result: never judged or flipped here
                 for why in MD.contradictions(b.text):
                     out.append(f"{where} has a metric-direction contradiction: {why}. Rewrite the bullet so the result moves the right way "
@@ -1277,6 +1287,8 @@ def quality(r: Resume, jd: JobDescription, f: Filled) -> list[str]:
     # The summary must open with the exact posting title (a separate rule), and a title such as "Software Engineer – Datacenter" contains
     # a dash that is part of the name, not punctuation the writer chose: leave it out of the dash check.
     summary = f.summary.replace(jd.title, " ") if jd.title else f.summary
+    out += [f"the summary claims the target employer's own \"{name}\" as the candidate's; remove that name"
+            for name in target_claims.unsupported(summary, jd, to_plain(owner_source))]
     if DASH.search(summary):
         out.append("the summary uses a dash as punctuation; rewrite with a comma, semicolon or colon")
     return out + (no_result if len(no_result) > MAX_NO_RESULT else [])

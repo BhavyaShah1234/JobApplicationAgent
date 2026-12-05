@@ -70,7 +70,8 @@ def test_general_interest_and_versions_are_not_count_achievements():
  'Configured ISO 27001.',
 ])
 def test_a_version_or_standard_number_alone_does_not_supply_a_result(claim):
-    r=NS(tex='',skills=[('Tools','Python, Docker')],roles=[NS(company='Atlas Systems LLC',bullets=[])])
+    r=NS(tex='',skills=[('Tools','Python, Docker')],
+         roles=[T.Role(header='',title='Engineer',company='Atlas Systems LLC',bullets=[],span=(0,0))])
     b=T.FillBullet.model_construct(text=claim,duties=[],original=None,estimated=[])
     f=T.Filled.model_construct(summary='',roles=[T.FillRole.model_construct(role=0,bullets=[b])],skills=[],notes='')
     findings=T.quality(r,JobDescription(title='Engineer',company='Example',technical_skills=['Python']),f)
@@ -82,7 +83,8 @@ def test_a_version_or_standard_number_alone_does_not_supply_a_result(claim):
  'Added OpenTelemetry tracing to FastAPI so that engineers could diagnose failed requests.',
 ])
 def test_scope_quantity_or_precise_qualitative_result_does_not_require_percent(claim):
-    r=NS(tex='',skills=[('Tools','FastAPI, Python, OpenTelemetry')],roles=[NS(company='Atlas Systems LLC',bullets=[])])
+    r=NS(tex='',skills=[('Tools','FastAPI, Python, OpenTelemetry')],
+         roles=[T.Role(header='',title='Engineer',company='Atlas Systems LLC',bullets=[],span=(0,0))])
     b=T.FillBullet.model_construct(text=claim,duties=[],original=None,estimated=[])
     f=T.Filled.model_construct(summary='',roles=[T.FillRole.model_construct(role=0,bullets=[b])],skills=[],notes='')
     assert not [x for x in T.quality(r,JobDescription(title='Engineer',company='Example',technical_skills=['Python']),f) if 'states no result' in x]
