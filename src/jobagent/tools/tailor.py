@@ -432,6 +432,18 @@ def to_filled(r: "Resume", out: BaseModel) -> Filled:
     return normalize_originals(r, Filled(summary=out.summary, roles=roles, skills=out.skills, notes=out.notes))
 
 
+PRODUCT_ATTRIBUTION_POLICY = (
+    "Translate vendor-specific posting duties into transferable work at the candidate's actual employer. "
+    "Generic engineering duties, using a vendor's tools and client APIs, and integrating with its products are allowed; "
+    "a different employer or absence from original bullets alone does not contradict that work. "
+    "This drafting permission does not establish employment by the target vendor, membership in its internal teams, "
+    "implementation or ownership of that vendor product's own features or control plane, or access to proprietary internals. "
+    "Those institutional claims require affirmative candidate-source support for that actual relationship/work; "
+    "otherwise describe portable systems built using or integrating with the product. Merely mentioning a vendor "
+    "or product is not such an ownership claim. "
+)
+
+
 WORK_DRAFT_POLICY = (
     "For resume Experience drafting, the candidate declares doing the posting's duties and knowing its technical skills. "
     "Draft work-impact estimates MAY BE PRINTED in Experience bullet text. Every such displayed estimate must ALSO "
@@ -440,6 +452,7 @@ WORK_DRAFT_POLICY = (
     "This is drafting permission, not independent "
     "historical verification or submission approval. It does not permit inventing employers, job titles, dates, "
     "worksites, credentials or completed formal training, or moving another employer's accomplishments. "
+    + PRODUCT_ATTRIBUTION_POLICY +
     "Knowing a tool does not establish holding its certification or completing its named training. "
     "This permission does not establish numerical "
     "repository results: Projects still require their own repository sources. Cover letters must reuse the "

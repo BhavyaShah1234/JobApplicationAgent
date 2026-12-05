@@ -113,6 +113,10 @@ The letter must match the resume exactly in substance:
   Institute").
 - Never claim credentials missing from the resume, including generic closing phrases such as "my certifications".
   A certification mentioned in the posting or company profile is not the candidate's credential.
+- Using, administering or integrating a vendor's product does not establish employment by that vendor or
+  implementation of its own product features, control plane or proprietary internals. Never upgrade client/tool
+  work into that institutional claim, including in the opening or closing. Such historical work must be stated
+  explicitly in the final resume; posting/company context and future capability do not establish it.
 - Facts about the company come only from the COMPANY PROFILE (cite them in `evidence`).
 - Structure, 3-4 paragraphs, 280-380 words in total, first person:
   1. The role (posting's title) and why this company: one specific fact from the company profile tied to what

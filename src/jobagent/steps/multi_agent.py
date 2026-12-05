@@ -389,6 +389,7 @@ A bullet that presents a worse metric as its achievement (increasing latency, re
 uptime or reliability) is an error unless it openly describes a trade-off, a test or a regression; estimate permission does not excuse it.
 Return an empty list if the resume is sound."""
 REVIEW_PROMPT += "\nFor the Projects section: " + P.SOURCE_POLICY
+REVIEW_PROMPT += "\nProduct attribution policy: " + T.PRODUCT_ATTRIBUTION_POLICY
 REVIEW_PROMPT += ("\nOwner-template role titles, employers and dates are immutable inputs. "
                  "Concurrent or overlapping source roles alone are not a generated-content contradiction. "
                  "Do not ask the writer to change those headers or repeat them inside bullets. "
