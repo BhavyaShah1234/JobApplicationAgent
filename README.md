@@ -35,21 +35,21 @@ active opening may finish when a company is paused.
 The [complete Step 31 plan, including the owner’s corrected four-mode Mermaid
 diagram](docs/steps/31-async-execution.md) defines Single, Multi-container,
 Multi-phase and Hybrid. **Single remains the default. The three additional modes
-are not implemented or ready for use.** Queue work is currently in progress:
-the earlier fast-tier snapshot passed 4,297 tests (browser/simulation excluded,
-known docstring audit separate). The latest queue/source corrections passed
-417 focused backend tests and 146 frontend tests. These are distinct proof scopes,
-not release-wide or live portal acceptance.
+are not implemented or ready for use.** The Single-mode functional queue
+prerequisite has passed: four CSVs (1+2+3+4 companies), ten stable company IDs,
+34 automatically enqueued matches plus two explicit posting inputs, duplicate
+merging/deferred refresh, protected history and restart. Zoox and MongoDB reached
+ready-to-submit review using fresh documents; no Submit was clicked. Eleven
+current-image dashboard control checks passed. All 3,566 catalog observations are
+retained for audit; rejected observations are not thousands of queued applications.
+DoorDash discovery remains blocked and Pure Storage resolution exhausted its
+budget; neither company is marked as a completed catalog.
 
-Installed-image checks passed 203 tests before the latest corrections. Real
-dashboard imports, restart, duplicate merging and native scoped starts preserved
-ten company identities. The fixed four-file workload then ran in about 495 seconds:
-eight nonempty catalogs, one incorrectly accepted empty search locator and one
-blocked company. Its selected Zoox JD was scraped; no applications were submitted.
-The empty-locator correction, queue connection lock correction and delayed-input
-UI fix have passed their focused tests; their next installed/live check is pending.
-Production has not been updated. The prerequisite must first pass the four CSV / ten-company
-(1+2+3+4) test and two unsubmitted review checks in Single mode. Subsequent mode
+Proof scopes are separate: 417 focused backend checks, 146 frontend checks,
+42 checkout/dashboard checks and 423 installed-runtime checks passed. The earlier
+4,297-test fast snapshot excludes browser/simulation tests and the known separate
+docstring audit. These are not a full-release green claim. Production remains
+unchanged. Subsequent mode
 acceptance includes both worker backends, dashboard controls, replay benchmarks
 and 40 unsubmitted attempts across ten real postings. Read the plan before using
 any proposed execution flags; they are design interfaces, not released commands.

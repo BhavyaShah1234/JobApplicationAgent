@@ -1,6 +1,6 @@
 # Step 31: company/opening queues and asynchronous execution
 
-**Approved design; implementation in progress.** This document records the owner's
+**Approved design; Single-mode functional queue prerequisite passed; concurrent-mode implementation is next.** This document records the owner's
 latest plan: CSV files are temporary import inputs, never a third queue. The
 company/opening prerequisite must pass Single-mode acceptance before implementation
 of the three additional execution modes begins.
@@ -98,6 +98,44 @@ edits when the response returns. **417 focused backend tests passed in 56.96 s;
 146 frontend tests passed in 18.24 s.** These latest corrections still require an
 installed-image check and affected-company live retest. The known separate
 docstring audit remains unresolved; no full-release green claim is made.
+
+### Single-mode prerequisite acceptance record
+
+The functional queue gate now passes on runtime `4c49eaf` (private validation
+only). This means ten companies imported and attempted, truthful success/failure
+states, matching-opening ownership, controls and two audited unsubmitted drafts.
+It does **not** mean ten successful company catalogs or completed concurrent modes.
+
+| Check | Result |
+| --- | --- |
+| Original CSV inputs | Four files, 1+2+3+4 companies; originals and private copies unchanged; temporary import copies removed |
+| Company identities | Ten stable integer IDs through overlap imports and two restart checks |
+| Opening records | 3,566 catalog observations, 34 automatically enqueued matches plus two explicit posting inputs; no duplicate positive requisitions or missing company links |
+| Discovery coverage | Eight nonempty catalogs; DoorDash blocked; Pure Storage bounded resolver-budget exhaustion. Both coverage gaps remain unresolved |
+| Active imports | Two MongoDB CSVs during native document generation merged into one company and one deferred refresh, preserving the opening's claim |
+| Current installed controls | Eleven real-Chrome checks against an isolated control snapshot: search, paging, drill-down, reverse navigation, pause/resume, global removal/restore, history protection and access/read-only guards |
+| Native review | Zoox: 16/17 fields verified, all seven required; MongoDB: 25/26, all 16 required. Each remaining field was optional and explicitly skipped for this private test |
+| Documents | Fresh native resume/cover letter per role; one page each, both degrees retained; uploaded document digests verified where uploads were offered |
+| Final safety/durability | Zero submission attempts; both ready reviews, IDs, sources and request history preserved after private container restart |
+
+Two test-assistant responses skipped optional event/StackExchange fields. No owner
+security approval or manual portal typing was required. New estimated work claims
+are not owner-approved by this test. MongoDB also had a vision-review timeout;
+do not claim every visual-model review passed.
+
+The normal queue runs took **826.73 s for Zoox** and **740.77 s for MongoDB**.
+Zoox reused its earlier gate JD; its document stage took 625.98 s. MongoDB scraped
+freshly and its document stage took 472.57 s. Each application included about 28 s
+of test-assistant wait. These runs included different cache/provider/repair costs
+and a local dashboard-control exercise overlapped MongoDB generation: they are
+functional evidence, **not a controlled comparison or speedup claim**. The mode
+benchmarks below are still required.
+
+Private evidence: `outputs/verification/queue-hierarchy-20261205/`:
+`single-prerequisite-acceptance.json`, `live-v5/*-review-result.json`,
+`live-v5/queue-opening-audit.json`, `live-v5/final-restart-proof.json`,
+`live-v5/single-gate-timings.json`, and
+`dashboard-control-current/dashboard-control-evidence/result.json`.
 
 ## 1. Owner's execution diagram
 
