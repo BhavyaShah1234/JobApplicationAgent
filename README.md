@@ -49,10 +49,15 @@ Proof scopes are separate: the execution fast-tier snapshot passed 4,765 tests
 in 176.53 seconds, excluding browser/simulation tests and the known separate
 docstring audit. The final request-recovery/kernel-metrics scope passed 41 tests;
 170 frontend tests and three bundle/provenance checks passed. An earlier installed
-candidate passed 438 checks without host application-source overlays, plus one
-real managed container scrape through accepted publication and confirmed shutdown.
-These are not a full-release or live application-mode acceptance claim. Production
-remains unchanged. Subsequent mode
+candidate passed 438 checks without host application-source overlays; the latest
+installed `7dfdcd1` scope passed 475. A managed container scrape reached accepted
+publication and confirmed shutdown. The installed dashboard also launched two
+full native Multi-container agents: Zoox and MongoDB both reached accepted ready
+review, all 23 required fields verified, matching uploads and fully stopped
+groups. That pair took 1,137 seconds including 178.67 seconds of test-assistant
+wait. It proves functional overlap, not a controlled speedup or approval of new
+document claims. These are not a full-release or four-mode acceptance claim.
+Production remains unchanged. Subsequent mode
 acceptance includes both worker backends, dashboard controls, replay benchmarks
 and 40 unsubmitted attempts across ten real postings. The [execution guide](docs/execution.md)
 documents the implemented host-supervisor commands and their validation gate.

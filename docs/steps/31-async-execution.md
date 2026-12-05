@@ -75,8 +75,24 @@ the original snapshot, and research JSON/Markdown stay receipt-bound as a pair.
 The staging and corrected real-CLI entry scope passed **475 tests in 27.00 s**,
 including nine filesystem/store efficiency cases and preflight/reconciliation
 regressions. Explicit worker start/finish timestamps now distinguish actual
-service overlap from merely reserved/running group records. Live overlapping
-application validation is still pending.
+service overlap from merely reserved/running group records.
+
+The installed `7dfdcd1` image then passed **475 checks in 33.93 s**, without a
+host application-source overlay. Its dashboard launched two full native agents
+in Multi-container/process mode. Both Zoox and MongoDB reached accepted ready
+review, with all **23 required fields** verified, matching uploaded-document
+digests, fully stopped groups and zero submission attempts. Normal container
+review consumers and the host dashboard could read both published results.
+Dispatches were **0.723 s apart**, and actual model-request concurrency reached
+two. The pair took **1,137 s** overall, including **178.67 s** of optional-question
+test assistance; the first response's avoidable **154.57 s** delay is retained in
+that total. The 67 observed model calls comprised 65 HTTP 200 completions and two
+cancelled calls. This is functional concurrency evidence, not a controlled
+four-mode comparison. MongoDB required document repairs and its visual reviewer
+timed out; new work claims and numerical estimates are not owner-approved by this
+unsubmitted test. Multi-phase/Hybrid acceptance and the planned benchmarks remain
+pending. Evidence: `execution-managed-smoke/full-pair-final-metrics.json` under
+the private verification root.
 
 ### Live prerequisite counterevidence (5 December)
 
@@ -481,6 +497,13 @@ ten postings in each mode, **40 unsubmitted review-stage attempts**, separate fr
 the prerequisite's two review checks. Freeze inputs/models, pre-record randomized
 mode order and run one mode batch at a time. Use the same explicit two-request
 model budget; Single's production defaults remain unchanged.
+
+For the controlled mode comparison, Single means one managed whole-pipeline
+worker, using the same isolation, frozen inputs and shared request limiter as the
+other layouts. The dashboard's default Single path remains the legacy queue
+runner. Report those as distinct execution paths: managed-Single results cannot
+establish a speedup over the legacy runner's persistent-browser/cache behavior
+without a separate matched legacy measurement.
 
 Each mode's benchmark cohort uses an independent experiment state seeded from
 the same frozen baseline. All workers within that cohort share its one canonical
