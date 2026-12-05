@@ -138,6 +138,26 @@ def test_wording_repairs_preserve_an_empty_source_backfill_annotation():
     assert f.roles[0].bullets[1].duties==[]
 
 
+@pytest.mark.parametrize('drop_existing',[True,False])
+def test_optional_skills_padding_cannot_erase_the_existing_jd_skills(tmp_path,monkeypatch,drop_existing):
+    ctx=context(tmp_path);f=current();before=f.model_dump();logged=[]
+    ctx['log']=logged.append
+    monkeypatch.setattr(M.llm,'writer',lambda *a,**kw:object())
+    monkeypatch.setattr(M,'_section_messages',lambda *a:[])
+    proposed=[line.model_copy(deep=True) for line in f.skills]
+    if drop_existing:proposed[1]=T.SkillLine(category='Cloud',terms=['Azure'])
+    else:proposed[0].terms.append('TypeScript')
+    result=M.SkillsOut(skills=proposed)
+    monkeypatch.setattr(M,'_invoke',lambda *a,**kw:result)
+    _,out=M._run_agent(ctx,'skills',f,['Short skills lines: add fitting owned terms.'],'')
+    if drop_existing:
+        assert out is None and any('removed existing skills' in line for line in logged)
+    else:assert out is result
+    assert f.model_dump()==before
+    # Correctness repairs still have authority to remove an erroneous skill.
+    assert M._run_agent(ctx,'skills',f,['Correct the erroneous category.'],'')[1] is result
+
+
 def test_default_full_coverage_fallback_validates_actual_result_before_acceptance(tmp_path,monkeypatch):
     from test_multi_agent import _coverage_repair_fixture,_coverage_template
     jd,f=_coverage_repair_fixture();checked=[]

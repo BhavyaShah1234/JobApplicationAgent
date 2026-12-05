@@ -625,6 +625,14 @@ def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last
             out = _invoke(ctx, agent, model, schema, _section_messages(ctx, agent, f, tasks, last), log=log,**guards,
                           **({'first':'json_mode'} if agent=='experience' or
                              (ctx.get('incremental') and agent=='summary') else {}))
+            if agent=='skills' and f is not None and tasks and all(
+                    task.startswith('Short skills lines:') for task in tasks):
+                before={SG.norm(term):term for line in f.skills for term in SG._atoms(line)}
+                after={SG.norm(term) for line in out.skills for term in SG._atoms(line)}
+                if lost:=sorted(before.keys()-after):
+                    log('  skills: ignored optional padding that removed existing skills: '+
+                        ', '.join(before[key] for key in lost))
+                    return agent,None
         log(f"  {agent} agent ({ctx['models'][agent]}): {time.monotonic() - t0:.0f}s")
         return agent, out
     except (llm.LLMConfigError, T.ClaimsProfileError):
@@ -1011,6 +1019,7 @@ def check_layout(state: State) -> dict:
             padding_task = (f"Short skills lines: {room}. Add a posting-relevant owned skill ONLY if it belongs "
                                    f"in that category. Unused template skills, grouped by their source category: {pool}. "
                                    "Merge compatible categories or leave a shorter line if no fitting term is available. "
+                                   "Retain every existing skill and tool; padding must only add or regroup them. "
                                    "Never move an unrelated term into a category to fill space, and never wrap a category "
                                    "onto a new line for one or two words.")
         full_projects = (st["kept"] - len(st["short"])) if st else 0
