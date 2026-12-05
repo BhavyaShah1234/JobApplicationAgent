@@ -489,6 +489,7 @@ def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last
     full_tasks=[t for t in tasks if not
                 t.startswith('REQUIRED JD item indices not covered by any NEW bullet:')]
     targeted = agent=='experience' and f is not None and not any(FULL_REWRITE.search(t) for t in full_tasks)
+    coverage_only = bool(tasks and not full_tasks)
     model = llm.writer(3000 if targeted else (8000 if ctx.get('incremental') else 16000) if agent == "experience" else 4000 if agent == "projects" else 8000,
                        timeout=120 if targeted or agent == "projects" else 600, model=ctx["models"][agent])
     log, t0 = ctx["log"], time.monotonic()
@@ -531,7 +532,7 @@ def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last
             msgs.append(HumanMessage(json.dumps({
                 'jd_items':[{'index':i,'text':text,'coverage_target':need}
                             for i,(_,text,need) in enumerate(T.jd_items(ctx['jd']))],
-                'current_coverage':[{'role':e.role,'bullet':i,'duties':b.duties}
+                'current_coverage':[{'role':e.role,'bullet':i,'duties':b.duties,'original':b.original}
                                     for e in f.roles for i,b in enumerate(e.bullets,1)],
                 'repair_rules':('Repair coverage gaps in suitable existing bullets, returning their resulting '
                     'duties indices. An annotation-only change is allowed when the existing text already '
@@ -545,7 +546,7 @@ def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last
             })))
             out=_invoke(ctx,agent,model,incremental_repair_schema(ctx['jd']),msgs,log=log,first='json_mode',
                 validator=lambda repair:validate_incremental_repair(f,ctx['jd'],repair,template=ctx['r'],
-                                                                   require_coverage=ctx.get('_require_coverage',False)))
+                    require_coverage=ctx.get('_require_coverage',False) or coverage_only))
         else:
             schema = (experience_schema(ctx['r'],compact=True, jd=ctx['jd'])
                       if agent=='experience' else {'skills':SkillsOut,'summary':IncrementalSummaryOut if ctx.get('incremental') else SummaryOut}[agent])
@@ -553,7 +554,7 @@ def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last
             # then succeeded in JSON mode. Prefer that transport for the full
             # opt-in experience draft; retain the shared bounded fallbacks.
             guards={}
-            if ctx.get('incremental') and agent=='experience':
+            if agent=='experience' and (ctx.get('incremental') or ctx.get('_require_coverage')):
                 def valid_references(draft):
                     """Require every proposed coverage index to exist in this posting."""
                     n=len(T.jd_items(ctx['jd']))
@@ -732,7 +733,7 @@ def ensure_incremental_coverage(ctx, f):
     """Resolve required coverage before spending summary and semantic-review calls.
 
     Args:
-        ctx: Current document context; the default strategy passes through unchanged.
+        ctx: Current document context for either document strategy.
         f: Current resume, whose unrelated bullets are retained for a small patch.
 
     Returns:
@@ -741,7 +742,6 @@ def ensure_incremental_coverage(ctx, f):
     Raises:
         RuntimeError: The bounded coverage request fails or leaves a required gap.
     """
-    if not ctx.get('incremental'):return f
     template,jd=ctx['r'],ctx['jd'];slots=len(template.roles)*T.MAX_BULLETS
     normalized=T.normalize_originals(template,f.model_copy(deep=True))
     if normalized!=f:f=normalized
@@ -1359,6 +1359,7 @@ def content_review(ctx: dict, f: T.Filled) -> list:
            "skills": ctx["jd"].technical_skills}
     targets = _displayed_review_claims(ctx, f)
     def quoted_claims(result):
+        """Reject error accusations that do not quote this displayed version."""
         for finding in result.findings:
             if finding.severity == 'error' and (not finding.claim_quote.strip() or not any(
                     _review_quote(finding.claim_quote) in _review_quote(text) for text in targets[finding.agent])):

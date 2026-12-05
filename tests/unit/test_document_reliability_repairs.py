@@ -94,6 +94,41 @@ def test_default_repair_stops_unchanged_content_but_allows_coverage_progress(tmp
     assert result['f'].roles[0].bullets[1].duties==[1]
 
 
+def test_default_coverage_only_patch_cannot_spend_a_round_on_cosmetic_changes(tmp_path,monkeypatch):
+    ctx=context(tmp_path);f=current();checked=[]
+    monkeypatch.setattr(T,'facts_block',lambda:'Owner policy')
+    monkeypatch.setattr(M.llm,'writer',lambda *a,**kw:object())
+    def invoke(ctx,stage,model,schema,messages,**kw):
+        patch=schema.model_validate({'fixes':[{'role':0,'bullet':1,
+            'text':'Built Python services, reducing failed requests by 25%.','duties':[0],'estimated':['25%']}]})
+        with pytest.raises(ValueError,match='Coverage-only repair must clear'):
+            kw['validator'](patch)
+        checked.append(True)
+        return None
+    monkeypatch.setattr(M,'_invoke',invoke)
+    M._run_agent(ctx,'experience',f,['REQUIRED JD item indices not covered by any NEW bullet: [1].'],'')
+    assert checked==[True]
+
+
+def test_default_full_coverage_fallback_validates_actual_result_before_acceptance(tmp_path,monkeypatch):
+    from test_multi_agent import _coverage_repair_fixture,_coverage_template
+    jd,f=_coverage_repair_fixture();checked=[]
+    ctx={'r':_coverage_template(),'jd':jd,'job_dir':tmp_path,'_require_coverage':True,
+         'models':{'experience':'fixture'},'log':lambda _:None}
+    monkeypatch.setattr(M.llm,'writer',lambda *a,**kw:object())
+    monkeypatch.setattr(M,'_section_messages',lambda *a:[])
+    def invoke(ctx,stage,model,schema,messages,**kw):
+        with pytest.raises(ValueError,match='Coverage rewrite must cover'):
+            kw['validator'](NS(role_0=f.roles[0].bullets))
+        bullets=[b.model_copy(deep=True) for b in f.roles[0].bullets]
+        bullets[0].duties=[0,2]
+        result=NS(role_0=bullets)
+        kw['validator'](result);checked.append(True);return result
+    monkeypatch.setattr(M,'_invoke',invoke)
+    _,out=M._run_agent(ctx,'experience',f,['Add bullets and rewrite the whole experience section.'],'')
+    assert out is not None and checked==[True]
+
+
 def card(name,title,summary):
     return {'full_name':'me/'+name,'url':'https://github.com/me/'+name,'title':title,'summary':summary,
             'readme':'','tech_stack':['Python'],'fields':['Software'],'owned':True,'kind':'application',

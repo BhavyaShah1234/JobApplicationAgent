@@ -64,7 +64,7 @@ def test_small_coverage_gaps_use_the_incremental_patch_not_a_full_section_draft(
     assert 'current_coverage' in seen[0][1][-1].content and seen[0][2]['first']=='json_mode'
 
 
-def test_coverage_barrier_calls_only_the_coverage_repair_and_skips_complete_or_default(monkeypatch):
+def test_coverage_barrier_repairs_both_strategies_and_skips_complete_content(monkeypatch):
     jd,f=_coverage_repair_fixture();calls=[]
     ctx={'incremental':True,'r':_coverage_template(),'jd':jd,'log':lambda _:None}
     def run(context,agent,current,tasks,last):
@@ -77,8 +77,9 @@ def test_coverage_barrier_calls_only_the_coverage_repair_and_skips_complete_or_d
     assert len(calls)==1 and calls[0][0]=='experience' and len(calls[0][1])==1
     assert M.T.fill_checks(ctx['r'],jd,updated)[0]==[]
     assert M.ensure_incremental_coverage(ctx,updated) is updated
-    assert M.ensure_incremental_coverage({**ctx,'incremental':False},f) is f
-    assert len(calls)==1 and f.roles[0].bullets[0].duties==[0]
+    default=M.ensure_incremental_coverage({**ctx,'incremental':False},f)
+    assert M.T.fill_checks(ctx['r'],jd,default)[0]==[]
+    assert len(calls)==2 and f.roles[0].bullets[0].duties==[0]
 
 
 def test_coverage_barrier_rejects_cosmetic_progress_and_failed_requests(monkeypatch):
@@ -295,7 +296,8 @@ def test_review_context_and_fingerprint_agree_on_displayed_variants(tmp_path, mo
     from types import SimpleNamespace
 
     f = _review_fixture()
-    f.skills.append(M.T.SkillLine(category="Omitted empty category", terms=["Omitted empty category"]))
+    # Simulate an older/mutated object; newly generated empty lines are rejected.
+    f.skills.append(M.T.SkillLine.model_construct(category="Omitted empty category", terms=["Omitted empty category"], tools_for=[]))
     st = {"kept": 1, "short": ["owner/project"], "ranked": [
         {"repo": "owner/project", "title": "Project", "stack": ["Python"],
          "paragraph": "Hidden full variant.", "short": "Displayed first sentence. Displayed second sentence."},
@@ -330,7 +332,8 @@ def test_optional_non_skill_findings_do_not_trigger_automatic_rewrites(tmp_path,
 
     f = _review_fixture()
     f.skills += [M.T.SkillLine(category="Languages", terms=["Python"]), M.T.SkillLine(category="Cloud", terms=["AWS"])]
-    ctx = {"r": SimpleNamespace(roles=[], skills=[]), "jd": None, "job_dir": tmp_path, "log": lambda _: None}
+    ctx = {"r": SimpleNamespace(roles=[], skills=[]), "jd": SimpleNamespace(title=f.summary.split('.')[0]),
+           "job_dir": tmp_path, "log": lambda _: None}
     monkeypatch.setattr(M, "render", lambda _: (f, "tex", [], 1, ""))
     monkeypatch.setattr(M.T, "fill_checks", lambda *a: ([], []))
     monkeypatch.setattr(M.T, "duplicates", lambda *a, **kw: [])

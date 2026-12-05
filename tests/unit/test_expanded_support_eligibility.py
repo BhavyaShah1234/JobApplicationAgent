@@ -77,7 +77,7 @@ def test_live_approval_rechecks_policy_even_when_all_fields_are_verified(monkeyp
     monkeypatch.setattr(applicant, 'eligibility_facts', lambda: {**FACTS, 'needs_immigration_support': True})
     monkeypatch.setattr(submit.forms, 'upload_blockers', lambda *args: [])
     (tmp_path / 'jd.txt').write_text(POLICY)
-    view = SimpleNamespace(fields=[], errors=[], coverage=SimpleNamespace(problems=lambda: []))
+    view = SimpleNamespace(fields=[], errors=[], frames={}, coverage=SimpleNamespace(problems=lambda: []))
     blockers = submit.live_blockers(None, view, job_dir=tmp_path)
     assert len(blockers) == 1
     assert 'eligibility blocked' in blockers[0] and 'immigration-related support' in blockers[0]

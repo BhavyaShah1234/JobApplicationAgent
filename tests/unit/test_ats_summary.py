@@ -121,7 +121,8 @@ def test_multi_agent_final_average_drops_a_stale_limited_score(job, monkeypatch,
     (job / "companies/acme.md").write_text("Company research")
     (job / "templates").mkdir()
     (job / "templates/resume.tex").write_text("template")
-    monkeypatch.setattr(multi, "get_settings", lambda: SimpleNamespace(data_dir=job, state_dir=job))
+    monkeypatch.setattr(multi, "get_settings", lambda: SimpleNamespace(data_dir=job, state_dir=job,
+        model_document_reviewer='fixture', model_repo_card='', model_writer='fixture', model_vision='fixture'))
     # This graph stub exercises score aggregation, not TeX compilation. Real
     # template preflight failures are covered in test_template_preflight.py.
     from jobagent.tools import documents
