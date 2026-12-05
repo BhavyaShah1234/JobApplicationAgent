@@ -192,8 +192,23 @@ def _no_credentials(root, relative):
     with _open(root, relative) as (stream, _):
         raw = stream.read(MAX_FILE_BYTES + 1)
     try:
-        import yaml
-        data = yaml.safe_load(raw)
+        if path.suffix.casefold() == '.json':
+            # Embedding caches contain large numeric arrays. Parsing JSON as
+            # YAML spends substantial CPU constructing scalar syntax nodes.
+            # Its native parser preserves the same recursive credential check.
+            def unique(pairs):
+                """Reject duplicate keys before inspecting structured input."""
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError('Duplicate structured input key')
+                    result[key] = value
+                return result
+            data = json.loads(raw, object_pairs_hook=unique,
+                              parse_constant=lambda _: (_ for _ in ()).throw(ValueError('Invalid JSON number')))
+        else:
+            import yaml
+            data = yaml.safe_load(raw)
     except Exception:
         raise ArtifactError('Structured execution input cannot be safely parsed') from None
     seen = set()

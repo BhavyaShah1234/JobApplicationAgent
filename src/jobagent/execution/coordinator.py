@@ -274,6 +274,7 @@ class Supervisor:
                 store.attach_group_identity(conn, group['id'], group['generation'], ref.identity)
                 write_private(root / 'runtime.json', {'version': 1, **asdict(ref)})
                 observed = backend.inspect(ref)
+                self._observe(conn, run, group, observed)
                 if not observed.bounded or observed.memory_bytes != group['reserved_mb'] * 1024**2:
                     raise runtime.RuntimeUnavailable('Group did not acquire its reserved enclosing limit')
                 ref = replace(ref, cgroup=observed.cgroup or ref.cgroup)
@@ -294,6 +295,7 @@ class Supervisor:
                     store.attach_group_identity(conn, group['id'], group['generation'], ref.identity)
                     write_private(path, {'version': 1, **asdict(ref)})
                 observed = backend.inspect(ref)
+                self._observe(conn, run, group, observed)
                 if not observed.bounded:
                     raise runtime.RuntimeUnavailable('Owned group unexpectedly stopped; reconcile before redispatch')
                 if observed.memory_bytes != group['reserved_mb'] * 1024**2:
@@ -301,21 +303,29 @@ class Supervisor:
                 if group['state'] == 'reserved':
                     group = store.confirm_group_running(conn, group['id'], group['generation'], ref.identity)
             pinned = replace(ref, cgroup=observed.cgroup or ref.cgroup)
-            self._observe(conn, run, group, observed)
             result.append({**group, 'root': root, 'ref': pinned, 'observed': observed})
         return result
 
     def _observe(self, conn, run, group, observed):
         """Retain actual enclosing-kernel counters, never invent missing measurements."""
         peak = cpu = read = written = None
+        previous = conn.execute('SELECT oom_killed FROM execution_group_observations WHERE group_id=?',
+                                (group['id'],)).fetchone()
+        oom = bool(observed.oom_killed or (previous and previous[0]))
         if observed.cgroup:
-            root = Path('/sys/fs/cgroup') / observed.cgroup.lstrip('/')
+            root = runtime._CGROUP_ROOT / observed.cgroup.lstrip('/')
+            try:
+                events = dict(line.split() for line in (root / 'memory.events').read_text().splitlines())
+                oom = oom or int(events['oom_kill']) > 0
+            except (OSError, ValueError, KeyError):
+                pass
             try:
                 peak = int((root / 'memory.peak').read_text().strip())
                 counters = dict(line.split() for line in (root / 'cpu.stat').read_text().splitlines())
                 cpu = int(counters['usage_usec'])
+                lines = (root / 'io.stat').read_text().splitlines()
                 read = written = 0
-                for line in (root / 'io.stat').read_text().splitlines():
+                for line in lines:
                     values = dict(value.split('=', 1) for value in line.split()[1:])
                     read += int(values.get('rbytes', 0)); written += int(values.get('wbytes', 0))
             except (OSError, ValueError, KeyError):
@@ -324,7 +334,7 @@ class Supervisor:
                 pass
         values = {'group_id': group['id'], 'observed_at': time.time(), 'memory_bytes': observed.observed_bytes,
                   'peak_memory_bytes': peak, 'cpu_usage_usec': cpu, 'io_read_bytes': read,
-                  'io_write_bytes': written, 'oom_killed': int(observed.oom_killed)}
+                  'io_write_bytes': written, 'oom_killed': int(oom)}
         with conn:
             conn.execute('''INSERT INTO execution_group_observations VALUES(?,?,?,?,?,?,?,?)
                 ON CONFLICT(group_id) DO UPDATE SET observed_at=excluded.observed_at,memory_bytes=excluded.memory_bytes,
@@ -528,6 +538,7 @@ class Supervisor:
                 write_private(path, {'version': 1, **asdict(ref)})
             store.request_group_stop(conn, group['id'], group['generation'])
             observed = backend.stop(ref)
+            self._observe(conn, run, group, observed)
             if not observed.stopped:
                 raise runtime.RuntimeUnavailable('Complete group shutdown was not established')
             attempts = conn.execute('SELECT * FROM execution_attempts WHERE group_id=? AND stopped_at IS NULL', (group['id'],)).fetchall()
