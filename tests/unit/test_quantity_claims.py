@@ -9,7 +9,7 @@ from test_figure_provenance import check
 @pytest.mark.parametrize("text,token", [
     ("Built 12 REST API endpoints for the platform.", "12endpoint"), ("Owned 3 services.", "3service"), ("Trained fifteen technicians.", "15technician"),
     ("Handled five million events a day.", "5000000event/day"), ("Ran 2,500 tests nightly.", "2500test"), ("Stored 1.5 TB of images.", "1.5tb"),
-    ("Cut build time to 6 minutes.", "6minute"), ("Served 40k users.", "40kuser")])
+    ("Cut build time to 6 minutes.", "6minute"), ("Served 40k users.", "40000user")])
 def test_counted_quantities_are_figures(text, token):
     assert token in NC.metric_spans(text)
 

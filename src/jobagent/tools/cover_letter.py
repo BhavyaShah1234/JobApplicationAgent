@@ -192,7 +192,8 @@ def consistency(letter: Letter, resume: str, jd: JobDescription, company_md: str
             if mine and (past_result or not future_intent):
                 for why in MD.contradictions(sentence) + MD.inversions(sentence, to_plain(resume)):
                     issues.append(f"paragraph {k}: metric-direction contradiction: {why}")
-        for name in sorted((set(TOOLISH.findall(p.text)) | proper_nouns(p.text)) - _NOT_TOOLS):
+        tool_text = NC.without_quantity_magnitude_suffixes(p.text)
+        for name in sorted((set(TOOLISH.findall(tool_text)) | proper_nouns(tool_text)) - _NOT_TOOLS):
             if name.lower() not in low:
                 issues.append(f"paragraph {k}: {name!r} is not in the resume, posting or company profile")
         if dashes := len(DASH.findall(p.text)):

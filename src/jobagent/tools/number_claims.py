@@ -6,6 +6,7 @@ of the same kind (`quantity_spans`). Technology versions ("Python 3.11", "CUDA 1
 they were: they are matched by their digits.
 """
 import re
+from decimal import Decimal, localcontext
 
 _NUM = r"\d[\d,]*(?:\.\d+)?"
 METRIC = re.compile(
@@ -32,18 +33,20 @@ WORD_PERCENT = re.compile(rf"(?i)\b((?:{'|'.join(_TENS)})(?:[- ](?:{'|'.join(_ON
 _COUNTED = ("endpoints?|services?|microservices?|users?|customers?|clients?|records?|events?|requests?|queries|transactions?|tests?|test cases?|pipelines?|dashboards?|"
             "models?|engineers?|developers?|technicians?|teams?|repositories|repos?|jobs?|tickets?|datasets?|stations?|systems?|applications?|apps?|integrations?|workflows?|"
             "APIs?|sensors?|devices?|machines?|documents?|images?|files?|rows|messages|alerts?|incidents?|releases?|features?|modules?|components?|environments?|clusters?|"
-            "nodes?|containers?|problems?|seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|secs?|mins?|hrs?|s|h")
-_SIZE_OR_TIME = re.compile(r"(?i)^(?:seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|s|secs?|mins?|hrs?|h)$")
+            "nodes?|containers?|problems?|seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|secs?|mins?|hrs?|wks?|s|h|(?-i:w)")
+_SIZE_OR_TIME = re.compile(r"(?i)^(?:seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|s|secs?|mins?|hrs?|h|(?-i:w)|wks?)$")
 # Compact durations written without a space: "1.5s", "40s", "10min", "2hrs". "1990s"/"in the 90s" are decades, not durations. Milliseconds ("40ms") are METRIC's.
-COMPACT_TIME = re.compile(rf"(?<![\w.$])({_NUM})(s|secs?|mins?|hrs?|h)\b", re.I)
+COMPACT_TIME = re.compile(rf"(?<![\w.$])({_NUM})(s|secs?|mins?|hrs?|h|(?-i:w)|wks?|weeks?)\b", re.I)
 _DECADE_BEFORE = re.compile(r"(?i)(?:\b(?:the|early|late|mid)\s+|['\u2019])$")
 _VERSIONED_BEFORE = re.compile(r"(?i)(?:version|v|python|java|node|react|angular|vue|spring|django|ios|android|ubuntu|windows|iso|iec|wcag|soc|section|rfc|top|tls|http|ipv)\s*$")
 QUANTITY = re.compile(
-    rf"(?<![\w.$])({_NUM}\s?[kKmMbB]?\+?(?:\s(?:hundred|thousand|million))?|(?:{'|'.join(sorted(set(_ONES[1:] + _TENS), key=len, reverse=True))})(?:[- ](?:{'|'.join(_ONES[:9])}))?(?:\s(?:hundred|thousand|million))?)"
-    rf"\s+(?:(?!(?:{_COUNTED})\b)[A-Za-z][\w/-]*\s+){{0,2}}((?:{_COUNTED})\b(?:\s+(?:{_COUNTED})\b)*)"
-    rf"(?:(?:\s*/\s*|\s+per\s+|\s+(?:a|an|each)\s+)(day|hour|minute|second|week|month|sprint|release)s?\b)?", re.I)
+    rf"(?<![\w.$])(?P<number>{_NUM}\s?[kKmMbB]?\+?(?:\s(?:hundred|thousand|million))?|(?:{'|'.join(sorted(set(_ONES[1:] + _TENS), key=len, reverse=True))})(?:[- ](?:{'|'.join(_ONES[:9])}))?(?:\s(?:hundred|thousand|million))?)"
+    rf"\s+(?P<modifiers>(?:(?!(?:{_COUNTED})\b)[A-Za-z][\w/-]*\s+){{0,2}})(?P<nouns>(?:{_COUNTED})\b(?:\s+(?:{_COUNTED})\b)*)"
+    rf"(?:(?:\s*/\s*|\s+per\s+|\s+(?:a|an|each)\s+)(?P<rate>day|hour|minute|second|week|month|sprint|release)s?\b|\s+(?P<frequency>daily|hourly|weekly|monthly|yearly|annually)\b)?", re.I)
 _UNIT_STEM = {"s": "second", "sec": "second", "secs": "second", "second": "second", "seconds": "second", "min": "minute", "mins": "minute", "minute": "minute",
-              "minutes": "minute", "h": "hour", "hr": "hour", "hrs": "hour", "hour": "hour", "hours": "hour"}
+              "minutes": "minute", "h": "hour", "hr": "hour", "hrs": "hour", "hour": "hour", "hours": "hour",
+              "w": "week", "wk": "week", "wks": "week", "week": "week", "weeks": "week"}
+_FREQUENCY = {"daily": "day", "hourly": "hour", "weekly": "week", "monthly": "month", "yearly": "year", "annually": "year"}
 
 
 def _stem(word: str) -> str:
@@ -59,25 +62,72 @@ def _stem(word: str) -> str:
 def quantity_spans(text: str) -> dict[str, str]:
     """Counted quantities in `text` as `{normalised token: wording as written}`: `12 API endpoints` -> `{'12endpoint': '12 API endpoints'}`."""
     found: dict[str, str] = {}
+    for _, _, token, written in _quantity_matches(text):
+        found.setdefault(token, written)
+    return found
+
+
+def without_quantity_magnitude_suffixes(text: str) -> str:
+    """Remove count suffixes only for a named-tool scan, preserving tool names.
+
+    Args:
+        text: Original prose whose recognized counted quantities may use K/M/B.
+
+    Returns:
+        Scan text with each quantity's leading magnitude suffix removed. This
+        is not provenance text: numbers, nouns and rates must still be checked
+        against the original. Numeric suffixes inside tool names stay intact.
+    """
+    result = text or ''
+    spans = {(start, end) for start, end, _, _ in _quantity_matches(result)}
+    for start, end in sorted(spans, reverse=True):
+        written = result[start:end]
+        scanned = re.sub(r'^(\d[\d,]*(?:\.\d+)?)\s?[kKmMbB]\+?(?=\s)', r'\1', written, count=1)
+        result = result[:start] + scanned + result[end:]
+    return result
+
+
+def _quantity_matches(text: str):
+    """Yield source spans with exact decimal count, noun and rate identities.
+
+    Keeping spans lets metric_spans avoid treating a counted magnitude such as
+    ``10K users`` as both an unqualified scalar and an employer-owned user count.
+    """
     for m in QUANTITY.finditer(text or ""):
-        number, noun = m.group(1).strip(), m.group(2).lower().split()[-1]            # "API endpoints" counts endpoints
+        number, noun = m['number'].strip(), m['nouns'].lower().split()[-1]  # "API endpoints" counts endpoints
         if number.lower() == "one" or _VERSIONED_BEFORE.search(text[max(0, m.start() - 14):m.start()]):
             continue
-        if "." in number and not _SIZE_OR_TIME.match(noun):
+        scaled = re.search(r"\d\s?[kmb]\+?(?:\s|$)", number, re.I)
+        if "." in number and not scaled and not _SIZE_OR_TIME.match(noun):
             continue                                                           # 3.11 services is a version, 1.5 TB a size
         scale = {"hundred": 100, "thousand": 1000, "million": 10**6}.get(number.lower().split()[-1], 1)
         base = number.rsplit(" ", 1)[0] if scale > 1 else number
-        digits_ = (re.sub(r"[,+\s]", "", base.lower()) if scale == 1 else str(int(float(base.replace(",", ""))) * scale)) if number[:1].isdigit() \
-            else str(_word_number(base) * scale)
-        basis = f"/{_stem(m.group(3))}" if m.group(3) else ""                    # "12 events per day" and "12 events per hour" are different figures
-        found.setdefault(digits_ + _stem(noun) + basis, m.group(0).strip())
+        if number[:1].isdigit():
+            numeric = re.fullmatch(r"(\d+(?:\.\d+)?)([kmb]?)", re.sub(r"[,+\s]", "", base.lower()))
+            if numeric is None:
+                continue
+            with localcontext() as context:
+                context.prec = max(28, len(numeric[1]) + len(str(scale)) + 10)
+                value = Decimal(numeric[1]) * {"": 1, "k": 1000, "m": 10**6, "b": 10**9}[numeric[2]] * scale
+            digits_ = format(value, 'f')
+            if '.' in digits_:
+                digits_ = digits_.rstrip('0').rstrip('.')
+        else:
+            digits_ = str(_word_number(base) * scale)
+        rates = [_FREQUENCY[word] for word in m['modifiers'].lower().split() if word in _FREQUENCY]
+        if m['rate']:
+            rates.append(_stem(m['rate']))
+        if m['frequency']:
+            rates.append(_FREQUENCY[m['frequency'].lower()])
+        # Conflicting bases stay distinct, rather than silently matching one.
+        basis = ''.join('/' + rate for rate in dict.fromkeys(rates))
+        yield m.start(), m.end(), digits_ + _stem(noun) + basis, m.group(0).strip()
     for m in COMPACT_TIME.finditer(text or ""):
         number, unit = m.group(1), m.group(2)
         before = (text or "")[max(0, m.start() - 12):m.start()]
         if _VERSIONED_BEFORE.search(before) or (unit.lower() == "s" and "." not in number and (len(number.replace(",", "")) >= 4 or _DECADE_BEFORE.search(before))):
             continue
-        found.setdefault(re.sub(r"[,]", "", number) + _stem(unit), m.group(0).strip())
-    return found
+        yield m.start(), m.end(), re.sub(r"[,]", "", number) + _stem(unit), m.group(0).strip()
 
 
 def _word_number(words: str) -> int:
@@ -107,9 +157,12 @@ def metric_tokens(text: str) -> dict[str, str] | set[str]:
 def metric_spans(text: str) -> dict[str, str]:
     """Metric figures in `text` as `{normalised token: wording as written}` (the first occurrence of each)."""
     found: dict[str, str] = {}
+    quantities = list(_quantity_matches(text))
     for m in METRIC.finditer(text or ""):
+        if any(start <= m.start() and m.end() <= end for start, end, _, _ in quantities):
+            continue  # The noun/rate-bound quantity is the complete figure.
         found.setdefault(_norm(m.group(0)), m.group(0).strip())
-    for token, written in quantity_spans(text).items():
+    for _, _, token, written in quantities:
         found.setdefault(token, written)                                       # counts and volumes are accomplishment figures too
     for m in WORD_PERCENT.finditer(text or ""):
         found.setdefault(f"{_word_number(m.group(1))}%", m.group(0).strip())      # "twenty percent" is the figure 20%
