@@ -581,7 +581,10 @@ def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last
         elif targeted:
             # targeted edit: only the bullets the validators named (a full rewrite moves every orphan word)
             retag = any(t.startswith('REQUIRED JD item indices not covered by any NEW bullet:')
-                        or re.search(r'(?i)duplicat|repeated duty',t) for t in tasks)
+                        # T.duplicates emits "repeat each other". These findings
+                        # need section-wide duty replacement, not wording-only
+                        # edits that retain the duplicated duty annotations.
+                        or re.search(r'(?i)duplicat|repeated duty|repeat each other',t) for t in tasks)
             msgs = T.build_repair_prompt(ctx["r"], ctx["jd"], f, tasks + ([f"LAST ROUND: {last}"] if last else []),
                                         section_coverage=retag)
             if not retag:
