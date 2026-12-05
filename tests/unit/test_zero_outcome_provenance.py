@@ -10,11 +10,11 @@ from test_figure_provenance import TEX2, check
 @pytest.mark.parametrize("text,token", [
     ("Executed large-scale projects using Azure DevOps, delivering on time with zero defects.", "0defect"),
     ("Shipped releases with 0 defects.", "0defect"),
-    ("Deployed with no production defects.", "0defect"),
+    ("Deployed with no production defects.", "0defect/scope:production"),
     ("Delivered zero-downtime deployments.", "0downtime"),
-    ("Reported zero critical errors.", "0error"),
+    ("Reported zero critical errors.", "0error/scope:critical"),
     ("Completed migrations with no outages.", "0outage"),
-    ("Shipped without regressions, with zero reported incidents.", "0incident"),
+    ("Shipped without regressions, with zero reported incidents.", "0incident/scope:reported"),
     ("Reduced failures by zero percent.", "0%"),
 ])
 def test_zero_outcomes_are_noun_bound_quantitative_claims(text, token):

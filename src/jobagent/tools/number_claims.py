@@ -34,12 +34,21 @@ _COUNTED = ("endpoints?|services?|microservices?|users?|customers?|clients?|reco
             "models?|engineers?|developers?|technicians?|teams?|repositories|repos?|jobs?|tickets?|datasets?|stations?|systems?|applications?|apps?|integrations?|workflows?|"
             "APIs?|sensors?|devices?|machines?|documents?|images?|files?|rows|messages|alerts?|incidents?|releases?|features?|modules?|components?|environments?|clusters?|"
             "nodes?|containers?|problems?|defects?|bugs?|errors?|failures?|outages?|seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|secs?|mins?|hrs?|wks?|s|h|(?-i:w)")
+_COUNT_END = r"(?![\w\-\u2010\u2011])"
+_COUNT_MODIFIER = r"[A-Za-z][\w/\-\u2010\u2011]*"
 # Absolute quality/availability outcomes are quantities even when written as
 # "zero defects" or "no downtime". Keep the nouns/modifiers bounded: zero-shot,
 # zero-trust and zero-day are technical names, not candidate outcome figures.
 ZERO_OUTCOME = re.compile(
-    r"(?i)(?<![\w-])(?:zero|no|0)[ -]+(?:(?:production|reported|critical|major|minor|known|customer-visible)\s+){0,2}"
-    r"(?P<noun>defects?|bugs?|errors?|failures?|outages?|incidents?|downtime)\b")
+    r"(?i)(?<![\w\-\u2010-\u2015\u2212])(?:zero|no|0)"
+    rf"(?:\s+|[-\u2010\u2011](?=(?:defects?|bugs?|errors?|failures?|outages?|incidents?|downtime){_COUNT_END}))"
+    r"(?!(?:shot|trust|day)\b)"
+    rf"(?P<modifiers>(?:(?!(?:defects?|bugs?|errors?|failures?|outages?|incidents?|downtime){_COUNT_END}){_COUNT_MODIFIER}\s+){{0,3}})"
+    rf"(?P<noun>defects?|bugs?|errors?|failures?|outages?|incidents?|downtime){_COUNT_END}"
+    r"(?:(?:\s*/\s*|\s+per\s+|\s+(?:a|an|each)\s+)(?P<rate>day|hour|minute|second|week|month|sprint|release)s?\b|"
+    r"\s+(?P<frequency>daily|hourly|weekly|monthly|yearly|annually)\b)?")
+_QUALITY_NOUN = re.compile(r"(?i)^(?:defects?|bugs?|errors?|failures?|outages?|incidents?|downtime)$")
+_NONZERO_BEFORE = re.compile(r"(?i)\bnon[\s\-\u2010-\u2015\u2212]+$")
 _SIZE_OR_TIME = re.compile(r"(?i)^(?:seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|s|secs?|mins?|hrs?|h|(?-i:w)|wks?)$")
 # Compact durations written without a space: "1.5s", "40s", "10min", "2hrs". "1990s"/"in the 90s" are decades, not durations. Milliseconds ("40ms") are METRIC's.
 COMPACT_TIME = re.compile(rf"(?<![\w.$])({_NUM})(s|secs?|mins?|hrs?|h|(?-i:w)|wks?|weeks?)\b", re.I)
@@ -47,7 +56,7 @@ _DECADE_BEFORE = re.compile(r"(?i)(?:\b(?:the|early|late|mid)\s+|['\u2019])$")
 _VERSIONED_BEFORE = re.compile(r"(?i)(?:version|v|python|java|node|react|angular|vue|spring|django|ios|android|ubuntu|windows|iso|iec|wcag|soc|section|rfc|top|tls|http|ipv)\s*$")
 QUANTITY = re.compile(
     rf"(?<![\w.$])(?P<number>{_NUM}\s?[kKmMbB]?\+?(?:\s(?:hundred|thousand|million))?|(?:{'|'.join(sorted(set(_ONES[1:] + _TENS), key=len, reverse=True))})(?:[- ](?:{'|'.join(_ONES[:9])}))?(?:\s(?:hundred|thousand|million))?)"
-    rf"\s+(?P<modifiers>(?:(?!(?:{_COUNTED})\b)[A-Za-z][\w/-]*\s+){{0,2}})(?P<nouns>(?:{_COUNTED})\b(?:\s+(?:{_COUNTED})\b)*)"
+    rf"\s+(?P<modifiers>(?:(?!(?:{_COUNTED}){_COUNT_END}){_COUNT_MODIFIER}\s+){{0,2}})(?P<nouns>(?:{_COUNTED}){_COUNT_END}(?:\s+(?:{_COUNTED}){_COUNT_END})*)"
     rf"(?:(?:\s*/\s*|\s+per\s+|\s+(?:a|an|each)\s+)(?P<rate>day|hour|minute|second|week|month|sprint|release)s?\b|\s+(?P<frequency>daily|hourly|weekly|monthly|yearly|annually)\b)?", re.I)
 _UNIT_STEM = {"s": "second", "sec": "second", "secs": "second", "second": "second", "seconds": "second", "min": "minute", "mins": "minute", "minute": "minute",
               "minutes": "minute", "h": "hour", "hr": "hour", "hrs": "hour", "hour": "hour", "hours": "hour",
@@ -63,6 +72,22 @@ def _stem(word: str) -> str:
     if w.upper() in {"GB", "TB", "MB", "PB"}:
         return w
     return re.sub(r"s$", "", re.sub(r"ies$", "y", w))
+
+
+def _quantity_basis(noun, modifiers, rate, frequency, *, zero=False):
+    """Keep cadence and zero-quality qualifiers; critical-only is not all errors."""
+    words = re.sub(r'[\u2010\u2011]', '-', modifiers.lower()).split()
+    rates = [_FREQUENCY[word] for word in words if word in _FREQUENCY]
+    if rate:
+        rates.append(_stem(rate))
+    if frequency:
+        rates.append(_FREQUENCY[frequency.lower()])
+    basis = ''.join('/' + item for item in dict.fromkeys(rates))
+    if zero and _QUALITY_NOUN.fullmatch(noun):
+        qualifiers = sorted({word for word in words if word not in _FREQUENCY})
+        if qualifiers:
+            basis += '/scope:' + '+'.join(qualifiers)
+    return basis
 
 
 def quantity_spans(text: str) -> dict[str, str]:
@@ -120,13 +145,10 @@ def _quantity_matches(text: str):
                 digits_ = digits_.rstrip('0').rstrip('.')
         else:
             digits_ = str(_word_number(base) * scale)
-        rates = [_FREQUENCY[word] for word in m['modifiers'].lower().split() if word in _FREQUENCY]
-        if m['rate']:
-            rates.append(_stem(m['rate']))
-        if m['frequency']:
-            rates.append(_FREQUENCY[m['frequency'].lower()])
+        if digits_ == '0' and _NONZERO_BEFORE.search(text[max(0, m.start() - 12):m.start()]):
+            continue
         # Conflicting bases stay distinct, rather than silently matching one.
-        basis = ''.join('/' + rate for rate in dict.fromkeys(rates))
+        basis = _quantity_basis(noun, m['modifiers'], m['rate'], m['frequency'], zero=digits_ == '0')
         yield m.start(), m.end(), digits_ + _stem(noun) + basis, m.group(0).strip()
     for m in COMPACT_TIME.finditer(text or ""):
         number, unit = m.group(1), m.group(2)
@@ -135,7 +157,10 @@ def _quantity_matches(text: str):
             continue
         yield m.start(), m.end(), re.sub(r"[,]", "", number) + _stem(unit), m.group(0).strip()
     for m in ZERO_OUTCOME.finditer(text or ""):
-        yield m.start(), m.end(), '0' + _stem(m['noun']), m.group(0).strip()
+        if _NONZERO_BEFORE.search(text[max(0, m.start() - 12):m.start()]):
+            continue
+        basis = _quantity_basis(m['noun'], m['modifiers'], m['rate'], m['frequency'], zero=True)
+        yield m.start(), m.end(), '0' + _stem(m['noun']) + basis, m.group(0).strip()
 
 
 def _word_number(words: str) -> int:
