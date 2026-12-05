@@ -26,6 +26,26 @@ def test_native_filler_renders_availability_components_from_one_owner_rule_witho
     assert world.page.evaluate('window.sent')==0
 
 
+def test_native_date_component_hitl_answers_are_used_when_no_availability_rule_exists(world):
+    from jobagent.filling.planned import PlannedFiller
+    world.setup('''<h1>Application</h1><fieldset><legend>Extra Information</legend>
+      <label>Earliest Available Date Month<select required><option value="" selected></option><option>December</option></select></label>
+      <label>Earliest Available Date Day<select required><option value="" selected></option><option>7</option></select></label>
+      <label>Earliest Available Date Year<select required><option value="" selected></option><option>2026</option></select></label>
+      </fieldset><button type=button onclick="window.sent++">Submit</button><script>window.sent=0</script>''')
+    world.page.goto('https://fixture.test/apply');asked=[]
+    def answer(questions):
+        asked.extend(questions)
+        values={'Month':'December','Day':'7','Year':'2026'}
+        return {str(q['id']):values[q['label'].split()[-1]] for q in questions}
+    filler=PlannedFiller([],answer)
+    result=filler.fill(world.page)
+    assert result['state']=='review',result['blockers']
+    assert len(asked)==3 and filler.batches==1
+    assert [f.value for f in forms.read_page(world.page).fields]==['December','7','2026']
+    assert world.page.evaluate('window.sent')==0
+
+
 @pytest.mark.parametrize('initial',['','Prefer'])
 @pytest.mark.parametrize('refusal',['I do not wish to answer','Do not wish to disclose',None])
 def test_searchable_grid_refusal_clears_stale_query_and_selects_only_an_offered_refusal(world,initial,refusal):

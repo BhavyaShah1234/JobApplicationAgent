@@ -2,7 +2,7 @@
 from dataclasses import replace
 import pytest
 from playwright.sync_api import sync_playwright
-from jobagent.filling.facts import Fact,resolve,from_fact,FIRST_DAY_POLICY
+from jobagent.filling.facts import Fact,resolve,from_fact,FIRST_DAY_POLICY,key
 from jobagent.tools import forms
 
 
@@ -28,6 +28,35 @@ def test_whole_availability_list_still_uses_the_explicit_immediately_rule():
     field=forms.Field(0,'select','Earliest start date',options=['Immediately','In two weeks'])
     fact=Fact('availability',['Earliest start date'],'','owner/availability',instructions="The coming Monday's date; in a list, 'immediately'.",reference_date='2026-12-04')
     assert from_fact(field,fact).value=='Immediately'
+
+
+@pytest.mark.parametrize('part,value,options,expected',[
+    ('Month','12',['January','December'],'December'),('Month','Dec.',['January','December'],'December'),
+    ('Day','7',['07','18'],'07'),('Year','2027',['2026','2027'],'2027'),
+    ('Month','13',['January','December'],None),('Day','32',['7','18'],None),('Year','immediately',['2026'],None)])
+def test_explicit_human_date_parts_remain_usable_without_inventing_a_full_date(part,value,options,expected):
+    field=forms.Field(0,'combobox','Earliest Available Date '+part,options=options,section='Extra Information')
+    fact=Fact('human.part',[field.label],value,'human',target_key=key(field))
+    assert from_fact(field,fact).value==expected
+    assert resolve(field,[fact]).value==expected
+    assert from_fact(replace(field,identity='different-control'),fact).value is None
+
+
+def test_human_component_answers_cannot_cross_records_or_override_a_conflict():
+    field=forms.Field(0,'select','Start Date Month',options=['January','August'],section='Work Experience 2')
+    answer=Fact('human.month',[field.label],'August','human',section=field.section,target_key=key(field))
+    assert resolve(field,[answer]).value=='August'
+    assert resolve(replace(field,section='Work Experience 1'),[answer]).value is None
+    assert resolve(field,[replace(answer,authority='resume')]).value is None
+    assert resolve(field,[answer,replace(answer,id='human.other',value='January')]).value is None
+
+
+@pytest.mark.parametrize('part',['Month','Day','Year'])
+def test_human_can_explicitly_clear_only_an_optional_date_component(part):
+    field=forms.Field(0,'text','Start Date '+part,section='Work Experience 1')
+    answer=Fact('human.clear',[field.label],'','human',section=field.section)
+    assert from_fact(field,answer).value==''
+    assert from_fact(replace(field,required=True),answer).value is None
 
 
 @pytest.mark.parametrize('value,expected',[('August 2026','Aug'),('2026-08-12','Aug'),('2026',None)])

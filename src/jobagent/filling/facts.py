@@ -365,6 +365,31 @@ def _component_source(f, fact, boundary):
     return bool({norm(a) for a in aliases}.intersection(norm(a) for a in fact.aliases))
 
 
+def _human_component(f, fact):
+    return (fact.source == 'human' and fact.authority == 'owner' and not fact.instructions and
+            norm(f.label) in {norm(a) for a in fact.aliases} and scope_allows(f, fact))
+
+
+def _human_component_values(part, value):
+    text = value.strip()
+    if part == 'month':
+        if not re.fullmatch(r'[A-Za-z]+\.?|\d{1,2}', text):
+            return []
+        for fmt in ('%B', '%b', '%b.', '%m'):
+            try:
+                parsed = datetime.strptime(text, fmt)
+                return [parsed.strftime('%B'), parsed.strftime('%b'), str(parsed.month), f'{parsed.month:02d}']
+            except ValueError:
+                pass
+        return []
+    if not re.fullmatch(r'\d{1,2}' if part == 'day' else r'\d{4}', text):
+        return []
+    number = int(text)
+    if not 1 <= number <= (31 if part == 'day' else 9999):
+        return []
+    return [str(number), f'{number:02d}'] if part == 'day' else [f'{number:04d}']
+
+
 def from_fact(f, fact):
     if declaration_notes_only(fact.instructions):
         return from_fact(f,replace(fact,instructions=''))
@@ -395,6 +420,13 @@ def from_fact(f, fact):
     component = date_component(f)
     if component:
         boundary, part = component
+        if _human_component(f, fact):
+            if not fact.value.strip():
+                return Decision('' if not f.required else None, fact.source, fact.id,
+                                'explicit empty answer to this date component')
+            values = _human_component_values(part, fact.value)
+            return Decision(choice(f, values) if values else None, fact.source, fact.id,
+                            'explicit answer to this date component' if values else 'invalid date component')
         if not _component_source(f, fact, boundary):
             return Decision(None, reason='wrong source date boundary')
         if boundary == 'end' and norm(fact.value) in ('present','current','ongoing'):
@@ -462,6 +494,9 @@ def from_fact(f, fact):
 
 def resolve(f, facts):
     if component := date_component(f):
+        explicit = [fact for fact in facts if not fact.record and _human_component(f, fact)]
+        if explicit:
+            return from_fact(f, explicit[0]) if len(explicit) == 1 else Decision(None, reason='conflicting explicit date-component answers')
         dates = [fact for fact in facts if not fact.record and _component_source(f,fact,component[0]) and scope_allows(f,fact)]
         if len(dates) == 1:
             return from_fact(f,dates[0])
