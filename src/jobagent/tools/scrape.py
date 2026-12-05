@@ -255,6 +255,28 @@ def classify_heading(heading: str) -> str | None:
     return None
 
 
+def _section_item_category(category: str | None, heading: str, text: str) -> str | None:
+    """Retain explicit candidate qualifications under a mixed, personal heading.
+
+    Recruiting headings such as "who you are" also introduce experience and
+    skills. Their culture label must not erase those verbatim requirements.
+    Motivational items and explicit company-values sections keep their label.
+    """
+    heading = heading.casefold().replace('\u2019', "'")
+    if category != 'values' or not re.search(
+            r"\b(?:who you are|about you|we(?:'re| are) looking for|what we look for)\b", heading):
+        return category
+    if jdtext.non_experience_category(text) in ('values', 'benefits', 'role_summary'):
+        return category
+    capability = re.search(
+        r"(?i)^\s*(?:(?:you\s+)?(?:have|has)\s+(?:led|built|shipped|launched|maintained)\b|"
+        r"(?:(?:you\s+)?are|is)\s+comfortable\s+(?:working|building|developing|with)\b|"
+        r"(?:has|have)\s+(?:excellent|strong|effective)\s+(?:written\s+and\s+verbal\s+)?communication\s+skills\b)", text)
+    if not (_states_qualification(text, 'basic_qualifications') or capability):
+        return category
+    return 'preferred_qualifications' if _MIXED.search(text) else 'basic_qualifications'
+
+
 def _sections(page: Page, selector: str | None) -> list[dict]:
     """Bullets on the page, each with the nearest heading above it (h1-h6, or a bold/strong lead line)."""
     return page.evaluate(
@@ -284,7 +306,8 @@ def apply_sections(jd: JobDescription, bullets: list[dict]) -> list[str]:
     grouped: dict[str, list[str]] = {}
     unmapped: list[str] = []
     for b in bullets:
-        field_name = classify_heading(b["heading"]) if b["heading"] else None
+        field_name = _section_item_category(
+            classify_heading(b["heading"]) if b["heading"] else None, b["heading"], b["text"])
         if field_name:
             items = grouped.setdefault(field_name, [])
             if b["text"] not in items:
@@ -306,8 +329,9 @@ def completeness_problems(jd: JobDescription, secs: list, labels: dict[int, str]
     """Checks that don't trust the model's own labels."""
     problems = []
     reqs = len(jd.basic_qualifications) + len(jd.preferred_qualifications)
-    labelled = sum(sum(jdtext.non_experience_category(t) is None and not _BOILERPLATE.search(t) for t in s.items)
-                   for i, s in enumerate(secs) if labels.get(i) in
+    labelled = sum(jdtext.non_experience_category(t) is None and not _BOILERPLATE.search(t)
+                   for i, s in enumerate(secs) for t in s.items
+                   if _section_item_category(labels.get(i) or classify_heading(s.heading), s.heading, t) in
                    ("basic_qualifications", "preferred_qualifications"))
     if labelled and reqs < labelled:
         problems.append("requirement items from the job description")
@@ -362,8 +386,9 @@ def apply_labeled(jd: JobDescription, secs: list, labels: dict[int, str]) -> Non
             items = ([sec.heading] if cat in ('basic_qualifications','preferred_qualifications') and
                      re.search(r'(?i)\bexperience must (?:include|involve)\b', sec.heading) else []) + sec.items
             for text in items:
+                item_cat = _section_item_category(cat, sec.heading, text)
                 corrected = (jdtext.non_experience_category(text) if cat in
-                             ('responsibilities','basic_qualifications','preferred_qualifications') else None) or cat
+                             ('responsibilities','basic_qualifications','preferred_qualifications') else None) or item_cat
                 items = grouped.setdefault(corrected, [])
                 if text not in items:items.append(text)
     if "technical_skills" in grouped:  # keep skills the model found elsewhere in the text too

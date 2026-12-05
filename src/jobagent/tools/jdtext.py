@@ -312,8 +312,30 @@ def render(bs: list[Block]) -> str:
 
 
 def sections(bs: list[Block]) -> list[Section]:
+    """Group source blocks, recovering explicitly marked inline qualification lists.
+
+    Some postings put their minimum and preferred lists in one paragraph. This
+    classification view splits its written headings and spaced bullet markers;
+    the captured blocks and verbatim text produced by render remain unchanged.
+    """
     out = [Section("")]
     for b in bs:
+        inline = list(re.finditer(
+            r'(?i)\b((?:minimum|basic|required|preferred)\s+(?:qualifications|requirements))'
+            r'\s*:?\s+(?=[-\u2022]\s+)', b.text)) if b.kind == 'p' else []
+        if inline and not b.text[:inline[0].start()].strip():
+            for i, match in enumerate(inline):
+                stop = inline[i + 1].start() if i + 1 < len(inline) else len(b.text)
+                body = b.text[match.end():stop].strip()
+                parts = re.split(r'(\s+[-\u2022]\s+)', body[1:].strip())
+                items = parts[:1]
+                for separator, item in zip(parts[1::2], parts[2::2]):
+                    if re.match(r'(?i)(?:or|alternatively|instead)\b', item) or re.search(r'(?i)\bor\s*$', items[-1]):
+                        items[-1] += separator + item
+                    else:
+                        items.append(item)
+                out.append(Section(match[1], [item.strip() for item in items if item.strip()]))
+            continue
         if b.kind == "h":
             out.append(Section(b.text))
         elif b.kind == "li":
