@@ -71,6 +71,38 @@ def figure_inventory(issue, section_text):
     return {'cited': sorted(cited), 'absent_from_section': sorted(cited - present)}
 
 
+def draft_estimate_inventory(finding, filled):
+    """Locate accused figures explicitly tagged on the same Experience bullet.
+
+    Args:
+        finding: Proposed error bound to a displayed quote.
+        filled: Exact current resume content and per-bullet estimate metadata.
+
+    Returns:
+        Matching bullet records for policy adjudication, without establishing
+        historical accuracy or dismissing any finding. Missing tags, other
+        sections and wrong-direction metrics produce no permission record.
+    """
+    from jobagent.steps import multi_agent as M
+    from .number_claims import metric_spans
+    from .metric_direction import contradictions
+    if finding.agent != 'experience' or not finding.claim_quote:
+        return []
+    figures = set(metric_spans(finding.issue))
+    if not figures:
+        return []
+    matches = []
+    for role in filled.roles:
+        for number, bullet in enumerate(role.bullets, 1):
+            tagged = {token for value in bullet.estimated for token in metric_spans(value)}
+            if (M._review_quote(finding.claim_quote) in M._review_quote(bullet.text)
+                    and figures <= set(metric_spans(bullet.text))
+                    and figures <= tagged and not contradictions(bullet.text)):
+                matches.append({'role': role.role, 'bullet': number, 'text': bullet.text,
+                                'figures': sorted(figures), 'estimated': list(bullet.estimated)})
+    return matches
+
+
 def adjudicate(ctx, filled, findings):
     """Keep actual correctness errors without trusting a critic's unsupported assertion.
 
@@ -133,6 +165,7 @@ def adjudicate(ctx, filled, findings):
                     'experience': ' '.join(b.text for role in filled.roles for b in role.bullets),
                     'projects': ' '.join(' '.join(map(str, claim.values())) for ident, claim in claims.items() if ident.startswith('project:'))}
     inventories = [figure_inventory(f.issue, section_text[f.agent]) for f in errors]
+    estimate_permissions = [draft_estimate_inventory(finding, filled) for finding in errors]
     facts = {'summary_title_prefix_matches': M._title_prefix(filled.summary, ctx['jd'].title),
              'expected_title': ctx['jd'].title,
              'metric_direction': [why for role in filled.roles for b in role.bullets
@@ -141,6 +174,8 @@ def adjudicate(ctx, filled, findings):
              'immutable_role_headers': {name: 'role:' + name.split(':')[1]
                                         for name in claims if name.startswith('role-header:')},
              'finding_figures': [{'finding': i, **inventory} for i, inventory in enumerate(inventories)],
+             'same_bullet_draft_estimates': [{'finding': i, 'matches': matches}
+                                            for i, matches in enumerate(estimate_permissions) if matches],
              'rule': 'Each bullet inherits its employer, title and dates from its role heading.'}
     facts['displayed_project_source_binding'] = {
         f'project:{i}': {'source_id': f'repo:{i}',
@@ -186,6 +221,15 @@ def adjudicate(ctx, filled, findings):
                     raise ValueError('Project findings require their own repository evidence (not another project or '
                                      'global owner policy) to be rejected')
             inventory = inventories[decision.finding]
+            if decision.status != 'rejected' and decision.source_id == 'owner_policy':
+                permitted = {figure for match in estimate_permissions[decision.finding]
+                             for figure in match['figures']}
+                if permitted and reason_blames_page_for(decision.reason, permitted):
+                    raise ValueError('Owner policy explicitly permits these same-bullet tagged draft estimates: '
+                                     f'{sorted(permitted)}. It cannot establish an error for printing them or '
+                                     'lacking original corroboration. Reject that criticism; if a separate real '
+                                     'source contradicts the claim, cite that source and its actual conflict. '
+                                     'These remain unverified drafts awaiting candidate confirmation.')
             if decision.status != 'rejected' and inventory['cited'] and inventory['cited'] == inventory['absent_from_section']:
                 relied = reason_blames_page_for(decision.reason, inventory['absent_from_section'])
                 if relied:
@@ -224,6 +268,10 @@ def adjudicate(ctx, filled, findings):
         'is ALSO listed in that same bullet\'s draft_impact_estimates metadata. Metadata is the review trail, '
         'not the only permitted location: do not confirm an error merely because that authorized estimate is '
         'printed or awaits candidate confirmation. It is not independently verified history. '
+        'code_verified.same_bullet_draft_estimates binds each accused figure to its exact bullet and metadata. '
+        'owner_policy permits those figures and therefore cannot be the source of an accusation that they '
+        'lack original corroboration. A real contradiction must cite its actual source, not move an '
+        'absence-of-corroboration objection to a different source ID. Other defects in the bullet remain errors. '
         'Do not demand extra proof that policy explicitly waives; protected identities, '
         'dates and credentials still require their real sources. Posting or company facts do not establish '
         'candidate credentials or work at a particular employer. Check each project against its OWN repository; '

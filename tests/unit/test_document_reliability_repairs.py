@@ -62,6 +62,66 @@ def context(tmp_path):
         'company':'Company evidence','models':{name:'fixture' for name in M.DEFAULT_MODELS},'log':lambda _:None}
 
 
+@pytest.mark.parametrize('text,estimates', [
+    ('Built Python services, improving user engagement by 25%.', ['25%']),
+    ('Built Python services, handling 1M+ daily requests.', ['1M+ daily requests']),
+    ('Automated Python deployments, reducing deployment time from 45 minutes to 15 minutes.', ['45 minutes', '15 minutes']),
+    ('Built Azure Functions workflows, cutting compute costs by $12K monthly.', ['$12K']),
+])
+def test_estimate_permission_is_bound_to_the_exact_accused_bullet(text,estimates):
+    from jobagent.tools import document_review as R
+    f=current();f.roles[0].bullets[0].text=text
+    finding=M.Finding(agent='experience',severity='error',claim_quote=text,
+        issue='The claim mentions '+text+' but there is no supporting evidence to validate this metric.')
+    assert R.draft_estimate_inventory(finding,f)==[]
+    f.roles[0].bullets[1].estimated=list(estimates)
+    assert R.draft_estimate_inventory(finding,f)==[], 'Another bullet cannot supply the estimate tag'
+    f.roles[0].bullets[0].estimated=list(estimates)
+    matches=R.draft_estimate_inventory(finding,f)
+    assert len(matches)==1 and matches[0]['role']==0 and matches[0]['bullet']==1
+    finding.agent='projects'
+    assert R.draft_estimate_inventory(finding,f)==[], 'Project metrics still require their own repository source'
+
+
+def test_wrong_direction_metrics_do_not_receive_draft_permission():
+    from jobagent.tools import document_review as R
+    f=current();f.roles[0].bullets[0].text='Built Python services, increasing response time by 25%.'
+    f.roles[0].bullets[0].estimated=['25%']
+    finding=M.Finding(agent='experience',severity='error',claim_quote=f.roles[0].bullets[0].text,
+        issue='The claim mentions increasing response time by 25%, which is a worse result.')
+    assert R.draft_estimate_inventory(finding,f)==[]
+
+
+def test_adjudicator_cannot_use_permission_as_evidence_that_a_tagged_estimate_is_forbidden(tmp_path,monkeypatch):
+    from jobagent.tools import document_review as R
+    from jobagent.tools import incremental_documents as I
+    ctx=context(tmp_path);f=current();text=f.roles[0].bullets[0].text
+    f.roles[0].bullets[0].estimated=['20%']
+    finding=M.Finding(agent='experience',severity='error',claim_quote=text,
+        issue='The claim mentions reducing failed requests by 20%, but there is no supporting evidence or context provided to validate this metric.')
+    monkeypatch.setattr(I,'review_model',lambda *args,**kwargs:object())
+    calls=[]
+    def invoke(model,schema,messages,**kwargs):
+        payload=json.loads(messages[-1].content)
+        assert payload['code_verified']['same_bullet_draft_estimates'][0]['matches'][0]['bullet']==1
+        decision={'finding':0,'claim_id':'experience','source_id':'owner_policy',
+                  'status':'confirmed','reason':finding.issue}
+        with pytest.raises(ValueError,match='Owner policy explicitly permits'):
+            schema.model_validate({'verdicts':[decision]})
+        decision['status']='uncertain'
+        with pytest.raises(ValueError,match='Owner policy explicitly permits'):
+            schema.model_validate({'verdicts':[decision]})
+        # Genuine contradictions can still cite the actual source that establishes them.
+        actual={**decision,'status':'confirmed','source_id':'role:0',
+                'reason':'The original role source explicitly reports a different outcome for this same claim.'}
+        assert schema.model_validate({'verdicts':[actual]}).verdicts[0].status=='confirmed'
+        decision.update(status='rejected',reason='The same-bullet tag records this authorized draft estimate; it still awaits candidate confirmation.')
+        calls.append(True)
+        return schema.model_validate({'verdicts':[decision]})
+    monkeypatch.setattr(R.llm,'structured_invoke',invoke)
+    assert R.adjudicate(ctx,f,[finding])==[] and calls==[True]
+
+
 def test_default_missing_coverage_uses_a_patch_that_updates_duty_references(tmp_path,monkeypatch):
     ctx=context(tmp_path);f=current();captured=[]
     monkeypatch.setattr(T,'facts_block',lambda:'Owner policy')
