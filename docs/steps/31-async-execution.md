@@ -5,7 +5,7 @@ latest plan: CSV files are temporary import inputs, never a third queue. The
 company/opening prerequisite must pass Single-mode acceptance before implementation
 of the three additional execution modes begins.
 
-Current offline validation passed **4,239 fast-tier tests in 139.55 s** (145.73 s
+Current offline validation passed **4,297 fast-tier tests in 147.37 s** (154.16 s
 wall time, memory-backed temporary test files; browser/simulation tests excluded
 and the known docstring audit checked separately). An earlier disk-backed queue
 integration snapshot passed **351 tests in 719.27 s**. The current frontend passed
@@ -53,14 +53,30 @@ candidate enables same-host SQLite WAL without weakening durability and uses
 SQLite backup snapshots instead of copying live database/journal files. Its initial 22
 focused checks passed; broader tests and independent review caught a startup
 transition race and two backup/timeout edge cases, which were corrected. The final
-4,239-test fast tier above includes all those regressions. Image/live validation
+then-current 4,239-test fast tier includes all those regressions. Image/live validation
 remains separate.
 
-A third functional cohort is prepared: retain the seven second-cohort companies
-and replace the three blocked selections with AlphaSights, TRM Labs and dbt Labs
-from the same contacts file. Their catalogs have not yet passed validation. This
-is not a timing comparison or a claim that the blocked companies now work. Both
-earlier cohorts and their failures remain evidence.
+The installed `9565eb7` image passed 122 checks without host application source.
+A third, scoped dashboard check imported four files, restarted, merged later
+overlapping files and launched actual native children. AlphaSights remained
+blocked; TRM returned 112 listings, two matches and one scraped JD; dbt returned
+an explicitly partial catalog. The seven remaining selections were not rerun
+after that gate had already failed. No application was submitted.
+
+The next revision verifies public Greenhouse/Lever employer identities before
+marketing navigation, rejects path-only/partial-brand ownership, validates feed
+objects and rechecks weak legacy probe caches. Search-linked Workday/Ashby and
+other recognized namespaces are handed directly to their catalog adapters; that
+locator is not proof of activity or complete enumeration. Provider probes share
+a ten-request cap and a 20-second admission/per-I/O budget. A synchronous response
+can finish later; late responses are discarded. Refusals stop further probes.
+The actual refused marketing/application page is not declared accessible.
+
+Its final focused scope passed 112 tests, and the fast tier above includes the
+source corrections. The next native run reuses the exact second-cohort CSVs,
+including Carvana, DoorDash and Dropbox, rather than choosing another favorable
+sample. All earlier cohorts and harness failures remain evidence. These are
+functional queue checks, not a performance comparison.
 
 ## 1. Owner's execution diagram
 

@@ -36,7 +36,7 @@ The [complete Step 31 plan, including the owner’s corrected four-mode Mermaid
 diagram](docs/steps/31-async-execution.md) defines Single, Multi-container,
 Multi-phase and Hybrid. **Single remains the default. The three additional modes
 are not implemented or ready for use.** Queue work is currently in progress:
-offline validation passed: 4,239 current fast-tier tests (browser/simulation
+offline validation passed: 4,297 current fast-tier tests (browser/simulation
 excluded, known docstring audit separate), 144 frontend tests and ten real-Chrome
 dashboard checks. An earlier disk-backed queue integration run passed 351 tests.
 These are distinct proof scopes, not live portal or release-wide acceptance.
@@ -44,8 +44,11 @@ The first ten-company live cohort did not pass: it exposed generic-catalog false
 completion and two restricted Workday catalogs. With the discovery fixes, the
 second cohort fully enumerated seven catalogs (2,421 listings, 41 queued matches)
 and stopped three companies at access checks. It did not pass the ten-company
-gate. A new private cohort and SQLite WAL/backup corrections are under validation;
-production has not been updated. The prerequisite must first pass the four CSV / ten-company
+gate. SQLite WAL passed installed runtime checks; backup corrections passed source tests.
+The installed dashboard
+proved import/restart/duplicate merging and native scoped starts. The next
+discovery revision uses employer-verified public feeds before marketing navigation
+and will rerun the fixed earlier workload; production has not been updated. The prerequisite must first pass the four CSV / ten-company
 (1+2+3+4) test and two unsubmitted review checks in Single mode. Subsequent mode
 acceptance includes both worker backends, dashboard controls, replay benchmarks
 and 40 unsubmitted attempts across ten real postings. Read the plan before using

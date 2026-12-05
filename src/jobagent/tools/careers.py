@@ -1,7 +1,8 @@
 """Find a company's careers page and the applicant-tracking board behind it (step 14a).
 
-1. Web search for exactly "<company> careers"; take the first result on the company's own domain (or its ATS board)
-   whose host starts with / contains careers, or whose path contains /careers.
+1. Search for "<company> careers" and prefer an employer-verified public ATS
+   catalog before requesting a marketing root. Public probes share one bounded
+   request/time budget and stop on refusals or indeterminate results.
 2. Fallback: the company's official homepage; links in its footer (or the last 15% of the page) whose text or href
    says careers / jobs / join us / work with us. If the page needs JavaScript, a throwaway headless Chrome loads it.
 3. Last resort: the fast model picks among the search results by the company's domain; the choice is flagged.
@@ -26,10 +27,10 @@ UA = {"User-Agent": "Mozilla/5.0 (compatible; JobApplicationAgent/0.1; personal 
 TTL = timedelta(days=30)
 
 AGGREGATORS = re.compile(
-    r"(?i)(wikipedia|linkedin|glassdoor|indeed|ziprecruiter|crunchbase|bloomberg|facebook|instagram|twitter|x\.com|"
+    r"(?i)(?:^|\.)(?:wikipedia|linkedin|glassdoor|indeed|ziprecruiter|crunchbase|bloomberg|facebook|instagram|twitter|x\.com|"
     r"youtube|reddit|yelp|zoominfo|dnb\.com|builtin|levels\.fyi|comparably|simplyhired|monster|careerbuilder|"
     r"wellfound|angel\.co|owler|forbes|reuters|yahoo|msn|cnbc|wsj|nytimes|bbb\.org|mapquest|jooble|talent\.com|"
-    r"adzuna|learn4good|jobrapido|joblist|snagajob|salary\.com|payscale|tiktok|pinterest|medium\.com)\.?")
+    r"adzuna|learn4good|jobrapido|joblist|snagajob|salary\.com|payscale|tiktok|pinterest|medium\.com)(?:\.|$)")
 CAREERS_HOST = re.compile(r"(?i)(^|[.\-])(careers?|jobs?|join)([.\-]|$)|career|jobs")
 CAREERS_PATH = re.compile(r"(?i)/(careers?|jobs?|join(-us|-our-team)?|work-(with|at)-us|opportunities|open-roles)(/|$)")
 FOOTER_TEXT = re.compile(r"(?i)^\s*(careers?|jobs?|join (us|our team)|work (with|at) us|we['’]?re hiring|"
@@ -284,18 +285,25 @@ def _words(company: str) -> set[str]:
                                                                                   "corporation", "ltd", "llp", "group"}}
 
 
-def pick_from_search(hits: list[dict], company: str) -> dict | None:
-    """First result on the company's own domain or ATS board that looks like a careers page."""
-    words = _words(company)
+def pick_from_search(hits: list[dict], company: str, website: str | None = None) -> dict | None:
+    """Find a careers result whose domain or ATS token identifies the employer.
+
+    Args:
+        hits: Search results containing href and optional title fields.
+        company: Employer identity to match, including verified aliases.
+        website: Optional supplied official website domain.
+
+    Returns:
+        The first owned careers destination, or None. A company name appearing
+        only in an unrelated site's path never establishes ownership.
+    """
     for hit in hits:
         url = hit.get("href", "")
         p = urlparse(url)
         host = p.netloc.lower()
         if not host or AGGREGATORS.search(host):
             continue
-        name = re.sub(r"[^a-z0-9]", "", host + p.path.lower())
-        own = any(w in name for w in words) or any(w in re.sub(r"[^a-z0-9]", "", company.lower()) for w in
-                                                    [host.split(".")[-2] if host.count(".") else host])
+        own = _owned_model_destination(url, company, website)
         if own and (CAREERS_HOST.search(host) or CAREERS_PATH.search(p.path) or ats_of(url)):
             return {"url": url, "title": hit.get("title", "")}
     return None
@@ -356,124 +364,301 @@ def _browser_html(url: str) -> str:
         return ""
 
 
-def guess_greenhouse(company: str, website: str = "", get=None) -> dict | None:
-    """A Greenhouse board named like the company, accepted only when the board's own name matches the company
-    (a board token alone could be someone else's)."""
-    get = get or (lambda u: httpx.get(u, headers=UA, timeout=15, follow_redirects=True))
-    flat = re.sub(r"[^a-z0-9]", "", company.lower())
-    label = urlparse(website).netloc.lower().split(".")[-2] if website.count(".") else ""
-    words = _words(company)
-    for token in dict.fromkeys(x for x in [flat, re.sub(r"[^a-z0-9]+", "-", company.lower()).strip("-"), label,
-                                           flat + "usa", flat + "inc"] if x):
+class _ProbeStopped(Exception):
+    """A public-provider refusal, temporary failure or exhausted shared budget."""
+
+    def __init__(self, kind: str, reason: str):
+        super().__init__(reason)
+        self.kind = kind
+
+
+class _PublicProbe:
+    """Shared request/admission budget with remaining per-I/O HTTP timeouts.
+
+    New requests stop after the elapsed budget. A synchronous response can finish
+    later if data keeps arriving; late responses are discarded, never trusted.
+    """
+
+    def __init__(self, get=None, max_requests=10, timeout_s=20):
+        self.get_override = get
+        self.max_requests = max_requests
+        self.deadline = time.monotonic() + timeout_s
+        self.requests = 0
+        self.chain = []
+
+    def get(self, url):
+        """Fetch one public endpoint within the remaining shared budget.
+
+        Args:
+            url: Public provider endpoint proposed by the resolver.
+
+        Returns:
+            The HTTP response, without automatically following redirects.
+
+        Raises:
+            _ProbeStopped: The lookup fails or its request/time budget expires.
+        """
+        remaining = self.deadline - time.monotonic()
+        if self.requests >= self.max_requests or remaining <= 0:
+            raise _ProbeStopped('indeterminate', 'Public ATS lookup exhausted its request/time budget')
+        self.requests += 1
+        entry = {'kind': 'public_provider', 'url': url}
+        self.chain.append(entry)
         try:
-            r = get(f"https://boards-api.greenhouse.io/v1/boards/{token}")
-        except Exception:
-            continue
-        if r.status_code != 200:
-            continue
-        name = re.sub(r"[^a-z0-9]", "", str(r.json().get("name", "")).lower())
-        if name and (flat in name or name in flat or (words and all(w in name for w in words))):
-            return {"family": "greenhouse", "token": token, "url": f"https://boards.greenhouse.io/{token}"}
+            response = (self.get_override(url) if self.get_override else
+                        httpx.get(url, headers=UA, timeout=remaining, follow_redirects=False))
+        except Exception as exc:
+            entry['outcome'] = 'indeterminate'
+            raise _ProbeStopped('indeterminate', f'Public ATS lookup failed ({type(exc).__name__})') from None
+        entry['status'] = response.status_code
+        if time.monotonic() > self.deadline:
+            entry['outcome'] = 'indeterminate'
+            raise _ProbeStopped('indeterminate', 'Public ATS lookup exhausted its request/time budget')
+        return response
+
+
+def _provider_response(get, url):
+    """Read only the requested HTTPS provider endpoint; absence differs from refusal."""
+    response = get(url)
+    status = response.status_code
+    body = str(getattr(response, 'text', ''))[:6000]
+    html_response = body.lstrip().lower().startswith(('<!doctype', '<html', '<head', '<body'))
+    if status in (401, 403, 429) or (html_response and CHALLENGE.search(body)):
+        raise _ProbeStopped('refused', f'Public ATS endpoint returned a refusal (HTTP {status})')
+    expected, final = urlparse(url), urlparse(str(getattr(response, 'url', '')))
+    try:
+        port = final.port
+    except ValueError:
+        raise _ProbeStopped('indeterminate', 'Public ATS endpoint returned an invalid destination') from None
+    if (final.scheme != 'https' or final.hostname != expected.hostname or final.username or final.password
+            or port not in (None, 443) or final.path.rstrip('/') != expected.path.rstrip('/')
+            or parse_qs(final.query) != parse_qs(expected.query) or final.fragment):
+        raise _ProbeStopped('indeterminate', 'Public ATS endpoint redirected away from its requested resource')
+    if status in (404, 410):
+        return None
+    if status != 200:
+        raise _ProbeStopped('indeterminate', f'Public ATS endpoint returned HTTP {status}')
+    return response
+
+
+def _employer_matches(name: str, company: str) -> bool:
+    from jobagent.tools.referrals import company_key, company_keys
+
+    return isinstance(name, str) and bool(company_key(name)) and company_key(name) in company_keys(company)
+
+
+def _board_candidates(company: str, website: str = '') -> list[str]:
+    """Conservative ASCII spellings; candidates never establish employer ownership."""
+    from jobagent import db
+    from jobagent.tools.referrals import company_key, company_keys
+
+    if not company.isascii() or not company_key(company):
+        return []
+    flat = re.sub(r'[^a-z0-9]', '', company.lower())
+    values = [flat, re.sub(r'[^a-z0-9]+', '-', company.lower()).strip('-'), company_key(company)]
+    values += sorted(company_keys(company) - {company_key(company)})
+    parsed = urlparse(website)
+    if parsed.scheme in ('http', 'https') and parsed.hostname and not parsed.username and not parsed.password:
+        label = db.registrable_domain(parsed.hostname).split('.')[0]
+        if label and re.fullmatch(r'[a-z0-9-]+', label):
+            values.append(label)
+    values += [flat + 'usa', flat + 'inc']
+    return list(dict.fromkeys(x for x in values if x))
+
+
+def _greenhouse_metadata(company, token, get):
+    url = f'https://boards-api.greenhouse.io/v1/boards/{token}'
+    response = _provider_response(get, url)
+    if response is None:
+        return None
+    try:
+        data = response.json()
+    except (ValueError, TypeError):
+        raise _ProbeStopped('indeterminate', 'Greenhouse metadata returned an unexpected format') from None
+    if not isinstance(data, dict) or not isinstance(data.get('name'), str) or not data['name'].strip():
+        raise _ProbeStopped('indeterminate', 'Greenhouse metadata returned an unexpected format')
+    if not _employer_matches(data['name'], company):
+        return None
+    return {'family': 'greenhouse', 'token': token, 'url': f'https://boards.greenhouse.io/{token}',
+            'verified_employer': data['name']}
+
+
+def guess_greenhouse(company: str, website: str = '', get=None, issues: list[str] | None = None) -> dict | None:
+    """Verify guessed Greenhouse metadata against the employer's exact identity.
+
+    Args:
+        company: Employer name, with explicitly verified aliases allowed.
+        website: Optional official website used to propose a board token.
+        get: Optional HTTP stand-in accepting one URL.
+        issues: Receives refusal or indeterminate explanations.
+
+    Returns:
+        Verified board metadata, or None when absent or provisional.
+    """
+    get = get or _PublicProbe().get
+    issues = issues if issues is not None else []
+    try:
+        for token in _board_candidates(company, website):
+            if board := _greenhouse_metadata(company, token, get):
+                return board
+    except _ProbeStopped as exc:
+        issues.append(str(exc))
     return None
 
+
+def _active_greenhouse(board, get):
+    response = _provider_response(get, f"https://boards-api.greenhouse.io/v1/boards/{board['token']}/jobs")
+    if response is None:
+        raise _ProbeStopped('indeterminate', 'Verified Greenhouse board has no readable public feed')
+    try:
+        data = response.json()
+    except (ValueError, TypeError):
+        raise _ProbeStopped('indeterminate', 'Greenhouse jobs returned an unexpected format') from None
+    jobs = data.get('jobs') if isinstance(data, dict) else None
+    if not isinstance(jobs, list) or any(not isinstance(job, dict) or not job.get('id')
+            or not isinstance(job.get('title'), str) or not job['title'].strip()
+            or not _posting_url(job.get('absolute_url')) for job in jobs):
+        raise _ProbeStopped('indeterminate', 'Greenhouse jobs returned an unexpected format')
+    # Company-hosted absolute_url values are legitimate. Identity comes from the
+    # verified metadata and exact API endpoint, not a guessed posting hostname.
+    return {**board, 'active': bool(jobs)}
+
+
+def _posting_url(value):
+    """Validate a public posting URL without assuming the ATS owns its hostname."""
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = urlparse(value)
+        _ = parsed.port  # Reject malformed/out-of-range ports.
+        return bool(parsed.scheme in ('http', 'https') and parsed.hostname
+                    and not parsed.username and not parsed.password)
+    except ValueError:
+        return False
+
+
+def _active_lever(company, token, get):
+    feed = _provider_response(get, f'https://api.lever.co/v0/postings/{token}?mode=json')
+    if feed is None:
+        return None
+    try:
+        jobs = feed.json()
+    except (ValueError, TypeError):
+        raise _ProbeStopped('indeterminate', 'Lever feed returned an unexpected format') from None
+    if not isinstance(jobs, list):
+        raise _ProbeStopped('indeterminate', 'Lever feed returned an unexpected format')
+    if not jobs:
+        return None
+    for job in jobs:
+        if (not isinstance(job, dict) or not job.get('id')
+                or not isinstance(job.get('text'), str) or not job['text'].strip()
+                or not _posting_url(job.get('hostedUrl'))):
+            raise _ProbeStopped('indeterminate', 'Lever feed returned an unexpected posting format')
+        hosted = urlparse(str(job.get('hostedUrl', '')))
+        if (hosted.scheme != 'https' or hosted.hostname != 'jobs.lever.co' or hosted.port not in (None, 443)
+                or hosted.username or hosted.password
+                or hosted.path.split('/')[1:2] != [token]):
+            return None
+    board_url = f'https://jobs.lever.co/{token}'
+    board = _provider_response(get, board_url)
+    if board is None:
+        raise _ProbeStopped('indeterminate', 'Active Lever feed has no readable employer board')
+    try:
+        titles = lh.fromstring(board.text).xpath('//title/text()')
+    except (ValueError, lh.etree.ParserError):
+        raise _ProbeStopped('indeterminate', 'Lever board returned an unexpected format') from None
+    if len(titles) != 1 or not _employer_matches(titles[0], company):
+        return None
+    return {'family': 'lever', 'token': token, 'url': board_url, 'active': True,
+            'verified_employer': titles[0]}
 
 
 def guess_lever(company: str, get=None, issues: list[str] | None = None) -> dict | None:
-    """Require an active public feed and the hosted board's exact employer name.
+    """Verify an active Lever feed and its hosted board's exact employer name.
 
-    Guesses cannot establish identity after transliterating a company name. Report
-    indeterminate requests separately so a temporary refusal never becomes a cached miss.
+    Args:
+        company: Employer name, with explicitly verified aliases allowed.
+        get: Optional HTTP stand-in accepting one URL.
+        issues: Receives refusal or indeterminate explanations.
+
+    Returns:
+        A verified active board, or None when absent or provisional.
     """
-    from jobagent.tools.jobqueue import employer_key
+    from jobagent.tools.referrals import company_key, company_keys
 
-    if not re.search(r"[a-z0-9]", company.lower()) or not company.isascii():
+    if not company.isascii() or not company_key(company):
         return None
+    get = get or _PublicProbe().get
     issues = issues if issues is not None else []
-    get = get or (lambda u: httpx.get(u, headers=UA, timeout=15, follow_redirects=True))
-    key = employer_key(company)
-    flat = lambda text: re.sub(r"[^a-z0-9]", "", employer_key(text))
-    candidates = dict.fromkeys([re.sub(r"[^a-z0-9]", "", company.lower()),
-                               re.sub(r"[^a-z0-9]+", "-", company.lower()).strip("-"),
-                               key.replace("-", ""), key])
-    for token in candidates:
-        if not token:
-            continue
-        feed_url = f"https://api.lever.co/v0/postings/{token}?mode=json"
-        board_url = f"https://jobs.lever.co/{token}"
-        try:
-            feed = get(feed_url)
-            if feed.status_code in (403, 429) or feed.status_code >= 500:
-                issues.append(f"Lever feed returned HTTP {feed.status_code}")
-                return None
-            if feed.status_code != 200:
-                continue
-            data = feed.json()
-            if not isinstance(data, list):
-                issues.append("Lever feed returned an unexpected format")
-                return None
-            if not data:
-                continue
-            final = urlparse(str(feed.url))
-            if (final.scheme != "https" or final.hostname != "api.lever.co" or
-                    final.username or final.password or final.path != f"/v0/postings/{token}"):
-                issues.append("Lever feed redirected away from its public board")
-                return None
-
-            def owned(job):
-                """True only for postings hosted on this exact employer's board."""
-                if not isinstance(job, dict):
-                    return False
-                u = urlparse(str(job.get("hostedUrl", "")))
-                return bool(job.get("id") and u.scheme == "https" and u.hostname == "jobs.lever.co" and
-                            not u.username and not u.password and u.path.split("/")[1:2] == [token])
-
-            if not all(owned(job) for job in data):
-                continue
-            board = get(board_url)
-            if board.status_code in (403, 429) or board.status_code >= 500:
-                issues.append(f"Lever board returned HTTP {board.status_code}")
-                return None
-            if board.status_code != 200:
-                continue
-            final = urlparse(str(board.url))
-            if (final.scheme != "https" or final.hostname != "jobs.lever.co" or final.username or
-                    final.password or final.path.rstrip("/") != "/" + token):
-                issues.append("Lever board redirected away from its public board")
-                return None
-            titles = lh.fromstring(board.text).xpath("//title/text()")
-            if len(titles) != 1 or flat(titles[0]) != flat(company):
-                continue
-            return {"family": "lever", "token": token, "url": board_url, "active": True}
-        except Exception as exc:
-            issues.append(f"Lever lookup failed ({type(exc).__name__})")
-            return None
+    tokens = list(dict.fromkeys([re.sub(r'[^a-z0-9]', '', company.lower()),
+                                re.sub(r'[^a-z0-9]+', '-', company.lower()).strip('-'),
+                                company_key(company), *sorted(company_keys(company))]))
+    try:
+        for token in tokens:
+            if board := _active_lever(company, token, get):
+                return board
+    except _ProbeStopped as exc:
+        issues.append(str(exc))
     return None
 
 
-def guess_active_board(company: str, website: str = "", issues: list[str] | None = None) -> dict | None:
-    """Prefer a verified active provider over an empty speculative Greenhouse board."""
+def guess_active_board(company: str, website: str = '', issues: list[str] | None = None, *,
+                       candidates=(), get=None, diagnostics: dict | None = None) -> dict | None:
+    """Find an employer-verified active board under one public-provider budget.
+
+    Args:
+        company: Exact employer name or an explicitly verified alias.
+        website: Optional official website used only to propose a token.
+        issues: Destination for provisional/refusal explanations.
+        candidates: Search-linked Greenhouse/Lever board dictionaries, checked first.
+        get: Optional HTTP stand-in accepting one URL.
+        diagnostics: Receives status, reason and the actual public request chain.
+
+    Returns:
+        A verified active board, a provisional/empty verified Greenhouse board,
+        or None. Any reported issue stops all remaining probes and root fallback.
+    """
     issues = issues if issues is not None else []
-    guessed = guess_greenhouse(company, website)
-    if guessed:
-        unknown = {**guessed, "active": None}
-        try:
-            response = httpx.get(f"https://boards-api.greenhouse.io/v1/boards/{guessed['token']}/jobs",
-                                 headers=UA, timeout=15, follow_redirects=True)
-            if response.status_code != 200:
-                issues.append(f"Greenhouse jobs returned HTTP {response.status_code}")
-                return unknown  # A refusal or failure does not establish an empty board.
-            payload = response.json()
-            jobs = payload.get("jobs") if isinstance(payload, dict) else None
-            if not isinstance(jobs, list):
-                issues.append("Greenhouse jobs returned an unexpected format")
-                return unknown
-            if jobs:
-                return {**guessed, "active": True}
-            guessed = {**guessed, "active": False}
-        except Exception as exc:
-            issues.append(f"Greenhouse jobs lookup failed ({type(exc).__name__})")
-            return unknown
-    return guess_lever(company, issues=issues) or guessed
+    diagnostics = diagnostics if diagnostics is not None else {}
+    probe = _PublicProbe(get)
+    diagnostics.update(status='absent', resolution_chain=probe.chain)
+    visited = set()
+    guessed = None
+    from jobagent.tools.referrals import company_key, company_keys
+
+    if not company.isascii() or not company_key(company):
+        return None
+    lever_tokens = list(dict.fromkeys([re.sub(r'[^a-z0-9]', '', company.lower()),
+                                      re.sub(r'[^a-z0-9]+', '-', company.lower()).strip('-'),
+                                      company_key(company), *sorted(company_keys(company))]))
+    proposed = [*candidates,
+                *({'family': 'greenhouse', 'token': token} for token in _board_candidates(company, website)),
+                *({'family': 'lever', 'token': token} for token in lever_tokens)]
+    try:
+        for candidate in proposed:
+            family, token = candidate.get('family'), candidate.get('token', '')
+            if family not in ('greenhouse', 'lever') or not re.fullmatch(r'[A-Za-z0-9_-]+', token):
+                continue
+            identity = (family, token)
+            if identity in visited:
+                continue
+            visited.add(identity)
+            if family == 'greenhouse':
+                metadata = _greenhouse_metadata(company, token, probe.get)
+                if not metadata:
+                    continue
+                guessed = {**metadata, 'active': None}
+                board = _active_greenhouse(metadata, probe.get)
+                guessed = board
+            else:
+                board = _active_lever(company, token, probe.get)
+            if board and board.get('active') is True:
+                diagnostics['status'] = 'verified'
+                return board
+    except _ProbeStopped as exc:
+        issues.append(str(exc))
+        diagnostics.update(status=exc.kind, reason=str(exc))
+    return guessed
 
 
 def _cache_path(company: str):
@@ -489,8 +674,15 @@ def cached(company: str) -> dict | None:
         # Older misses on UKG/KPMG predate their adapters. Refresh those unknown boards once.
         board=data.get('board') or {}
         version=data.get('resolver_version',0)
-        current=(version>=4 or bool(version>=3 and board) or bool(board and board.get('family')!='greenhouse'))
+        current=(version>=5 or bool(version>=3 and board) or bool(board and board.get('family')!='greenhouse'))
         current=current and ('active' not in board or board['active'] is True)
+        if board.get('family') in ('greenhouse', 'lever'):
+            verified = _employer_matches(board.get('verified_employer', ''), company)
+            source = data.get('original_careers_url') or data.get('url', '')
+            if version < 5 and not verified and not _owned_model_destination(source, company):
+                current = False
+            if version >= 5 and board.get('verified_employer') and not verified:
+                current = False
         if current and datetime.now(UTC) - datetime.fromisoformat(data["resolved_at"]) < TTL:
             return data
     except Exception:
@@ -517,27 +709,68 @@ def llm_pick(company: str, hits: list[dict]):
 
 
 def _owned_model_destination(url, company, website=None):
-    """A model-selected path mentioning the company does not prove site ownership."""
+    """Require an exact employer domain/token or a supplied official website domain."""
     from jobagent import db
-    from jobagent.tools.jobqueue import employer_key
-    p=urlparse(url)
-    if p.scheme not in ('http','https') or not p.hostname or p.username or p.password or AGGREGATORS.search(p.hostname):
+    from jobagent.tools.referrals import company_key, company_keys
+
+    p = urlparse(url)
+    if p.scheme not in ('http', 'https') or not p.hostname or p.username or p.password or AGGREGATORS.search(p.hostname):
         return False
-    brand=re.sub(r'[^a-z0-9]','',employer_key(company))
-    words=_words(company)-{'systems','solutions','services','technology','technologies','global','group'}
-    if board:=board_of(url):
-        token=re.sub(r'[^a-z0-9]','',board['token'].split('/')[0].lower())
-        return token==brand or token in words
-    domain=db.registrable_domain(p.hostname)
-    if website and domain==db.registrable_domain(urlparse(website).hostname or ''):
-        return True
-    stem=domain.split('.')[0].lower()
-    return stem==brand or stem in words or any(stem==word+suffix for word in words for suffix in ('jobs','careers'))
+    keys = company_keys(company)
+    if board := board_of(url):
+        return company_key(board['token'].split('/')[0]) in keys
+    domain = db.registrable_domain(p.hostname)
+    if website:
+        official = urlparse(website)
+        if (official.scheme in ('http', 'https') and official.hostname and not official.username and not official.password
+                and domain == db.registrable_domain(official.hostname)):
+            return True
+    literal = company.strip().casefold()
+    if re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+', literal):
+        return p.hostname == literal or p.hostname.endswith('.' + literal)
+    stem = domain.split('.')[0].lower()
+    generic = {'systems', 'solutions', 'services', 'technology', 'technologies', 'global', 'group'}
+    from jobagent.tools.jobqueue import employer_key
+    distinctive = set(employer_key(company).split('-')) - generic
+    # A sole distinctive brand such as "Example" in "Example Systems" may
+    # identify its domain. Never accept either word of "Pure Storage" alone.
+    domain_keys = keys | distinctive if len(distinctive) == 1 else keys
+    return any(company_key(stem) in (key, key + 'jobs', key + 'careers') for key in domain_keys if key)
+
+
+def _search_public_candidates(hits, company, website):
+    """Only probe search boards with plausible tokens or explicit employer titles."""
+    plausible = {re.sub(r'[^a-z0-9]', '', token.casefold()) for token in _board_candidates(company, website or '')}
+    candidates = []
+    for hit in hits:
+        board = board_of(hit.get('href', ''))
+        if not board or board['family'] not in ('greenhouse', 'lever'):
+            continue
+        token = re.sub(r'[^a-z0-9]', '', board['token'].casefold())
+        title = str(hit.get('title', '')).strip()
+        title = re.sub(r'(?i)^(?:careers|jobs|open roles|open positions)\s+(?:at|with)\s+', '', title)
+        title = re.sub(r'(?i)(?:\s+[|–—-]\s*|\s+)(?:careers|jobs|job openings|open roles|open positions)\s*$', '', title).strip()
+        if token in plausible or _employer_matches(title, company):
+            candidates.append(board)
+    return candidates
 
 
 def resolve(company: str, website: str | None = None, log=print, refresh: bool = False, search=None,
             pick_llm=llm_pick) -> dict:
-    """{'company', 'url', 'how', 'board', 'blocked', 'resolved_at'}; url is '' when nothing was found."""
+    """Resolve a public employer catalog before navigating marketing pages.
+
+    Args:
+        company: Employer name to resolve.
+        website: Optional official website used for ownership and footer lookup.
+        log: Progress-message callback.
+        refresh: Ignore an existing usable resolution cache.
+        search: Optional search-result provider.
+        pick_llm: Optional last-resort selector; its destination must pass ownership checks.
+
+    Returns:
+        Catalog URL, board identity, provenance and blocked/provisional state.
+        Resolution alone never establishes complete catalog enumeration.
+    """
     if not refresh and (c := cached(company)):
         return c
     if search is None:
@@ -546,16 +779,73 @@ def resolve(company: str, website: str | None = None, log=print, refresh: bool =
     if not hits:  # an empty answer is usually rate limiting: once more after a pause
         time.sleep(8)
         hits = search(f"{company} careers", 8)
-    found = pick_from_search(hits, company)
+    found = pick_from_search(hits, company, website)
     how = "search"
+    probe_issues: list[str] = []
+    probe_details: dict = {}
+    # A recognized official ATS search destination needs no marketing-root
+    # detour. Keep existing providers such as Ashby/Workday on their normal
+    # linked flow; Greenhouse/Lever can verify employer identity before entry.
+    linked_other = next((hit for hit in hits if
+                         (board := board_of(hit.get('href', '')))
+                         and board['family'] not in ('greenhouse', 'lever')
+                         and _owned_model_destination(hit.get('href', ''), company, website)), None)
+    public_guess = None
+    if linked_other:
+        # A directly matched provider namespace is already a catalog locator.
+        # Let listings.collect make the provider request; opening its HTML first
+        # is unnecessary and can encounter a separate marketing/browser check.
+        result = {'company': company, 'url': linked_other['href'],
+                  'original_careers_url': found['url'] if found else linked_other['href'],
+                  'how': 'search-linked ATS (matched namespace)', 'board': board_of(linked_other['href']),
+                  'blocked': False, 'resolver_version': 5, 'enumeration_complete': False,
+                  'resolution_chain': [{'kind': 'search_provider', 'url': linked_other['href']}],
+                  'resolved_at': datetime.now(UTC).isoformat(timespec='seconds')}
+        path = _cache_path(company)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result, indent=2))
+        return result
+    else:
+        candidates = _search_public_candidates(hits, company, website)
+        public_guess = guess_active_board(company, website or '', issues=probe_issues,
+                                          candidates=candidates, diagnostics=probe_details)
+        active = public_guess and public_guess.get('active') is True
+        if active or probe_issues or probe_details.get('status') in ('refused', 'indeterminate'):
+            root = found['url'] if found else website or ''
+            chain = ([{'kind': 'search', 'url': root}] if root else []) + probe_details.get('resolution_chain', [])
+            result = {'company': company, 'url': public_guess['url'] if public_guess else
+                      (root or next((entry['url'] for entry in chain), '')),
+                      'original_careers_url': root, 'how': 'public ATS (verified employer)' if active else 'public ATS (provisional)',
+                      'board': public_guess, 'blocked': not bool(active), 'resolver_version': 5,
+                      'resolution_status': probe_details.get('status', 'verified' if active else 'indeterminate'),
+                      'resolution_chain': chain, 'enumeration_complete': False,
+                      'resolved_at': datetime.now(UTC).isoformat(timespec='seconds')}
+            if not active:
+                result['reason'] = probe_details.get('reason') or '; '.join(probe_issues)
+            for issue in probe_issues:
+                log(f'careers: {company}: {issue}; provisional lookup will not be cached')
+            if active and not probe_issues:
+                path = _cache_path(company)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(result, indent=2))
+            return result
     if not found:
         site = website
         if not site:
             from jobagent.tools.research import find_website
             site = find_website(company)
+            if site and not _owned_model_destination(site, company):
+                log(f'careers: {company}: inferred website excluded; employer ownership is unverified')
+                site = None
         links: list[str] = []
         if site:
-            final, markup, status, _ = _get(site)
+            final, markup, status, refused = _get(site)
+            if refused or status in (401, 403, 429) or CHALLENGE.search(markup[:6000]):
+                return {'company': company, 'url': final or site, 'original_careers_url': site, 'how': 'footer',
+                        'board': None, 'blocked': True, 'reason': 'Official website refused careers discovery',
+                        'resolver_version': 5, 'enumeration_complete': False,
+                        'resolution_chain': [{'kind': 'website', 'url': site, 'final_url': final, 'status': status}],
+                        'resolved_at': datetime.now(UTC).isoformat(timespec='seconds')}
             links = footer_links(markup, final) if markup else []
             if not links:  # JavaScript-built footer
                 links = footer_links(_browser_html(site), site)
@@ -569,14 +859,13 @@ def resolve(company: str, website: str | None = None, log=print, refresh: bool =
                     log(f'careers: {company}: model-selected source rejected; company ownership is unverified')
                     return {'company':company,'url':pick.get('href',''),'how':'llm (rejected: ownership unverified)',
                             'board':None,'blocked':True,'reason':'model-selected careers source is not verified as company-owned',
-                            'resolver_version':4,'resolved_at':datetime.now(UTC).isoformat(timespec='seconds')}
+                            'resolver_version':5,'resolved_at':datetime.now(UTC).isoformat(timespec='seconds')}
                 found, how = {"url": pick["href"], "title": pick.get("title", "")}, "llm (flagged: check it)"
                 log(f"careers: {company}: chosen by the model, please check: {found['url']}")
         except Exception as e:
             log(f"careers: {company}: model pick failed ({type(e).__name__})")
-    result = {"company": company, "url": "", "how": "none", "board": None, "blocked": False, "resolver_version": 4,
+    result = {"company": company, "url": "", "how": "none", "board": None, "blocked": False, "resolver_version": 5,
               "resolved_at": datetime.now(UTC).isoformat(timespec="seconds")}
-    probe_issues: list[str] = []
     if found:
         final, markup, status, blocked = _get(found["url"])
         result.update(original_careers_url=found['url'], url=final if status and status < 400 else found['url'], how=how,
@@ -585,7 +874,7 @@ def resolve(company: str, website: str | None = None, log=print, refresh: bool =
         # new catalog traversal never triggers extra probes or alternate routes.
         board = board_of(final) or (scan_for_board(markup, final) if markup else None)
         refused = blocked or status in (401, 403, 429) or bool(CHALLENGE.search(markup[:6000]))
-        result.update(board=board, blocked=bool(refused and not board))
+        result.update(board=board, blocked=bool(refused))
         root_rendered = False
         if not board and not markup and not result['blocked']:
             # Preserve the existing empty-response JS fallback, but share its
@@ -593,19 +882,17 @@ def resolve(company: str, website: str | None = None, log=print, refresh: bool =
             root_rendered = True
             markup = _browser_html(found['url'])
             result['resolution_chain'].append({'kind': 'careers_render', 'url': found['url']})
-            result['board'] = scan_for_board(markup, final)
-            if not result['board'] and CHALLENGE.search(markup[:6000]):
+            if CHALLENGE.search(markup[:6000]):
                 result['blocked'] = True
+            else:
+                result['board'] = scan_for_board(markup, final)
         if not result['board'] and not result['blocked'] and 200 <= status < 400:
             followed = follow_official_catalog(markup, final, render_already_used=root_rendered)
             result.update(url=followed['url'], board=followed['board'], blocked=followed['blocked'],
                           resolution_chain=result['resolution_chain'] + followed['resolution_chain'][1:],
                           catalog_probe_complete=followed['catalog_probe_complete'])
-        if not result["board"] and not result['blocked']:
-            result["board"] = guess_active_board(company, website or found["url"], issues=probe_issues)
-            if result["board"] and result["board"].get("active") is True:
-                log(f"careers: {company}: active {result['board']['family']} board guessed from the company name; "
-                    "verified against its public postings and employer name")
+        if not result['board'] and not result['blocked']:
+            result['board'] = public_guess  # Never repeat provider probes after root navigation.
         if blocked and not result["board"]:
             log(f"careers: {company}: {found['url']} answered with a bot check or refusal; open it yourself")
     for issue in probe_issues:

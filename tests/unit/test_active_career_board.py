@@ -22,7 +22,7 @@ def isolated(tmp_path,monkeypatch):
 
 def lever_get(url):
     if url=='https://api.lever.co/v0/postings/acme?mode=json':
-        return Response(url,[{'id':'job-1234','hostedUrl':'https://jobs.lever.co/acme/job-1234'}])
+        return Response(url,[{'id':'job-1234','text':'Software Engineer','hostedUrl':'https://jobs.lever.co/acme/job-1234'}])
     if url=='https://jobs.lever.co/acme':return Response(url,text='<title>Acme Corporation</title>')
     return Response(url,status=404)
 
@@ -30,8 +30,8 @@ def lever_get(url):
 def test_empty_guessed_greenhouse_uses_active_lever_with_matching_board_title(monkeypatch):
     home='https://www.acme.test/careers'
     monkeypatch.setattr(C,'_get',lambda u:(u,'<h1>Careers</h1>',200,False))
-    monkeypatch.setattr(C,'guess_greenhouse',lambda *a:{'family':'greenhouse','token':'acme','url':'https://boards.greenhouse.io/acme'})
     def get(url,**kwargs):
+        if url=='https://boards-api.greenhouse.io/v1/boards/acme':return Response(url,{'name':'Acme'})
         if url=='https://boards-api.greenhouse.io/v1/boards/acme/jobs':return Response(url,{'jobs':[]})
         return lever_get(url)
     monkeypatch.setattr(C.httpx,'get',get)
@@ -82,11 +82,12 @@ def test_legacy_possible_guesses_refresh_but_known_boards_remain_cached(version,
 @pytest.mark.parametrize('failure', [429, 503, 'timeout', 'malformed'])
 def test_indeterminate_lever_probe_stops_and_is_not_cached(monkeypatch, failure):
     monkeypatch.setattr(C, '_get', lambda u: (u, '<h1>Careers</h1>', 200, False))
-    monkeypatch.setattr(C, 'guess_greenhouse', lambda *a: None)
     calls = []
     logs = []
     def get(url, **kwargs):
         calls.append(url)
+        if 'boards-api.greenhouse.io' in url:
+            return Response(url, status=404)
         if failure == 'timeout':
             raise TimeoutError('private URL should not be logged')
         return Response(url, data={} if failure == 'malformed' else None,
@@ -95,7 +96,7 @@ def test_indeterminate_lever_probe_stops_and_is_not_cached(monkeypatch, failure)
     got = C.resolve('Acme Corporation', search=lambda *a: [{'href': 'https://acme.test/careers'}],
                     pick_llm=None, log=logs.append)
     assert got['board'] is None
-    assert len(calls) == 1
+    assert len([url for url in calls if 'api.lever.co' in url]) == 1
     assert not C._cache_path('Acme Corporation').exists()
     assert any('will not be cached' in line for line in logs)
     assert not any('private URL' in line for line in logs)
@@ -108,17 +109,24 @@ def test_non_ascii_or_empty_company_identity_is_not_guessed(company):
     assert calls == []
 
 
-@pytest.mark.parametrize('jobs, status, expected', [([], 200, False), ([{'id': 1}], 200, True),
+@pytest.mark.parametrize('jobs, status, expected', [([], 200, False), ([{'id': 1, 'title': 'Engineer', 'absolute_url': 'https://acme.test/jobs/1'}], 200, True),
+                                                   ([{'id': 1}], 200, None),
                                                    ([], 503, None), (None, 200, None)])
 def test_greenhouse_activity_controls_fallback_and_cache(monkeypatch, jobs, status, expected):
-    guessed = {'family': 'greenhouse', 'token': 'acme', 'url': 'https://boards.greenhouse.io/acme'}
-    monkeypatch.setattr(C, 'guess_greenhouse', lambda *a: guessed)
-    monkeypatch.setattr(C, '_get', lambda u: (u, '<h1>Careers</h1>', 200, False))
-    monkeypatch.setattr(C.httpx, 'get', lambda url, **kw: Response(url, {'jobs': jobs}, status=status))
-    lever_calls = []
-    monkeypatch.setattr(C, 'guess_lever', lambda *a, **kw: lever_calls.append(a))
-    got = C.resolve('Acme', search=lambda *a: [{'href': 'https://acme.test/careers'}],
+    calls = []
+    roots = []
+    monkeypatch.setattr(C, '_get', lambda u: roots.append(u) or (u, '<h1>Careers</h1>', 200, False))
+    def get(url, **kwargs):
+        calls.append(url)
+        if url == 'https://boards-api.greenhouse.io/v1/boards/acme':
+            return Response(url, {'name': 'Acme'})
+        if url == 'https://boards-api.greenhouse.io/v1/boards/acme/jobs':
+            return Response(url, {'jobs': jobs}, status=status)
+        return Response(url, status=404)
+    monkeypatch.setattr(C.httpx, 'get', get)
+    got=C.resolve('Acme', search=lambda *a: [{'href': 'https://acme.test/careers'}],
                     pick_llm=None, log=lambda _: None)
     assert got['board']['active'] is expected
-    assert bool(lever_calls) is (expected is False)
+    assert any('api.lever.co' in url for url in calls) is (expected is False)
+    assert bool(roots) is (expected is False)
     assert C._cache_path('Acme').exists() is (expected is True)

@@ -14,7 +14,7 @@ def isolated_careers_unit_tests(monkeypatch):
         pytest.fail('Careers unit tests must stub every external lookup')
 
     monkeypatch.setattr(C.httpx, 'get', unexpected_network)
-    monkeypatch.setattr(C, 'guess_lever', lambda *a, **k: None)
+    monkeypatch.setattr(C, 'guess_active_board', lambda *a, **k: None)
     monkeypatch.setattr(research, '_search', unexpected_network)
     monkeypatch.setattr(C.time, 'sleep', lambda _: None)
 
@@ -95,7 +95,10 @@ def test_a_greenhouse_board_is_guessed_only_when_its_own_name_matches():
         def json(self):
             return {"name": self._n}
     boards = {"carvana": R(200, "Carvana"), "stripe": R(200, "Stripe Payments Ltd"), "delta": R(200, "Delta Dental")}
-    get = lambda u: boards.get(u.rsplit("/", 1)[-1], R(404))  # noqa: E731
+    def get(url):
+        response = boards.get(url.rsplit("/", 1)[-1], R(404))
+        response.url = url
+        return response
     assert C.guess_greenhouse("Carvana", "https://www.carvana.com", get)["token"] == "carvana"
     assert C.guess_greenhouse("Delta Air Lines", "https://www.delta.com", get) is None  # same token, another company
     assert C.guess_greenhouse("Nobody", "", get) is None

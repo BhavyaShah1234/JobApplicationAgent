@@ -139,7 +139,7 @@ def test_resolve_retains_root_and_chain_and_invalidates_old_no_board_cache(resol
     monkeypatch.setattr(C,'_browser_html',no_render)
     result=C.resolve('Example',search=lambda *args:[{'href':ROOT,'title':'Example careers'}],pick_llm=None,log=lambda _:None)
     assert result['original_careers_url']==ROOT and result['url']==CATALOG
-    assert result['board']['token']=='example' and result['resolver_version']==4
+    assert result['board']['token']=='example' and result['resolver_version']==5
     assert calls==[ROOT,CATALOG,DETAIL]
     assert C.cached('Example')['resolution_chain']==result['resolution_chain']
 
@@ -155,10 +155,16 @@ def test_dom_only_or_empty_catalog_is_not_cached_as_definitive(resolver_world,mo
 
 def test_refused_traversal_does_not_fall_back_to_board_guesses(resolver_world,monkeypatch):
     calls=[]
-    monkeypatch.setattr(C,'_get',fake_get({ROOT:ROOT_HTML,CATALOG:(CATALOG,'Denied',403,True)},calls))
-    monkeypatch.setattr(C,'guess_active_board',lambda *a,**k:pytest.fail('refusal must stop fallback probes'))
+    events=[]
+    pages=fake_get({ROOT:ROOT_HTML,CATALOG:(CATALOG,'Denied',403,True)},calls)
+    def get(url):
+        events.append(url)
+        return pages(url)
+    monkeypatch.setattr(C,'_get',get)
+    monkeypatch.setattr(C,'guess_active_board',lambda *a,**k:events.append('public_probe') or None)
     result=C.resolve('Example',search=lambda *args:[{'href':ROOT,'title':'Example careers'}],pick_llm=None,log=lambda _:None)
     assert result['blocked'] and calls==[ROOT,CATALOG]
+    assert events==['public_probe',ROOT,CATALOG]
 
 
 def test_existing_trusted_board_resolution_is_retained(resolver_world,monkeypatch):
@@ -167,6 +173,7 @@ def test_existing_trusted_board_resolution_is_retained(resolver_world,monkeypatc
     result=C.resolve('Example',search=lambda *args:[{'href':url,'title':'Example careers'}],pick_llm=None,log=lambda _:None)
     assert result['board']['family']=='lever'
     assert result['resolution_chain'][0]['url']==url
+    assert result['blocked'] and not C._cache_path('Example').exists()
 
 
 def test_legacy_empty_root_response_keeps_its_browser_board_fallback(resolver_world,monkeypatch):
