@@ -71,6 +71,74 @@ def test_mixed_boilerplate_and_tenure_retain_the_actual_technical_requirement(it
     assert [text for _,text,_ in T.jd_items(jd)]==[item]
 
 
+@pytest.mark.parametrize('qualification', [
+    'Microsoft, Cisco, and vSphere certifications or relevant training are a plus.',
+    'CCNA certification is preferred.', 'AWS Certified Solutions Architect is a plus.',
+])
+def test_personal_credentials_are_not_required_past_accomplishments(qualification):
+    jd=JobDescription(title='Engineer',company='Acme',preferred_qualifications=[qualification],technical_skills=['Cisco'])
+    before=jd.model_dump_json()
+    assert T.jd_items(jd)==[] and jd.model_dump_json()==before
+
+
+@pytest.mark.parametrize('qualification', [
+    'Experience supporting certification audits using Python.',
+    'Knowledge of ISO 13485 certification processes.',
+    'Experience with TLS certificates.',
+    'Experience with Microsoft-certified systems.',
+])
+def test_technical_certification_work_remains_eligible(qualification):
+    jd=JobDescription(title='Engineer',company='Acme',preferred_qualifications=[qualification])
+    assert [text for _,text,_ in T.jd_items(jd)]==[qualification]
+
+
+@pytest.mark.parametrize('claim', [
+    'Automated SCCM deployments, reducing time by 30% and earning Microsoft certification.',
+    'Maintained Cisco and Fortinet networks, achieving 99.9% uptime with CCNA training.',
+    'Managed 200+ devices via Apple JAMF, completing vSphere certification.',
+])
+def test_explicit_credential_claims_require_a_positive_owner_source(claim):
+    assert T.unsupported_credentials('The candidate knows Cisco, Microsoft and vSphere.',claim)
+    assert T.unsupported_credentials('% '+claim+'\n\\begin{document}No qualifications.\\end{document}',claim)
+    assert not T.unsupported_credentials(claim,claim)
+
+
+@pytest.mark.parametrize('claim', [
+    'Completed model training with PyTorch, reducing prediction errors by 20%.',
+    'Completed ISO certification audits, resolving all quality findings.',
+    'Obtained TLS certificates to secure the Python API.',
+    'Delivered Microsoft training to staff, reducing support requests.',
+])
+def test_training_and_certification_work_is_not_personal_possession(claim):
+    assert not T.unsupported_credentials('',claim)
+
+
+@pytest.mark.parametrize('source', [
+    'Never earned Microsoft certification.',
+    'Helped a colleague earn Microsoft certification.',
+    'Microsoft certification is preferred.',
+])
+def test_negative_third_party_and_posting_mentions_do_not_establish_a_credential(source):
+    assert T.unsupported_credentials(source,'Earned Microsoft certification.')
+
+
+def test_credential_errors_reach_the_hard_gate_even_when_semantic_review_misses_them(tmp_path,monkeypatch):
+    ctx=context(tmp_path);f=current()
+    f.roles[0].bullets[1].text='Automated SCCM deployments, reducing time by 30% and earning Microsoft certification.'
+    assert any('unsupported formal qualification' in issue for issue in T.quality(ctx['r'],ctx['jd'],f))
+    monkeypatch.setattr(M.layout,'check',lambda _:M.layout.Layout(pages=1,free_pt=0))
+    assert any('unsupported formal qualification' in issue for issue in M.hard_issues(ctx,f))
+
+
+def test_letter_cannot_claim_another_credential_when_resume_has_a_different_one():
+    letter=C.Letter(salutation='Dear Team',paragraphs=[
+        C.Paragraph(text='I completed vSphere certification.',evidence=[]),
+        C.Paragraph(text='I build Python systems.',evidence=[]),C.Paragraph(text='Thank you for your consideration.',evidence=[])],closing='Sincerely')
+    issues=C.consistency(letter,'Earned Microsoft certification. Built Python systems.',
+                         JobDescription(title='Engineer',company='Acme'),'')
+    assert any('unsupported formal qualification' in issue for issue in issues)
+
+
 def current():
     return T.Filled(summary='Data Engineer building Python services and reliable automated data pipelines.',
         roles=[T.FillRole(role=0,bullets=[

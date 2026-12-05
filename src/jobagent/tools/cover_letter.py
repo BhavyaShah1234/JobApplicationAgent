@@ -156,7 +156,10 @@ def consistency(letter: Letter, resume: str, jd: JobDescription, company_md: str
     context_figures = resume_figures | NC.metric_tokens(to_plain("\n".join([company_md, jd.model_dump_json()])))   # what the company and posting say
     from .letter_attribution import paragraph_metric_issues
     issues = paragraph_metric_issues(letter, source_bank) if source_bank is not None else []
+    from .tailor import unsupported_credentials
     for k, p in enumerate(letter.paragraphs, 1):
+        issues += [f'paragraph {k}: unsupported formal qualification "{value}" is not established by the resume'
+                   for value in unsupported_credentials(resume, p.text)]
         if not re.search(r"(?i)\b(?:certifications?|certificates?|certified)\b", resume) and re.search(
                 r"(?i)\bmy\s+(?:(?:background|skills|qualifications|experience|knowledge|expertise|education|training)"
                 r"\s*(?:,\s*(?:and\s+)?|and\s+|&\s+))*certifications?\b|"

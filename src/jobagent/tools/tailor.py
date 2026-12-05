@@ -429,8 +429,10 @@ WORK_DRAFT_POLICY = (
     "be listed in that same bullet's estimated metadata for candidate confirmation. Metadata is the review trail, "
     "not the only place where the estimate may appear. These draft figures need not occur in the original bullets. "
     "This is drafting permission, not independent "
-    "historical verification or submission approval. It does not permit inventing employers, job titles, dates "
-    "or credentials, or moving another employer's accomplishments. This permission does not establish numerical "
+    "historical verification or submission approval. It does not permit inventing employers, job titles, dates, "
+    "worksites, credentials or completed formal training, or moving another employer's accomplishments. "
+    "Knowing a tool does not establish holding its certification or completing its named training. "
+    "This permission does not establish numerical "
     "repository results: Projects still require their own repository sources. Cover letters must reuse the "
     "final resume's claims and metrics rather than invent new ones. Permission to estimate never allows a metric "
     "to move the wrong way: lower latency, response time, error rate, downtime or cost, and higher throughput, "
@@ -610,6 +612,28 @@ def non_achievement_requirement(text: str) -> bool:
         r'experience(?:\s+(?:is\s+)?(?:preferred|required))?', low))
 
 
+def credential_qualification(text: str) -> bool:
+    """Separate personal certification preferences from technical certification work.
+
+    Args:
+        text: An original basic or preferred qualification, never a work duty.
+
+    Returns:
+        Whether the qualification asks for a credential rather than work to
+        describe. Engineering certification processes and audits stay eligible.
+    """
+    if not re.search(r'(?i)\b(?:certifications?|certificates?|certified)\b', text):
+        return False
+    if re.search(r'(?i)\b(?:support|lead|conduct|validate|test|audit|develop|implement|design|manage)\w*\b', text):
+        return False
+    if re.search(r'(?i)\b(?:knowledge|understanding|familiarity)\s+(?:of|with)\b|'
+                 r'\bcertification\s+(?:processes?|frameworks?|systems?|audits?|testing|standards?)\b|'
+                 r'\b(?:SSL|TLS|X\.509|client|server|device|digital|code.signing)\s+certificates?\b|'
+                 r'\bcertified\s+(?:systems?|devices?|hardware|software|products?|components?)\b', text):
+        return False
+    return True
+
+
 def jd_items(jd: JobDescription) -> list[tuple[str, str, str]]:
     """Return required experience coverage under the existing all-preferred writing policy.
 
@@ -626,7 +650,7 @@ def jd_items(jd: JobDescription) -> list[tuple[str, str, str]]:
             q = _YEARS.sub("", q.lstrip("-• ").strip())
             # a preferred qualification is bullet material even without a tool in it ("consumer goods / supply
             # chain experience"); a basic one only when technical (the rest are traits the summary carries)
-            if q and not NON_SKILL.search(q) and not NOT_BULLET.search(q) and not working_condition(q) and not non_achievement_requirement(q) and not non_experience_category(q) and (kind == "preferred" or is_technical(q, jd)):
+            if q and not NON_SKILL.search(q) and not NOT_BULLET.search(q) and not working_condition(q) and not non_achievement_requirement(q) and not credential_qualification(q) and not non_experience_category(q) and (kind == "preferred" or is_technical(q, jd)):
                 items.append((kind, q[0].upper() + q[1:], "REQUIRED"))
     return items
 
@@ -1084,6 +1108,61 @@ def moved_from(r: Resume, role: int, text: str) -> int | None:
 from jobagent.tools import metric_direction as MD
 
 
+_FORMAL_STATUS = re.compile(
+    r'(?i)\b(?:earn(?:ed|ing|s)?|obtain(?:ed|ing|s)?|complet(?:ed|ing|es?)|achiev(?:ed|ing|es?)|'
+    r'hold(?:s|ing)?|held|possess(?:es|ed|ing)?|receiv(?:ed|ing|es?)|attain(?:ed|ing|s)?)\s+'
+    r'(?P<credential>(?:[\w+#./-]+\s+){0,6}(?:certificat(?:ion|e)s?|credentials?|formal training))\b'
+    r'(?!\s+(?:audits?|tests?|testing|reviews?|process(?:es)?|projects?|checks?|assessments?|records?|requests?|authentication)\b)')
+_NAMED_TRAINING = re.compile(
+    r'(?i:\b(?:with|through|via|completed|completing)\s+)'
+    r'(?P<credential>[A-Z][A-Z0-9-]{2,}(?:\s+[A-Z][\w.-]*){0,3}\s+(?i:training))\b')
+
+
+def _formal_status_claims(text: str) -> list[str]:
+    """Extract affirmative credential-possession and named qualification claims.
+
+    Args:
+        text: Source or generated candidate prose, possibly LaTeX.
+
+    Returns:
+        Named formal status phrases, excluding comments, negation, future
+        plans and assistance with another person's qualification. Ordinary
+        model training and conducting certification audits are not possession.
+    """
+    latex = r'\begin{' in text or r'\resumeItem' in text
+    plain = to_plain(re.sub(r'(?<!\\)%[^\n]*', '', text) if latex else text)
+    found = []
+    for pattern in (_FORMAL_STATUS, _NAMED_TRAINING):
+        for match in pattern.finditer(plain):
+            prefix = re.split(r'[.!?;\n]', plain[max(0, match.start()-90):match.start()])[-1]
+            if re.search(r'(?i)\b(?:no|not|never|without|will|would|may|might|plan\w*|pursu\w*|'
+                         r'colleagues?|teammates?|students?|clients?|other engineers?)\b', prefix):
+                continue
+            name = re.sub(r'(?i)^(?:a|an|the|my|our)\s+', '', match['credential']).strip()
+            if re.search(r'(?i)\b(?:SSL|TLS|X\.509|client|server|device|digital|code.signing)\s+certificates?\b', name):
+                continue
+            found.append(name)
+    return list(dict.fromkeys(found))
+
+
+def unsupported_credentials(source: str, text: str) -> list[str]:
+    """Find affirmative formal-status claims not recorded in candidate source prose.
+
+    Args:
+        source: Owner resume for generation, or validated resume for a letter.
+        text: Proposed generated prose to check.
+
+    Returns:
+        Credential/training phrases requiring removal or a real owner source.
+        A JD mention or possession of the technical skill is never evidence.
+        This check covers explicit possession/completion forms; semantic review
+        remains responsible for other formulations.
+    """
+    key = lambda value: re.sub(r'\W+', '', value.casefold())
+    known = {key(value) for value in _formal_status_claims(source)}
+    return [value for value in _formal_status_claims(text) if key(value) not in known]
+
+
 def quality(r: Resume, jd: JobDescription, f: Filled) -> list[str]:
     """Bullets the user would reject: academic/unpaid wording, no technology named, no result stated."""
     tech = {t.lower() for t in jd.technical_skills}
@@ -1097,10 +1176,18 @@ def quality(r: Resume, jd: JobDescription, f: Filled) -> list[str]:
     # (for example a product which also happens to name the hiring company).
     identities = {word.casefold() for name in [jd.company] + [role.company for role in r.roles]
                   for word in re.findall(r'[A-Za-z][\w+#.-]*', name or '')}
-    out, no_result = [], []
+    owner_source = getattr(r, 'tex', '') or ''
+    out = [f'the summary claims unsupported formal qualification "{value}"; remove it or use only the owner resume source'
+           for value in unsupported_credentials(owner_source, f.summary)]
+    for line in f.skills:
+        out += [f'skills line {line.category!r} claims unsupported formal qualification "{value}"; remove the status claim'
+                for value in unsupported_credentials(owner_source, ', '.join(line.render()))]
+    no_result = []
     for e in f.roles:
         for k, b in enumerate(e.bullets):
             where = f"role_{e.role} bullet {k + 1} (\"{b.text}\")"
+            out += [f'{where} claims unsupported formal qualification "{value}"; remove it or use only the owner resume source'
+                    for value in unsupported_credentials(owner_source, b.text)]
             if not is_verbatim(r, e.role, b) and len(b.text) > BULLET_MAX:      # F18: an `original` index does not exempt new text
                 out.append(f"{where} is {len(b.text)} characters; new or changed text may have at most {BULLET_MAX} "
                            f"(aim for {BULLET_TARGET}); only a bullet identical to its template original is exempt")
