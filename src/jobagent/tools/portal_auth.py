@@ -12,6 +12,7 @@ Platforms: Workday (per-employer tenants, e.g. adobe.wd5.myworkdayjobs.com). Oth
 """
 
 import re
+import hashlib
 import secrets
 import string
 from functools import wraps
@@ -453,7 +454,8 @@ def _authentication_admission(fn):
         from contextlib import nullcontext
         from jobagent.execution.context import current
         scope = current()
-        resource = scope.resource('authentication:' + email.casefold()) if scope else nullcontext()
+        identity = hashlib.sha256(email.strip().casefold().encode()).hexdigest() if scope else None
+        resource = scope.resource('authentication:' + identity) if scope else nullcontext()
         with resource:
             return fn(page, url, vault, inbox, hitl, email, *args, **kwargs)
     return wrapped

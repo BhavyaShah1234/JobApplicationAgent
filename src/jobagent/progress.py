@@ -79,6 +79,16 @@ def job_command(stage):
                         raise ManagedContextError('Managed application has no bound account host')
                     account = scope.resource('account:' + host.casefold(), retain_until_stopped=True)
                 with lease(get_settings().state_dir), execution(**details), account:
+                    if scope is not None and stage == 'apply':
+                        # Both full-pipeline workers and dedicated apply workers
+                        # cross this boundary before authentication or form I/O.
+                        # A failed run must retain remote reconciliation duties.
+                        from jobagent.execution import store
+                        conn = scope.connect()
+                        try:
+                            store.mark_application_entered(conn, scope.attempt_id, scope.token)
+                        finally:
+                            conn.close()
                     progress(log, stage, 'running')
                     try:
                         result = fn(*args, **kwargs)
