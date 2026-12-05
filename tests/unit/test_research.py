@@ -28,6 +28,7 @@ def test_find_website_skips_aggregators(monkeypatch):
 
 def test_find_website_none_when_no_name_match(monkeypatch):
     monkeypatch.setattr(r, "_search", lambda q, n=8: [{"href": "https://www.unrelated-bakery.com/"}])
+    monkeypatch.setattr(r.httpx, "get", lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
     assert r.find_website("DOWL") is None
 
 
@@ -76,8 +77,14 @@ def test_about_pages_accept_other_official_domains(monkeypatch):
             {"href": "https://www.amazon.jobs/en/jobs/1", "title": "Jobs"},
             {"href": "https://www.aboutamazon.com/news/company-news", "title": "Company news"}]
     monkeypatch.setattr(r, "_search", lambda q, n=8: hits)
-    assert r.about_pages("Amazon", "https://www.amazon.com") == ["https://www.aboutamazon.com/about-us",
-                                                                 "https://www.aboutamazon.com/news/company-news"]
+    proof = {'kind': 'organization_same_as', 'name': 'Amazon',
+             'organization_url': 'https://www.amazon.com',
+             'source_url': 'https://www.amazon.com/about',
+             'target_url': 'https://www.aboutamazon.com/about-us',
+             'document_sha256': '1' * 64}
+    assert r.about_pages("Amazon", "https://www.amazon.com") == []
+    assert r.about_pages("Amazon", "https://www.amazon.com", verified_domains={'aboutamazon.com': proof}) == [
+        "https://www.aboutamazon.com/about-us", "https://www.aboutamazon.com/news/company-news"]
 
 
 def test_fetch_falls_back_to_browser_when_text_is_thin(monkeypatch):
@@ -152,9 +159,13 @@ def test_failed_refresh_preserves_the_last_good_profile_and_skips_model_work(tmp
 
 
 def test_a_profile_omitting_all_official_citations_is_not_published(tmp_path,monkeypatch):
+    import hashlib
     path=_research_profile_fixture(tmp_path,monkeypatch)
     monkeypatch.setattr(r,'gather_sources',lambda *a:('https://acme.example',[
-        {'kind':'wikipedia','url':'https://example.org','text':'Builds software and development tools.'},
+        {'kind':'wikipedia','url':'https://example.org','text':'Acme builds software and development tools.',
+         'identity': {'version': r.RESEARCH_IDENTITY_VERSION, 'company_keys': ['acme'],
+                      'via': 'named_third_party', 'source_url': 'https://example.org',
+                      'text_sha256': hashlib.sha256(b'Acme builds software and development tools.').hexdigest()}},
         {'kind':'official','url':'https://acme.example/about','text':'We build software and development tools.'}]))
     with pytest.raises(RuntimeError,match='did not cite'):r.research('Acme')
     assert not path.exists() and not path.with_suffix('.md').exists()

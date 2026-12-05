@@ -41,6 +41,34 @@ def test_jargon_resolves_to_the_profiles_headquarters_or_named_site(tmp_path, mo
     assert jd["locations_resolved"] == got
 
 
+def test_headquarters_lookup_is_job_scoped_and_preserves_research_pair(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from jobagent.tools import research
+
+    settings = SimpleNamespace(state_dir=tmp_path)
+    monkeypatch.setattr(places, 'get_settings', lambda: settings)
+    monkeypatch.setattr(research, 'get_settings', lambda: settings)
+    profile = research.CompanyProfile(name='Acme', website='https://acme.example',
+        what_they_do=[research.Claim(text='Builds software', sources=[1])],
+        sources={1: {'kind': 'official', 'url': 'https://acme.example/about'}},
+        researched_at=datetime.now(UTC).isoformat())
+    path = tmp_path / 'companies' / 'acme.json'
+    path.parent.mkdir()
+    path.write_text(profile.model_dump_json())
+    path.with_suffix('.md').write_text(research.render_md(profile))
+    before = (path.read_bytes(), path.with_suffix('.md').read_bytes())
+    monkeypatch.setattr(places, 'lookup_headquarters', lambda *a, **k: {
+        'city': 'Austin', 'state': 'Texas', 'country': 'United States',
+        'sources': ['https://acme.example/locations']})
+    jd = {'company': 'Acme', 'locations': ['Corporate Headquarters']}
+    got = places.resolve(jd, 'acme', log=lambda _: None)
+    assert got[0]['city'] == 'Austin'
+    assert 'https://acme.example/locations' in got[0]['how']
+    assert (path.read_bytes(), path.with_suffix('.md').read_bytes()) == before
+    assert research.validated_cached_markdown('Acme') == before[1].decode()
+
+
 def test_a_cached_posting_gets_its_folder_back(tmp_path, monkeypatch):
     from jobagent import db
     from jobagent.tools import scrape as S

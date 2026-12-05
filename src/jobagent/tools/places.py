@@ -3,8 +3,9 @@ the city, state and country it means, from the company's research profile (step 
 
 `resolve(jd, company_slug)` adds `locations_resolved` to the job: one entry per location as written, with the city,
 state and country, and how it was found (written in the posting / the company's headquarters / a named site / a
-cited lookup). A profile that doesn't know its headquarters yet gets it from a web search, kept in the profile with
-its sources. A location nothing resolves is kept as written and marked unresolved.
+cited lookup). A missing headquarters can be looked up for the posting, retaining
+the source URLs in its derived location. This does not rewrite authoritative
+company research. A location nothing resolves is kept as written and marked unresolved.
 """
 
 import json
@@ -85,7 +86,7 @@ def _profile(company_slug: str) -> tuple[Path, dict]:
 
 def resolve(jd: dict, company_slug: str, log=print) -> list[dict]:
     """Each of the job's locations as a place (see the module doc); also stored in jd['locations_resolved']."""
-    path, profile = _profile(company_slug)
+    _, profile = _profile(company_slug)
     company = jd.get("company") or profile.get("name") or company_slug
     out = []
     for text in jd.get("locations") or []:
@@ -101,10 +102,9 @@ def resolve(jd: dict, company_slug: str, log=print) -> list[dict]:
             else:
                 found = lookup_headquarters(company, log)
                 if found:
-                    if path.exists():  # kept in the profile for the next job at this company
-                        profile["headquarters"] = {"name": "", "city": found["city"], "state": found["state"],
-                                                   "country": found["country"], "sources": [], "urls": found["sources"]}
-                        path.write_text(json.dumps(profile, indent=2))
+                    # The lookup is derived job metadata, not a cited company
+                    # research update. Rewriting only JSON here previously left
+                    # its Markdown partner inconsistent and an uncited HQ claim.
                     place = {"city": found["city"], "state": found["state"], "country": found["country"],
                              "how": "the company's headquarters (web: " + ", ".join(found["sources"][:2]) + ")"}
         if place is None and US.search(text) and not JARGON.search(text):
