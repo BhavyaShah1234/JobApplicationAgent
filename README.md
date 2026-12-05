@@ -34,8 +34,8 @@ active opening may finish when a company is paused.
 
 The [complete Step 31 plan, including the owner’s corrected four-mode Mermaid
 diagram](docs/steps/31-async-execution.md) defines Single, Multi-container,
-Multi-phase and Hybrid. **Single remains the default. The three additional modes
-are not implemented or ready for use.** The Single-mode functional queue
+Multi-phase and Hybrid. **Single remains the production default. The three additional modes
+have a source implementation under private validation; they are not released.** The Single-mode functional queue
 prerequisite has passed: four CSVs (1+2+3+4 companies), ten stable company IDs,
 34 automatically enqueued matches plus two explicit posting inputs, duplicate
 merging/deferred refresh, protected history and restart. Zoox and MongoDB reached
@@ -51,8 +51,73 @@ Proof scopes are separate: 417 focused backend checks, 146 frontend checks,
 docstring audit. These are not a full-release green claim. Production remains
 unchanged. Subsequent mode
 acceptance includes both worker backends, dashboard controls, replay benchmarks
-and 40 unsubmitted attempts across ten real postings. Read the plan before using
-any proposed execution flags; they are design interfaces, not released commands.
+and 40 unsubmitted attempts across ten real postings. The [execution guide](docs/execution.md)
+documents the implemented host-supervisor commands and their validation gate.
+
+Each Hybrid edge below is an eligible handoff. It does not broadcast one opening
+to multiple workers: one durable owner claims each phase.
+
+```mermaid
+flowchart TD
+    subgraph SINGLE["Single mode"]
+        A[Opening]
+        B[Job agent]
+        C[Filled Application]
+        A --> B --> C
+    end
+    subgraph MULTICONTAINER["Multi-container mode"]
+        D[Opening]
+        E[Opening]
+        F[Job agent]
+        G[Job agent]
+        H[Filled Application]
+        I[Filled Application]
+        D --> F --> H
+        E --> G --> I
+    end
+    subgraph MULTIPHASE["Multi-phase mode"]
+        J[Opening]
+        K[Opening]
+        L[Scraper]
+        M[Generator]
+        N[Filler]
+        O[Filled Application]
+        P[Filled Application]
+        L --> M --> N
+        J --> L
+        N --> O
+        K --> L
+        N --> P
+    end
+    subgraph HYBRID["Hybrid mode"]
+        Q[Opening]
+        R[Opening]
+        S[Scraper]
+        T[Scraper]
+        U[Generator]
+        V[Generator]
+        W[Filler]
+        X[Filler]
+        Y[Filled Application]
+        Z[Filled Application]
+        S --> U
+        U --> W
+        S --> V
+        V --> W
+        T --> U
+        T --> V
+        U --> X
+        V --> X
+        Q --> S
+        R --> S
+        Q --> T
+        R --> T
+        W --> Y
+        X --> Y
+        W --> Z
+        X --> Z
+    end
+```
 
 ## Contents
 1. [How it works](#how-it-works) · 2. [Install](#install) · 3. [Your files](#your-files-what-is-mounted) · 4. [Models and VPN](#models-and-vpn)

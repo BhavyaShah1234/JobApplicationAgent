@@ -1,6 +1,6 @@
 # Step 31: company/opening queues and asynchronous execution
 
-**Approved design; Single-mode functional queue prerequisite passed; concurrent-mode implementation is next.** This document records the owner's
+**Approved design; Single-mode functional queue prerequisite passed; concurrent-mode source implementation is undergoing integrated validation.** This document records the owner's
 latest plan: CSV files are temporary import inputs, never a third queue. The
 company/opening prerequisite must pass Single-mode acceptance before implementation
 of the three additional execution modes begins.
@@ -13,9 +13,9 @@ integration snapshot passed **351 tests in 719.27 s**. That frontend snapshot pa
 queue controls; its process launch was a labelled stand-in, with native CLI child
 dispatch covered separately by the backend tests. These scopes are not a full
 release suite or live portal acceptance. Installed discovery checks passed 104
-tests from revision `77326c7` without host source overlays. Live ten-company
-acceptance and two review-stage applications remain pending.
-Multi-container, Multi-phase and Hybrid are **not implemented or ready for use**.
+tests from revision `77326c7` without host source overlays. The current-image functional acceptance and its separate company-coverage gaps
+are recorded below.
+Multi-container, Multi-phase and Hybrid are **not released or accepted for production**.
 Do not infer readiness from the diagram or planned flags below.
 
 ### Live prerequisite counterevidence (5 December)
@@ -331,18 +331,25 @@ without containers. Hybrid can hand work across groups. Multi-phase and Hybrid
 share the same phase scheduler; Hybrid scales its pools, not a separate engine.
 Single stays the production default and all other modes remain opt-in.
 
-Planned CLI options (not currently ready commands):
+Implemented CLI interface for private validation builds (installed/live acceptance is still pending):
 
 ```text
---execution-mode single|multi-container|multi-phase|hybrid
---worker-backend container|process
---replicas N
---llm-concurrency N
+jobagent execution serve --image sha256:... --native-release /private/release.json --validation
+jobagent execution start --mode hybrid --backend container --replicas 2 --all-queued --through apply --limit 5
+jobagent execution status
+jobagent execution control EXECUTION_ID pause|resume|drain|cancel
 ```
 
 Single and Multi-phase require one replica; Multi-container defaults to two
 end-to-end agents and Hybrid defaults to two phase groups. Reject incompatible
 options and capture effective configuration in each execution.
+
+The web server records typed requests and revision-bound commands; it does not
+launch runtimes or mount a Docker socket. The host supervisor actuates them.
+Global managed limits are fixed initially at two model requests, two browser
+sessions, one compiler and 8 GiB of enclosing kernel memory limits, while admission
+preserves 4 GiB of available host memory. Resource waits and unavailable counters
+must remain visible. See [execution operations](../execution.md).
 
 Use one durable coordinator over reusable existing stage implementations:
 preparation (JD/company research/eligibility), documents (resume/letter/compile/
