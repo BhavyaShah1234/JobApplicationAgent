@@ -139,6 +139,30 @@ def test_letter_cannot_claim_another_credential_when_resume_has_a_different_one(
     assert any('unsupported formal qualification' in issue for issue in issues)
 
 
+@pytest.mark.parametrize('text', [
+    'Provided service desk support for Horsens site using Jira.',
+    'Maintained the office in Horsens using Cisco monitoring.',
+    'Supported the Horsens facility using Active Directory.',
+])
+def test_target_worksite_is_not_a_source_fact_for_a_past_role(text):
+    r=NS(roles=[NS(header='Engineer at Acme, Tempe, Arizona',bullets=['Built Python services.']),
+                NS(header='Engineer at Other Company, Horsens',bullets=['Supported Cisco.'])])
+    jd=JobDescription(title='Engineer',company='Target',locations=['Horsens, DK, DK'])
+    assert T.unsupported_worksites(r,jd,0,text), 'Another role cannot establish this role\'s worksite'
+    assert not T.unsupported_worksites(r,jd,1,text)
+
+
+def test_transferable_work_and_target_headline_remain_allowed(tmp_path,monkeypatch):
+    ctx=context(tmp_path);ctx['jd'].locations=['Horsens, DK, DK'];f=current()
+    assert not T.unsupported_worksites(ctx['r'],ctx['jd'],0,'Provided service desk support using Jira.')
+    f.roles[0].bullets[0].text='Provided service desk support for Horsens site using Jira, resolving 50 incidents weekly.'
+    monkeypatch.setattr(M.layout,'check',lambda _:M.layout.Layout(pages=1,free_pt=0))
+    assert any('target posting worksite' in issue for issue in M.hard_issues(ctx,f))
+    f.roles[0].bullets[0].text='Provided service desk support using Jira, resolving 50 incidents weekly.'
+    f.summary='Data Engineer, Horsens with experience building reliable Python services.'
+    assert not any('target posting worksite' in issue for issue in T.quality(ctx['r'],ctx['jd'],f))
+
+
 def current():
     return T.Filled(summary='Data Engineer building Python services and reliable automated data pipelines.',
         roles=[T.FillRole(role=0,bullets=[

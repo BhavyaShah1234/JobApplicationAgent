@@ -1163,6 +1163,35 @@ def unsupported_credentials(source: str, text: str) -> list[str]:
     return [value for value in _formal_status_claims(text) if key(value) not in known]
 
 
+def unsupported_worksites(r: Resume, jd: JobDescription, role: int, text: str) -> list[str]:
+    """Find target-posting worksites copied into an unsupported previous role.
+
+    Args:
+        r: Owner source resume, including each role's original heading/bullets.
+        jd: Posting whose location is data about the target job, not the owner.
+        role: Previous-role index of the proposed accomplishment.
+        text: Generated Experience bullet, never the target headline/recipient.
+
+    Returns:
+        Explicit site/office/facility references absent from that role's source.
+        This does not geocode locations or infer residence from a postal address.
+    """
+    original = r.roles[role] if 0 <= role < len(r.roles) else None
+    source = to_plain(' '.join([getattr(original, 'header', ''), *getattr(original, 'bullets', [])]))
+    out = []
+    for location in jd.locations:
+        place = location.split(',', 1)[0].strip()
+        if len(place) < 3 or place.casefold() in {'remote', 'hybrid', 'onsite', 'on-site', 'united states', 'usa'}:
+            continue
+        city = re.escape(place)
+        if re.search(r'(?<!\w)' + city + r'(?!\w)', source, re.I):
+            continue
+        for match in re.finditer(r'(?<!\w)' + city + r"(?:['’]s)?\s+(?:site|office|facility|plant|campus)\b|"
+                                 r'\b(?:site|office|facility|plant|campus)\s+(?:located\s+)?in\s+' + city + r'(?!\w)', text, re.I):
+            out.append(match.group())
+    return list(dict.fromkeys(out))
+
+
 def quality(r: Resume, jd: JobDescription, f: Filled) -> list[str]:
     """Bullets the user would reject: academic/unpaid wording, no technology named, no result stated."""
     tech = {t.lower() for t in jd.technical_skills}
@@ -1188,6 +1217,9 @@ def quality(r: Resume, jd: JobDescription, f: Filled) -> list[str]:
             where = f"role_{e.role} bullet {k + 1} (\"{b.text}\")"
             out += [f'{where} claims unsupported formal qualification "{value}"; remove it or use only the owner resume source'
                     for value in unsupported_credentials(owner_source, b.text)]
+            out += [f'{where} assigns target posting worksite "{value}" to a past role without source evidence; '
+                    'describe the transferable technical work without copying the target site into this employer'
+                    for value in unsupported_worksites(r, jd, e.role, b.text)]
             if not is_verbatim(r, e.role, b) and len(b.text) > BULLET_MAX:      # F18: an `original` index does not exempt new text
                 out.append(f"{where} is {len(b.text)} characters; new or changed text may have at most {BULLET_MAX} "
                            f"(aim for {BULLET_TARGET}); only a bullet identical to its template original is exempt")
