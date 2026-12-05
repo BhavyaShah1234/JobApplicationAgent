@@ -73,6 +73,9 @@ def job_command(stage):
                     raise ManagedContextError('Managed execution has no submission capability')
                 account = nullcontext()
                 if scope is not None and stage == 'apply':
+                    # Check before account/browser preflight as well as at the
+                    # durable remote-entry boundary inside the actual command.
+                    scope.require_company_reservation()
                     from urllib.parse import urlsplit
                     host = urlsplit(details.get('url', '')).hostname
                     if not host:

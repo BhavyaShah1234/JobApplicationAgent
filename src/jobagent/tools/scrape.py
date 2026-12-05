@@ -765,6 +765,7 @@ def save(jd: JobDescription, url: str,jd_text: str = "", source: dict | None = N
             md += [f"## {title}", ""] + [f"- {i}" for i in items] + [""]
     (out / "jd.md").write_text("\n".join(md))
     conn = db.connect()
+    confirmation = None
     with conn:
         from jobagent.tools import company_queue as C
         from jobagent.tools.jobqueue import employer_key
@@ -777,6 +778,8 @@ def save(jd: JobDescription, url: str,jd_text: str = "", source: dict | None = N
                 company_id=?,company_work_started=1,updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
                 WHERE id=?""", (job_id,jd.company,jd.title,'; '.join(jd.locations),jd.portal,
                 jd.model_dump_json(),jd_text,cid,scope.job_id))
+            from jobagent.execution import store
+            confirmation = store.confirm_company_reservation(conn, scope.attempt_id, scope.token, cid)
         else:
             conn.execute(
             "INSERT INTO jobs (url, job_id, company, title, location, portal, jd_json, jd_text, status, company_id, company_work_started) "
@@ -785,6 +788,11 @@ def save(jd: JobDescription, url: str,jd_text: str = "", source: dict | None = N
             "jd_json=excluded.jd_json, jd_text=excluded.jd_text, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
             (url, job_id, jd.company, jd.title, "; ".join(jd.locations), jd.portal, jd.model_dump_json(), jd_text, cid),
             )
+    conn.close()
+    if confirmation is not None:
+        # An ordinary quota denial must not roll back the newly resolved
+        # company/JD. Callers enforce require_company_reservation after save.
+        (out / 'company-pacing.json').write_text(json.dumps({'version': 1, **confirmation}, indent=2))
     return job_id, out
 
 

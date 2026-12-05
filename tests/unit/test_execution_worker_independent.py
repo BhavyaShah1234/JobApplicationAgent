@@ -44,6 +44,7 @@ def world(tmp_path, monkeypatch):
                             state_root=tmp_path / 'state', execution_id=str(uuid4()),
                             task_id=str(uuid4()), group_id=str(uuid4()), assert_live=lambda: None,
                             attempt_id='independent-attempt', token=1,
+                            require_company_reservation=lambda conn=None: None,
                             assert_job=lambda database, ident: ident == 1)
     monkeypatch.setattr(context, 'current', lambda: scope)
     monkeypatch.setattr(config, 'get_settings', lambda: settings)
@@ -203,4 +204,39 @@ def test_later_phase_refuses_assigned_external_id_escaping_private_outputs(world
         world.conn.execute("UPDATE jobs SET job_id='../../../../outside' WHERE id=1")
     with pytest.raises(context.ManagedContextError, match='accepted predecessor'):
         dispatch(world, 'documents')
+    assert world.calls == []
+
+
+@pytest.mark.parametrize('kind', ['full', 'prepare'])
+def test_resolved_quota_decline_preserves_jd_but_stops_before_downstream_work(world, monkeypatch, kind):
+    def deferred(conn=None):
+        raise context.PacingDeferred('Company quota is full')
+    world.scope.require_company_reservation = deferred
+    monkeypatch.setattr(P.Pipeline, '_skill_graph', lambda *args: pytest.fail('Graph/model work began after deferral'))
+    result = dispatch(world, kind)
+    assert result['state'] == 'queued' and result['code'] == 4
+    assert [stage for stage, _ in world.calls] == ['scrape']
+    assert (world.directory / 'jd.json').is_file()
+    row = world.conn.execute('SELECT status,notes FROM jobs WHERE id=1').fetchone()
+    assert row['status'] == 'queued' and 'quota' in row['notes']
+    assert not (world.directory / 'application').exists()
+
+
+def test_metadata_only_scrape_does_not_require_a_downstream_company_reservation(world):
+    def deferred(conn=None):
+        pytest.fail('Metadata-only scrape attempted downstream admission')
+    world.scope.require_company_reservation = deferred
+    result = dispatch(world, 'full', request('scrape'))
+    assert result['state'] == 'scraped' and result['code'] == 0
+    assert [stage for stage, _ in world.calls] == ['scrape']
+
+
+@pytest.mark.parametrize('kind', ['documents', 'apply'])
+def test_separate_phase_checks_reservation_before_document_or_browser_callback(world, kind):
+    def deferred(conn=None):
+        raise context.PacingDeferred('Company reservation is provisional')
+    world.scope.require_company_reservation = deferred
+    result = dispatch(world, kind)
+    assert result['state'] == 'queued' and result['code'] == 4
+    assert result['job_dir'] == ''
     assert world.calls == []

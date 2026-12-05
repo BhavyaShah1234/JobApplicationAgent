@@ -16,6 +16,8 @@ import threading
 import time
 from uuid import UUID
 
+from jobagent.execution.store import PacingDeferred
+
 
 ENVIRONMENT = 'JOBAGENT_MANAGED_SCOPE'
 _SEEN: dict[int, tuple[str, str, 'Scope']] = {}
@@ -171,6 +173,33 @@ class Scope:
             expected = row['company_id'] if row else None
         if expected is not None and identifier != expected:
             raise ManagedIdentityConflict('Managed stage resolved a different employer')
+
+    def require_company_reservation(self, conn: sqlite3.Connection | None = None) -> dict:
+        """Require the frozen pacing reservation before work beyond identity resolution.
+
+        Args:
+            conn: Optional canonical connection, with caller transactions untouched.
+
+        Returns:
+            The verified, matching employer reservation.
+
+        Raises:
+            PacingDeferred: The employer, quota or older admission policy is unconfirmed.
+            ManagedIdentityConflict: The canonical employer differs from its reservation.
+            ManagedContextError: The attempt is no longer its live physical owner.
+        """
+        from jobagent.execution import store
+        owned = conn is None
+        connection = self.connect() if owned else conn
+        try:
+            self.assert_live(connection)
+            try:
+                return store.require_company_reservation(connection, self.attempt_id, self.token)
+            except store.PacingIdentityConflict as exc:
+                raise ManagedIdentityConflict(str(exc)) from exc
+        finally:
+            if owned:
+                connection.close()
 
     @contextmanager
     def resource(self, name: str, *, timeout: float = 600, retain_until_stopped: bool = False,

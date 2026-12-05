@@ -38,6 +38,14 @@ class CapacityUnavailable(Conflict):
     """A live admitted owner must wait for a finite resource pool or named lock."""
 
 
+class PacingDeferred(Conflict):
+    """An opening has not acquired its verified employer's pacing reservation."""
+
+
+class PacingIdentityConflict(Conflict):
+    """A reserved employer identity differs from the canonical opening."""
+
+
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS execution_runs (
       id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, request_sha256 TEXT NOT NULL,
@@ -91,7 +99,12 @@ _SCHEMA = (
       UNIQUE(task_id,token))""",
     """CREATE TABLE IF NOT EXISTS execution_admissions (
       execution_id TEXT NOT NULL REFERENCES execution_runs(id) ON DELETE RESTRICT,
-      job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT, PRIMARY KEY(execution_id,job_id))""",
+      job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT,
+      pacing_captured INTEGER NOT NULL DEFAULT 0,
+      pacing_company_id INTEGER REFERENCES companies(id) ON DELETE RESTRICT,
+      pacing_max_per_company INTEGER, pacing_window_days INTEGER,
+      pacing_status TEXT NOT NULL DEFAULT 'uncaptured', pacing_note TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY(execution_id,job_id))""",
     """CREATE TABLE IF NOT EXISTS execution_permits (
       id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES execution_attempts(id) ON DELETE RESTRICT,
       token INTEGER NOT NULL, resource TEXT NOT NULL, units INTEGER NOT NULL CHECK(units>0),
@@ -200,6 +213,14 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
                                   ('capacity_pending', 'INTEGER NOT NULL DEFAULT 0')):
             if name not in columns:
                 conn.execute(f'ALTER TABLE execution_groups ADD COLUMN {name} {declaration}')
+        columns = {row[1] for row in conn.execute('PRAGMA table_info(execution_admissions)')}
+        for name, declaration in (('pacing_captured', 'INTEGER NOT NULL DEFAULT 0'),
+                                  ('pacing_company_id', 'INTEGER REFERENCES companies(id) ON DELETE RESTRICT'),
+                                  ('pacing_max_per_company', 'INTEGER'), ('pacing_window_days', 'INTEGER'),
+                                  ('pacing_status', "TEXT NOT NULL DEFAULT 'uncaptured'"),
+                                  ('pacing_note', "TEXT NOT NULL DEFAULT ''")):
+            if name not in columns:
+                conn.execute(f'ALTER TABLE execution_admissions ADD COLUMN {name} {declaration}')
 
 
 def normalize_request(request: dict) -> dict:
@@ -397,6 +418,73 @@ def _paused_continuation(conn, task, admitted):
                                       and row['accepted_manifest_sha256'] for row in dependencies)
 
 
+def _reservation(conn, execution_id, job_id):
+    """Read one admission's frozen policy and durable company reservation."""
+    row = conn.execute('SELECT * FROM execution_admissions WHERE execution_id=? AND job_id=?',
+                       (execution_id, job_id)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _reservation_result(conn, execution_id, job_id):
+    """Describe a reservation without repairing or weakening older state.
+
+    Args:
+        conn: Canonical reader or caller-owned transaction.
+        execution_id: The execution whose opening admission is inspected.
+        job_id: Canonical opening ID.
+
+    Returns:
+        A confirmation flag, status, reserved company and ordinary deferred reason.
+
+    Raises:
+        PacingIdentityConflict: A previously reserved employer no longer matches.
+    """
+    reservation = _reservation(conn, execution_id, job_id)
+    if (not reservation or reservation['pacing_captured'] != 1
+            or type(reservation['pacing_max_per_company']) is not int
+            or reservation['pacing_max_per_company'] < 0
+            or type(reservation['pacing_window_days']) is not int
+            or reservation['pacing_window_days'] < 1):
+        return {'confirmed': False, 'status': 'uncaptured', 'company_id': None,
+                'reason': 'Company pacing policy was not captured for this older admission; after stopping and reconciling this execution, start a new execution with the current coordinator.'}
+    job = _row(conn, 'jobs', job_id)
+    owner = _company(conn, job)
+    reserved = reservation['pacing_company_id']
+    if reserved is not None and (owner is None or owner['id'] != reserved):
+        raise PacingIdentityConflict('The opening employer differs from its durable company pacing reservation')
+    confirmed = reservation['pacing_status'] == 'verified' and reserved is not None
+    return {'confirmed': confirmed, 'status': reservation['pacing_status'], 'company_id': reserved,
+            'reason': '' if confirmed else reservation['pacing_note'] or
+                'Company identity must be resolved and its pacing reservation confirmed before continuing.'}
+
+
+def require_company_reservation(conn, attempt_id, token) -> dict:
+    """Require a captured, verified employer reservation without changing state.
+
+    Args:
+        conn: Existing canonical connection; its transaction is left unchanged.
+        attempt_id: Current physical owner's attempt UUID.
+        token: Current fencing token.
+
+    Returns:
+        The matching confirmed reservation summary.
+
+    Raises:
+        PacingDeferred: Identity, quota or an older uncaptured policy needs resolution.
+        PacingIdentityConflict: The canonical employer changed after reservation.
+        StaleOwner: This attempt no longer owns its task.
+    """
+    attempt, task = _owned(conn, attempt_id, token)
+    if attempt['state'] not in {'claimed', 'running'} or attempt['stopped_at'] is not None:
+        raise StaleOwner('Company reservation requires a current live attempt')
+    if task['job_id'] is None:
+        raise PacingIdentityConflict('Discovery tasks do not own an opening reservation')
+    result = _reservation_result(conn, task['execution_id'], task['job_id'])
+    if not result['confirmed']:
+        raise PacingDeferred(result['reason'])
+    return result
+
+
 def _policy_allows(conn, run, task, worker_id, *, already_running=False):
     if run['observed_state'] in TERMINAL or run['requested_state'] == 'cancelled':
         return False
@@ -417,6 +505,12 @@ def _policy_allows(conn, run, task, worker_id, *, already_running=False):
                 and work['status'] in {'pending', 'running'})
     job = _row(conn, 'jobs', task['job_id'])
     company = _company(conn, job)
+    if task['kind'] in {'documents', 'apply'}:
+        try:
+            if not _reservation_result(conn, run['id'], task['job_id'])['confirmed']:
+                return False
+        except PacingIdentityConflict:
+            return False
     if company and (company['status'] == 'removed' or (company.get('paused') and not already_running
                                                       and not _paused_continuation(conn, task, admitted))):
         return False
@@ -569,7 +663,19 @@ def _admission_holds_pacing(conn, execution_id, job_id):
     return True
 
 
-def _pacing_allows(conn, job, policy, stamp):
+def _pacing_allows(conn, job, policy, stamp, *, exclude_job_id=None):
+    """Check company capacity, ignoring only an explicit confirmation's own hold.
+
+    Args:
+        conn: Canonical connection, inside a writer transaction for admission.
+        job: Current canonical posting dictionary.
+        policy: Frozen maximum/window tuple, or None for explicit off.
+        stamp: Epoch time used for the historical application window.
+        exclude_job_id: Opening whose provisional reservation is being confirmed.
+
+    Returns:
+        Whether there is capacity, or provisional identity work is permitted.
+    """
     if policy is None or policy[0] == 0:
         return True
     from jobagent.tools import pacing as P
@@ -577,6 +683,10 @@ def _pacing_allows(conn, job, policy, stamp):
     now = datetime.fromtimestamp(stamp, UTC)
     owner = _company(conn, job)
     key = owner['company_key'] if owner else P._company_key(conn, job.get('company_slug') or job.get('company') or '', {})
+    if key == 'unknown':
+        # Unrelated raw URLs have no common employer. Their admission permits
+        # identity-producing preparation only; binding must reserve the real CID.
+        return True
     recent = P.recent_counts(conn, days, now)
     legacy = P.active_counts(conn, days, now)
     count = recent.get(key, 0) + legacy.get(key, 0)
@@ -586,26 +696,90 @@ def _pacing_allows(conn, job, policy, stamp):
     marks = ','.join('?' for _ in P.COUNTED)
     held = set()
     keys = {}
-    for admission in conn.execute('''SELECT a.execution_id,j.* FROM execution_admissions a
+    for admission in conn.execute('''SELECT a.execution_id,a.pacing_captured,a.pacing_company_id,
+            a.pacing_status,j.* FROM execution_admissions a
             JOIN jobs j ON j.id=a.job_id''').fetchall():
         admitted = dict(admission)
-        if admitted['id'] in held:
+        if admitted['id'] in held or admitted['id'] == exclude_job_id:
             continue
-        company = _company(conn, admitted)
+        if admitted['pacing_captured'] == 1:
+            if admitted['pacing_status'] != 'verified' or admitted['pacing_company_id'] is None:
+                continue
+            company = _row(conn, 'companies', admitted['pacing_company_id'])
+        else:
+            # Old active rows retain a conservative hold, but no new worker can
+            # treat their absent frozen policy as an unlimited reservation.
+            company = _company(conn, admitted)
         admitted_key = company['company_key'] if company else P._company_key(
             conn, admitted.get('company_slug') or admitted.get('company') or '', keys)
         if admitted_key != key:
             continue
+        counted_name = (_row(conn, 'companies', admitted['company_id'])['company_key']
+                        if admitted.get('company_id') is not None else
+                        admitted.get('company_slug') or admitted.get('company') or '')
+        counted_key = P._company_key(conn, counted_name, keys)
         # Existing application/legacy reservations are already included above.
-        if conn.execute(f'''SELECT 1 FROM applications WHERE (job_id=? OR url=?)
+        # Deduplicate only under that SAME employer. A conflicting mutable job
+        # identity cannot move or silently discharge a durable reservation.
+        if counted_key == admitted_key and conn.execute(f'''SELECT 1 FROM applications WHERE (job_id=? OR url=?)
                 AND state IN ({marks}) AND COALESCE(submitted_at,decided_at,filled_at)>=? LIMIT 1''',
                 (admitted['id'], admitted['url'], *P.COUNTED, floor)).fetchone():
             continue
-        if admitted['status'] == 'running' and admitted.get('claimed_by'):
+        if counted_key == admitted_key and admitted['status'] == 'running' and admitted.get('claimed_by'):
             continue
         if _admission_holds_pacing(conn, admitted['execution_id'], admitted['id']):
             held.add(admitted['id'])
     return count + len(held) < maximum
+
+
+def confirm_company_reservation(conn, attempt_id, token, company_id) -> dict:
+    """Atomically reserve a newly resolved employer using the admission's policy.
+
+    Args:
+        conn: Canonical writer connection. May own the surrounding scrape-bind transaction.
+        attempt_id: Current identity-producing attempt UUID.
+        token: Current fencing token.
+        company_id: Verified canonical employer just bound to this opening, or None.
+
+    Returns:
+        Confirmation status and a deferred reason. Ordinary quota denial is a
+        return value so the caller can commit resolved JD/company metadata.
+
+    Raises:
+        Conflict: The owner is stale or the canonical identity is inconsistent.
+    """
+    if company_id is not None:
+        _int(company_id, 'company_id', 1, 2**63 - 1)
+    with _atomic(conn):
+        attempt, task = _owned(conn, attempt_id, token)
+        if attempt['state'] != 'running' or attempt['stopped_at'] is not None or task['job_id'] is None:
+            raise StaleOwner('Only the live opening owner can confirm its employer')
+        if not _policy_allows(conn, get_execution(conn, task['execution_id']), task, attempt['worker_id'], already_running=True):
+            raise Conflict('Canonical execution policy no longer permits company binding')
+        job = _row(conn, 'jobs', task['job_id'])
+        owner = _company(conn, job)
+        if company_id is not None and (owner is None or owner['id'] != company_id):
+            raise PacingIdentityConflict('Resolved company does not match the canonical opening')
+        result = _reservation_result(conn, task['execution_id'], task['job_id'])
+        if result['confirmed'] or result['status'] == 'uncaptured':
+            return result
+        if company_id is None or owner is None:
+            return result
+        from jobagent.tools.jobqueue import employer_key
+        if employer_key(owner['company']) == 'unknown':
+            return result
+        reservation = _reservation(conn, task['execution_id'], task['job_id'])
+        policy = (reservation['pacing_max_per_company'], reservation['pacing_window_days'])
+        paused = bool(owner.get('paused'))
+        allowed = not paused and _pacing_allows(conn, job, policy, _now(conn), exclude_job_id=job['id'])
+        status = 'verified' if allowed else 'deferred'
+        note = (f"Company {owner['company']} is paused; resume it before confirming this new opening."
+                if paused else '' if allowed else
+                f"Company pacing: {owner['company']} has no available slot in the frozen {policy[1]}-day window (maximum {policy[0]}).")
+        conn.execute('''UPDATE execution_admissions SET pacing_company_id=?,pacing_status=?,pacing_note=?
+            WHERE execution_id=? AND job_id=?''',
+            (company_id if allowed else None, status, note, task['execution_id'], task['job_id']))
+        return _reservation_result(conn, task['execution_id'], task['job_id'])
 
 
 def claim_task(conn, execution_id, worker_id, *, kinds=None, lease_seconds=60, group_id=None, now=None,
@@ -671,7 +845,25 @@ def claim_task(conn, execution_id, worker_id, *, kinds=None, lease_seconds=60, g
                     continue
                 if not admitted and not _pacing_allows(conn, _row(conn, 'jobs', task['job_id']), pacing, stamp):
                     continue
-                conn.execute('INSERT OR IGNORE INTO execution_admissions VALUES (?,?)', (run['id'], task['job_id']))
+                if not admitted:
+                    job = _row(conn, 'jobs', task['job_id'])
+                    company = _company(conn, job)
+                    if company is None:
+                        from jobagent.tools import company_queue as C
+                        from jobagent.tools.jobqueue import employer_key
+                        name = job.get('company') or job.get('company_slug') or ''
+                        if employer_key(name) != 'unknown':
+                            company = _row(conn, 'companies', C.identity(conn, name))
+                    if company is not None:
+                        from jobagent.tools.jobqueue import employer_key
+                        if employer_key(company['company']) == 'unknown':
+                            company = None
+                    maximum, days = pacing if pacing is not None else (0, 7)
+                    conn.execute('''INSERT INTO execution_admissions
+                        (execution_id,job_id,pacing_captured,pacing_company_id,pacing_max_per_company,
+                         pacing_window_days,pacing_status) VALUES (?,?,1,?,?,?,?)''',
+                        (run['id'], task['job_id'], company['id'] if company else None,
+                         maximum, days, 'verified' if company else 'provisional'))
             elif conn.execute("SELECT 1 FROM execution_tasks t LEFT JOIN execution_attempts a ON a.id=t.current_attempt_id WHERE t.company_id=? AND t.id!=? AND (t.state IN ('running','awaiting_acceptance','orphaned','reconciliation_required') OR (a.id IS NOT NULL AND a.stopped_at IS NULL))", (task['company_id'], task['id'])).fetchone():
                 continue
             attempt, token = str(uuid4()), task['token'] + 1
@@ -791,6 +983,7 @@ def mark_application_entered(conn, attempt_id, token, *, uncertain=False) -> Non
         if not _policy_allows(conn, get_execution(conn, task['execution_id']), task, attempt['worker_id'],
                               already_running=attempt['state'] == 'running'):
             raise Conflict('remote action is no longer authorized by canonical execution policy')
+        require_company_reservation(conn, attempt_id, token)
         conn.execute('UPDATE execution_attempts SET entered_application=1,remote_uncertain=MAX(remote_uncertain,?) WHERE id=?', (int(uncertain), attempt_id))
 
 

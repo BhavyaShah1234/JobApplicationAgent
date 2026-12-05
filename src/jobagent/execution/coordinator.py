@@ -484,7 +484,19 @@ class Supervisor:
                 scope = self._scope(run, task, attempt, group, snapshot)
                 receipt = scope.runtime_root / 'receipt.json'
                 if acknowledgment.get('exit_code') != 0 or not receipt.is_file():
-                    store.finish_attempt(conn, attempt['id'], attempt['token'], outcome='failed', note='Native phase failed; see its private worker log')
+                    note = 'Native phase failed; see its private worker log'
+                    # A deferred phase is not an accepted receipt. Retain its
+                    # stopped/failure evidence and make the queue reason clear.
+                    if acknowledgment.get('exit_code') == 4:
+                        try:
+                            result = read_private(scope.private_outputs / 'execution-phase-result.json', scope.runtime_root)
+                            if (result.get('version') == 1 and result.get('task_id') == task['id']
+                                    and result.get('attempt_id') == attempt['id'] and result.get('kind') == task['kind']
+                                    and result.get('code') == 4 and result.get('state') == 'queued'):
+                                note = 'Company reservation/pacing deferred this opening; it remains queued.'
+                        except (OSError, ValueError):
+                            pass  # Missing/malformed diagnostics cannot become successful publication.
+                    store.finish_attempt(conn, attempt['id'], attempt['token'], outcome='failed', note=note)
                     stopped = store.acknowledge_stopped(conn, attempt['id'], attempt['token'], group['ref'].identity,
                         evidence=str(completed))
                     self._release_stopped(conn, stopped)

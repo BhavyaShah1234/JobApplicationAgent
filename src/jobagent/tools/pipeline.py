@@ -191,6 +191,24 @@ class Pipeline:
         current = W.Workflow(d)
         current.data["stages"]["scrape"] = wf.stage("scrape")
         current.save()
+        # A bare URL may acquire its employer only during scraping. Keep the
+        # resolved metadata, but require its frozen company reservation before
+        # spending on downstream work. Metadata-only scraping remains available.
+        from jobagent.execution.context import current as managed_context, PacingDeferred
+        scope = managed_context()
+        if scope is not None and through != "scrape":
+            try:
+                scope.require_company_reservation(self.conn)
+            except PacingDeferred as exc:
+                note = str(exc)
+                with self.conn:
+                    scope.assert_job(self.conn, row['id'])
+                    self.conn.execute("UPDATE jobs SET status='queued',notes=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                                      (note, row['id']))
+                P('scrape', 'done')
+                P('research', 'blocked', detail=note[:200])
+                self.log(f"pipeline: deferred before research/documents/application: {note}")
+                return PipelineResult("queued", str(d), 4, note)
         P('scrape', 'running', label='Updating skills graph')
         self._skill_graph(d, row)
         P('scrape', 'done')

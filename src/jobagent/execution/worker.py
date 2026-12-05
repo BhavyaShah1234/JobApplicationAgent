@@ -40,6 +40,10 @@ def run_phase(scope, request, conn, log):
         if value['job_dir']:
             value['job_dir'] = str(Path(value['job_dir']).resolve().relative_to(scope.private_outputs))
         return value
+    try:
+        scope.require_company_reservation(conn)
+    except context.PacingDeferred as exc:
+        return {'state': 'queued', 'code': 4, 'job_dir': '', 'note': str(exc)}
     directory = pipeline._directory(row)
     if not directory.is_relative_to(scope.private_outputs) or not (directory / 'jd.json').is_file():
         raise context.ManagedContextError('The accepted predecessor has no assigned posting artifacts')

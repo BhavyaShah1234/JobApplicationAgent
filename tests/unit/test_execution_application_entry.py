@@ -149,3 +149,19 @@ def test_unmanaged_real_cli_does_not_create_execution_entry_rows(world, monkeypa
         invoke(directory)
     assert conn.execute('SELECT COUNT(*) FROM execution_attempts').fetchone()[0] == 0
     assert conn.execute('SELECT COUNT(*) FROM execution_permits').fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('kind', ['full', 'apply'])
+def test_company_deferral_precedes_even_account_and_browser_preflight(world, monkeypatch, kind):
+    _, conn = world
+    scope, directory = owned(world, monkeypatch, kind)
+    from jobagent import main
+    def deferred(self, conn=None):
+        raise C.PacingDeferred('Company quota is full')
+    monkeypatch.setattr(C.Scope, 'require_company_reservation', deferred)
+    monkeypatch.setattr(main, '_stop_if_unavailable', lambda *args: pytest.fail('Application preflight began after deferral'))
+    with pytest.raises(C.PacingDeferred, match='quota'):
+        invoke(directory)
+    assert S.get_attempt(conn, scope.attempt_id)['entered_application'] == 0
+    assert conn.execute("SELECT COUNT(*) FROM execution_permits WHERE resource LIKE 'account:%'").fetchone()[0] == 0
+    assert conn.execute('SELECT COUNT(*) FROM applications').fetchone()[0] == 0
