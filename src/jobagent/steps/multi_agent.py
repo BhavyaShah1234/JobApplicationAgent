@@ -470,6 +470,10 @@ def _invoke(ctx, stage, model, schema, messages, **kwargs):
         from jobagent.tools.incremental_documents import invoke
         role = stage if stage in ctx['models'] else 'router'
         return invoke(ctx['cache'], stage, ctx['models'][role], model, schema, messages, **kwargs)
+    validator = kwargs.pop('validator', None)
+    if validator is not None:
+        from jobagent.tools.incremental_documents import _bound_schema
+        schema = _bound_schema(schema, validator)
     return llm.structured_invoke(model, schema, messages, **kwargs)
 
 

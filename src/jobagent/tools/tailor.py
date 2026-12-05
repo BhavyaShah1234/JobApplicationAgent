@@ -335,7 +335,9 @@ class SkillLine(BaseModel):
         Returns:
             The rendered terms, in order.
         """
-        tools = {t.term.strip().lower(): t.tools for t in self.tools_for}
+        clean_tools = lambda values: list(dict.fromkeys(x.strip() for raw in values
+            for x in re.split(r",(?![^()]*\))", raw) if x.strip()))
+        tools = {t.term.strip().lower(): clean_tools(t.tools) for t in self.tools_for}
         terms = []
         for raw in self.terms:  # top-level commas only; "Term (a, b)" written inside a term is read as tools_for
             for part in re.split(r",(?![^()]*\))", raw):
@@ -344,19 +346,27 @@ class SkillLine(BaseModel):
                     part = m.group(1).strip()
                     tools.setdefault(part.lower(), [x.strip() for x in m.group(2).split(",") if x.strip()])
                 terms.append(part)
+        tools = {k:v for k,v in tools.items() if k in {t.casefold() for t in terms}}
         shown = {x.strip().lower() for v in tools.values() for x in v}
-        out, seen = [], set()
+        out, seen, printed = [], set(), set()
         for term in terms:
             key = term.lower()
             if key == self.category.strip().lower():  # "AI Tools: AI tools (Copilot)" -> "AI Tools: Copilot"
-                out += [t for t in tools.pop(key, []) if t.lower() not in seen]
+                for tool in tools.pop(key, []):
+                    if tool.casefold() not in printed:
+                        out.append(tool)
+                        printed.add(tool.casefold())
                 seen.add(key)
                 continue
             if not term or key in seen or (key in shown and key not in tools):
                 continue  # a tool already shown in parentheses is not repeated as a term
             seen.add(key)
             tl = tools.pop(key, None)
+            if tl:
+                tl = [tool for tool in tl if tool.casefold() not in printed]
+                printed.update(tool.casefold() for tool in tl)
             out.append(f"{term} ({', '.join(tl)})" if tl else term)
+            printed.add(key)
         return out
 
 

@@ -284,3 +284,36 @@ def test_visual_unavailability_stays_visible_in_document_manifest(tmp_path,monke
     assert result['valid']  # optional is not a mandatory content/layout pass
     assert any('Visual review unavailable' in x for x in result['warnings'])
     assert result['resume']['visual_review']['status']=='unavailable'
+
+
+def test_default_invoke_binds_validation_in_schema_without_leaking_cache_arguments(monkeypatch):
+    from pydantic import BaseModel
+    class Output(BaseModel):value:int
+    calls=[]
+    def provider(model,schema,messages,**kwargs):
+        calls.append(kwargs)
+        assert 'validator' not in kwargs
+        return schema.model_validate({'value':3})
+    monkeypatch.setattr(M.llm,'structured_invoke',provider)
+    def validate(result):
+        if result.value!=3:raise ValueError('wrong value')
+    result=M._invoke({},'experience',object(),Output,[],validator=validate,first='json_mode')
+    assert result.value==3 and calls==[{'first':'json_mode'}]
+    with pytest.raises(ValidationError,match='wrong value'):
+        M._invoke({},'experience',object(),Output,[],validator=lambda _: (_ for _ in ()).throw(ValueError('wrong value')))
+
+
+def test_skill_tools_print_once_even_when_the_category_term_flattens_its_tools():
+    line=T.SkillLine(category='Machine Vision',terms=['OpenCV','computer vision','image processing','machine vision'],tools_for=[
+        T.ToolsFor(term='computer vision',tools=['OpenCV','HALCON']),
+        T.ToolsFor(term='image processing',tools=['OpenCV','ImageJ']),
+        T.ToolsFor(term='machine vision',tools=['HALCON','OpenCV'])])
+    text=', '.join(line.render())
+    assert text.count('OpenCV')==text.count('HALCON')==text.count('ImageJ')==1
+    assert 'computer vision' in text and 'image processing' in text
+
+
+def test_unused_tool_mapping_cannot_erase_a_real_standalone_skill():
+    line=T.SkillLine(category='Libraries',terms=['OpenCV'],
+        tools_for=[T.ToolsFor(term='Image Processing',tools=['OpenCV'])])
+    assert line.render()==['OpenCV']
