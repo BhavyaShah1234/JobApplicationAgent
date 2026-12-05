@@ -25,7 +25,7 @@ WORDS = re.compile(
 _ONES = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
 _TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
 _WORD_NUMBER = {w: i for i, w in enumerate(_ONES, 1)} | {w: 10 * i for i, w in enumerate(_TENS, 2)} | {"hundred": 100}
-WORD_PERCENT = re.compile(rf"(?i)\b((?:{'|'.join(_TENS)})(?:[- ](?:{'|'.join(_ONES[:9])}))?|{'|'.join(_ONES)}|(?:one )?hundred)\s+percent\b")
+WORD_PERCENT = re.compile(rf"(?i)\b((?:{'|'.join(_TENS)})(?:[- ](?:{'|'.join(_ONES[:9])}))?|{'|'.join(_ONES)}|zero|(?:one )?hundred)\s+percent\b")
 
 
 # A counted quantity: "12 API endpoints", "3 services", "40 engineers", "2 TB", "five million events". Versions and standards ("Python 3.11", "WCAG 2.1",
@@ -33,7 +33,13 @@ WORD_PERCENT = re.compile(rf"(?i)\b((?:{'|'.join(_TENS)})(?:[- ](?:{'|'.join(_ON
 _COUNTED = ("endpoints?|services?|microservices?|users?|customers?|clients?|records?|events?|requests?|queries|transactions?|tests?|test cases?|pipelines?|dashboards?|"
             "models?|engineers?|developers?|technicians?|teams?|repositories|repos?|jobs?|tickets?|datasets?|stations?|systems?|applications?|apps?|integrations?|workflows?|"
             "APIs?|sensors?|devices?|machines?|documents?|images?|files?|rows|messages|alerts?|incidents?|releases?|features?|modules?|components?|environments?|clusters?|"
-            "nodes?|containers?|problems?|seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|secs?|mins?|hrs?|wks?|s|h|(?-i:w)")
+            "nodes?|containers?|problems?|defects?|bugs?|errors?|failures?|outages?|seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|secs?|mins?|hrs?|wks?|s|h|(?-i:w)")
+# Absolute quality/availability outcomes are quantities even when written as
+# "zero defects" or "no downtime". Keep the nouns/modifiers bounded: zero-shot,
+# zero-trust and zero-day are technical names, not candidate outcome figures.
+ZERO_OUTCOME = re.compile(
+    r"(?i)(?<![\w-])(?:zero|no|0)[ -]+(?:(?:production|reported|critical|major|minor|known|customer-visible)\s+){0,2}"
+    r"(?P<noun>defects?|bugs?|errors?|failures?|outages?|incidents?|downtime)\b")
 _SIZE_OR_TIME = re.compile(r"(?i)^(?:seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|s|secs?|mins?|hrs?|h|(?-i:w)|wks?)$")
 # Compact durations written without a space: "1.5s", "40s", "10min", "2hrs". "1990s"/"in the 90s" are decades, not durations. Milliseconds ("40ms") are METRIC's.
 COMPACT_TIME = re.compile(rf"(?<![\w.$])({_NUM})(s|secs?|mins?|hrs?|h|(?-i:w)|wks?|weeks?)\b", re.I)
@@ -128,6 +134,8 @@ def _quantity_matches(text: str):
         if _VERSIONED_BEFORE.search(before) or (unit.lower() == "s" and "." not in number and (len(number.replace(",", "")) >= 4 or _DECADE_BEFORE.search(before))):
             continue
         yield m.start(), m.end(), re.sub(r"[,]", "", number) + _stem(unit), m.group(0).strip()
+    for m in ZERO_OUTCOME.finditer(text or ""):
+        yield m.start(), m.end(), '0' + _stem(m['noun']), m.group(0).strip()
 
 
 def _word_number(words: str) -> int:
