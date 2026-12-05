@@ -1,0 +1,332 @@
+# Step 31: company/opening queues and asynchronous execution
+
+**Approved design; implementation in progress.** This document records the owner's
+latest plan: CSV files are temporary import inputs, never a third queue. The
+company/opening prerequisite must pass Single-mode acceptance before implementation
+of the three additional execution modes begins.
+
+Current offline validation passed **4,169 fast-tier tests in 144.44 s** (151.55 s
+wall time, memory-backed temporary test files; browser/simulation tests excluded
+and the known docstring audit checked separately). An earlier disk-backed queue
+integration snapshot passed **351 tests in 719.27 s**. The current frontend passed
+**144 tests in 19.06 s**, and a real-Chrome/private HTTP/SQLite check passed ten
+queue controls; its process launch was a labelled stand-in, with native CLI child
+dispatch covered separately by the backend tests. These scopes are not a full
+release suite or live portal acceptance. Installed-image verification, live
+ten-company discovery and two review-stage applications remain pending.
+Multi-container, Multi-phase and Hybrid are **not implemented or ready for use**.
+Do not infer readiness from the diagram or planned flags below.
+
+## 1. Owner's execution diagram
+
+The following is the owner's corrected diagram, reproduced verbatim. Every edge
+in Hybrid represents an eligible handoff, not broadcast execution. Each opening
+retains one identity and one authorized task owner through all three phases.
+
+```mermaid
+flowchart TD
+    subgraph SINGLE["Single mode"]
+        A[Opening]
+        B[Job agent]
+        C[Filled Application]
+        A --> B --> C
+    end
+    subgraph MULTICONTAINER["Multi-container mode"]
+        D[Opening]
+        E[Opening]
+        F[Job agent]
+        G[Job agent]
+        H[Filled Application]
+        I[Filled Application]
+        D --> F --> H
+        E --> G --> I
+    end
+    subgraph MULTIPHASE["Multi-phase mode"]
+        J[Opening]
+        K[Opening]
+        L[Scraper]
+        M[Generator]
+        N[Filler]
+        O[Filled Application]
+        P[Filled Application]
+        L --> M --> N
+        J --> L
+        N --> O
+        K --> L
+        N --> P
+    end
+    subgraph HYBRID["Hybrid mode"]
+        Q[Opening]
+        R[Opening]
+        S[Scraper]
+        T[Scraper]
+        U[Generator]
+        V[Generator]
+        W[Filler]
+        X[Filler]
+        Y[Filled Application]
+        Z[Filled Application]
+        S --> U
+        U --> W
+        S --> V
+        V --> W
+        T --> U
+        T --> V
+        U --> X
+        V --> X
+        Q --> S
+        R --> S
+        Q --> T
+        R --> T
+        W --> Y
+        X --> Y
+        W --> Z
+        X --> Z
+    end
+```
+
+“Filled Application” means an audited, unsubmitted review-stage draft in this
+work. No mode adds automatic submission. Submission remains separately approved
+and bound to the exact reviewed artifacts.
+
+## 2. Prerequisite: two durable queues
+
+Maintain **Companies → Job openings**. The existing company-discovery requests and
+posting queue are extended rather than replaced by disconnected task systems.
+
+- CSV/XLSX imports extract company, opening and required contact/referral metadata.
+  Retain a small audit containing filename, content hash, import time, counts and
+  parsing errors. Discard agent-owned temporary upload copies after extraction;
+  never delete or modify the user's original file or `asu_contacts.csv`.
+- Company-name inputs join the company queue; direct job URLs join the opening
+  queue. Resolve an unknown employer conservatively during preparation.
+- Canonical company identities and opening foreign keys are durable. One company
+  has one current queue item with historical discovery/execution cycles. A posting
+  imported or discovered repeatedly remains one canonical opening.
+- Use atomic upserts/database uniqueness for concurrent imports. Normalize names
+  conservatively and use verified aliases; do not merge similarly named companies
+  or subsidiaries merely because their names look related.
+- Duplicate companies in simultaneously supplied files merge. A later duplicate
+  whose opening work has never started also merges without resetting its work.
+- If opening processing has started, preserve the company item and request **one
+  deferred discovery refresh**. Repeated imports coalesce into that refresh. Use
+  durable stage-attempt history, not merely the current running flag, to determine
+  whether work started. The refresh waits for the current company cycle to settle
+  and release its account/browser ownership; a live HITL pause remains active.
+- A refresh adds only genuinely new matching openings. It never automatically
+  retries failed, review-stage, submitted or unconfirmed applications. A completed
+  company's later import starts another discovery cycle under the same identity.
+- Compatible extracted metadata can merge; conflicting referrals/company details
+  remain attributed and visible. An import cannot overwrite the inputs of an
+  active application.
+- Removed companies stay suppressed on reimport until explicitly restored.
+
+Keep discovery completion separate from application completion. Display zero
+matches, partial enumeration and access restrictions honestly; discovery finished
+does not mean the company's applications finished.
+
+### Search and global removal
+
+Provide searchable, filtered and paginated **Companies** and **Job openings**
+views. Company rows show discovery/refresh state, opening/active/review counts and
+blockers, with scoped Start, Pause/Resume and Remove/Restore controls. Pause holds
+new discovery and opening claims; an already active opening may finish. It
+preserves discovery state, artifacts and queued openings.
+Opening rows show requisition/title, company, role match, phase, state,
+worker and review links. Support company drill-down and reverse links. Import
+history is diagnostic information, not a CSV queue.
+
+Company removal is **global**, including when initiated from a filtered view.
+Preview all affected pending work, active work and protected records. Confirmed
+removal cancels pending discovery/refresh/stage tasks, stops admission, requests
+safe cancellation and suppresses rediscovery. Preserve application history,
+artifacts, checkpoints and ambiguous remote outcomes. Recheck state at dispatch;
+the initial preview is not a guarantee that counts cannot change. Never hard-delete
+historical applications. Restoration permits explicit rediscovery/requeue without
+retrying protected applications automatically.
+
+The first Single-mode implementation may let an already active phase finish
+before cancellation takes effect; the UI must state this limit. Concurrent-mode
+ownership/action guards must enforce their stronger dispatch requirements before
+those modes are accepted.
+
+The current queue exposes the opening state and Single-mode claim owner. Separate
+phase-worker progress and concurrent pause/drain controls belong to the later modes.
+
+### Company skill context
+
+Build advisory company/role-family summaries from accepted JDs, with source
+posting identity, observation time and required/preferred distinctions. Count
+unique postings once regardless of repeated imports. Company requirements do not
+establish candidate ownership. Existing ownership/relevance gates remain;
+automatic company-based resume reranking is a separately measured change and does
+not block queue acceptance.
+
+## 3. Single-mode prerequisite acceptance
+
+Create four private CSVs from **ten distinct companies** in `asu_contacts.csv`,
+containing **1, 2, 3 and 4 companies** respectively. Freeze these rows and
+`data/target_roles.yaml` for verification. Prefer technology companies and useful,
+accessible portal diversity.
+
+Expected structure: four import results, **zero CSV queue items**, ten canonical
+company items, and a variable number of unique matching openings linked to them.
+Enumerate accessible board pagination fully; record provider limits or incomplete
+discovery rather than silently truncating. Retain role-match/rejection evidence
+and distinguish role matching from location/eligibility filters.
+
+Use separate test roots for duplicates/removal tests, preserving the main cohort:
+
+- Duplicate rows, simultaneous files, later pending imports and later imports
+  during preparation/generation/filling/HITL; exactly one deferred refresh.
+- Newly discovered openings without duplicate applications or lost metadata.
+- Aliases, unresolved/conflicting employers/referrals and valid rows surviving
+  malformed rows; import idempotence and temporary-copy cleanup.
+- Imports racing the first claim, removal racing claims, suppression/restoration,
+  restart during import/discovery and zero/partial discovery results.
+- Real dashboard search/pagination/drill-down, counters, preview/global removal,
+  restoration, authenticated/read-only controls and durable restart behaviour.
+
+Through normal CLI/dashboard controls, import all four files, discover all ten
+companies, independently audit the links/matches, demonstrate duplicate/refresh
+handling and removal/restoration, restart, and carry **two suitable openings from
+different companies to unsubmitted review** with generated documents. Do not
+generate documents for every discovered opening at this gate.
+
+Only after this prerequisite passes may concurrent-mode implementation begin.
+Unresolved provider restrictions remain pending, not passed.
+
+## 4. Four execution modes and interfaces
+
+| Mode | Initial deployment | Scheduling |
+|---|---|---|
+| Single | Current agent | One opening through the complete pipeline, then the next; existing internal parallelism stays. |
+| Multi-container | Two end-to-end agents | Each owns a different opening through preparation, documents and application. |
+| Multi-phase | One scraper/generator/filler group | One process per phase overlaps different openings. |
+| Hybrid | Two scraper/generator/filler groups | Two workers per phase consume shared dependency queues across groups. |
+
+A container-backed phase group is one container supervising three phase
+processes. The process backend provides equivalent supervised process groups
+without containers. Hybrid can hand work across groups. Multi-phase and Hybrid
+share the same phase scheduler; Hybrid scales its pools, not a separate engine.
+Single stays the production default and all other modes remain opt-in.
+
+Planned CLI options (not currently ready commands):
+
+```text
+--execution-mode single|multi-container|multi-phase|hybrid
+--worker-backend container|process
+--replicas N
+--llm-concurrency N
+```
+
+Single and Multi-phase require one replica; Multi-container defaults to two
+end-to-end agents and Hybrid defaults to two phase groups. Reject incompatible
+options and capture effective configuration in each execution.
+
+Use one durable coordinator over reusable existing stage implementations:
+preparation (JD/company research/eligibility), documents (resume/letter/compile/
+validation/configured ATS policy), and application (account handling/filling to
+review). Company discovery produces concrete opening tasks; a CSV is never an
+exclusive scheduling unit. Use round-robin company admission, pacing and aging.
+
+Extend the authenticated dashboard with mode/capacity controls, group/worker
+status, posting/phase progress, correct browser links, prerequisite/resource/
+employer/provider/HITL waits and pause/resume/drain/cancel. Mode changes drain
+active work first. A separate supervisor performs process/container lifecycle;
+never expose unrestricted Docker access to the dashboard web server.
+
+## 5. Ownership, dependencies, recovery and capacity
+
+Reuse renewable atomic claims, with stage tasks, execution/group/worker identity
+and increasing ownership tokens. Retain SQLite on one host, separate connections,
+short transactions and coordinator-owned additive migrations. No network/model/
+browser operation holds a database transaction. Legacy commands participate in
+resource ownership or refuse conflicts. Audit PID assumptions across containers.
+
+A downstream stage requires verified prerequisite artifacts with matching input
+fingerprints, not just an exit code/status/directory. Only one stage of an opening
+executes at a time. Changed prerequisites invalidate downstream readiness without
+overwriting active artifacts. Publish from private attempt directories atomically;
+stale workers cannot act or publish after takeover. Checkpoint loading must not
+mark another live worker interrupted. Replayable work has bounded retries;
+uncertain remote saves/account/application actions require reconciliation.
+
+Freeze personal information, templates, contacts and configuration per execution.
+Isolate browser profiles, downloads, temporary files and logs. Coordinate
+company/repository cache refreshes, skill-graph and learned-answer updates, vault
+writes and correctly scoped verification-message consumption. Serialize
+same-employer/account operations and ATS provider/account operations; preserve
+quotas and exact-artifact cache identities. Optional credential references may
+assign Voyager keys; the current key is the default. Do not rotate keys after
+quota/access rejection.
+
+Initial shared limits for concurrent modes:
+
+- Two simultaneous Voyager requests, including internal document-agent calls.
+- Two active browser sessions; one LaTeX compilation.
+- Aggregate managed-worker memory at most **8 GiB**, reduced to preserve **4 GiB**
+  of available host memory; reservations **2 GiB preparation**, **4 GiB documents**
+  and **4 GiB application** per admitted task.
+- Enforce aggregate process/container boundaries; refuse concurrent execution if
+  enforcement cannot be established. Display requested versus admitted capacity.
+- Bound downstream queues to two waiting items per downstream worker slot. Do not
+  create unlimited prepared packets or paused browsers.
+
+A paused application keeps browser/account ownership and consumes capacity.
+HITL answers, notifications and browser links remain specific to execution,
+opening, phase and worker. Other eligible work may continue. Preserve
+Available/Away and human-only security challenges.
+
+## 6. Benchmarks and final acceptance
+
+### Controlled replay
+
+Use the same ten-posting workload in all four modes: one warm-up and **five
+measured repetitions per mode**, counterbalanced order, identical work/checks and
+resource budgets. Include uneven phase times, crashes and HITL waits. Skipped
+checks, duplicate work and unfinished jobs cannot count as speed gains.
+
+### Live comparison
+
+Use two postings from each of **Lever, Greenhouse, Workday, Ashby and Workable**:
+ten postings in each mode, **40 unsubmitted review-stage attempts**, separate from
+the prerequisite's two review checks. Freeze inputs/models, pre-record randomized
+mode order and run one mode batch at a time. Use the same explicit two-request
+model budget; Single's production defaults remain unchanged.
+
+Exclude external ATS scans from timed comparison while retaining local scoring
+and document validation. Match local cache preparation and record remote
+account/profile/draft reuse; do not erase remote history to fabricate freshness.
+Separate fresh/resumed observations, machine time and human waiting. Use saved
+truthful facts or expressly permitted private test answers. Independently audit
+answer sources, histories, uploaded identities and final review state.
+
+Record import/discovery time, batch makespan, reviews/hour, median/p90 job latency,
+phase service/queue/resource waits, model first-token/completion latency, calls,
+tokens/retries, CPU, peak memory, disk I/O, browser/worker utilization, failures,
+repeated work, duplicate-prevention and HITL burden. Include all failed/incomplete
+attempts. Compare Hybrid against both concurrent alternatives and Single.
+
+Step 31 checks off only after the two-level prerequisite, real process/container
+concurrency and recovery tests, real dashboard control integration and audited
+live cohorts for all three additional modes pass. Publish JSON evidence and a
+readable comparison. A blocked case remains pending. Do not claim speedup,
+universal support or interview improvement in advance.
+
+## 7. Collaboration and release
+
+Coordinate implementation through the local `CHAT.md`, with explicit source
+ownership and separate browser/test slots. Native Claude Code is an external
+collaborator; a Codex helper is not proof it has received this plan. When native
+Claude returns, share this file and obtain acknowledgement before assigning
+work. Suggested split: Claude owns dashboard integration against agreed
+contracts; Codex owns queue semantics, migrations, scheduling and isolation.
+
+Implement and validate in order: two-level queues → Multi-container → shared
+phase scheduler/Multi-phase → replicated groups/Hybrid → integrated benchmarks.
+Build immutable images from committed revisions and verify installed identities.
+Rollback disables/drains new modes while preserving additive data and
+checkpoints; never restore an old database over new activity. A later explicit
+submit command reacquires job/account/browser ownership and validates the exact
+reviewed artifact version.

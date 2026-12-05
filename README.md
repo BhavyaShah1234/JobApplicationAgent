@@ -22,6 +22,29 @@ Oracle's normal installed agent command now reaches review on Oracle 344826 in t
 
 Exact candidate revisions, image IDs and runtime-byte parity are recorded in the [local candidate manifest](outputs/verification/portal-queue-completion-20261202/latest-verified-candidate.json). The candidate has not replaced production. The quiet full suite at the top of this page belongs to its stated earlier revision; a fresh full suite, deployment and all-service current-image follow-up remain pending. Tests use borrowed documents and private ordinary answers, generate no new job documents and never submit applications. See [portal validation](PORTAL_VALIDATION.md) and [Step 11](docs/steps/11-portal-auth.md) for each test scope, later fixes and remaining limits.
 
+## Step 31: queue hierarchy and execution modes (in progress)
+
+The approved design is **Companies → Job openings**. CSV/XLSX files are parsed
+inputs, not queue items: extracted companies merge by canonical identity;
+reimporting an active company coalesces into one deferred discovery refresh.
+Agent-owned temporary uploads may be discarded after extraction; original input
+files are preserved. Company removal is global and preserves application history. Company Pause/Resume
+holds new queued work, and Start can be scoped to the selected company. An already
+active opening may finish when a company is paused.
+
+The [complete Step 31 plan, including the owner’s corrected four-mode Mermaid
+diagram](docs/steps/31-async-execution.md) defines Single, Multi-container,
+Multi-phase and Hybrid. **Single remains the default. The three additional modes
+are not implemented or ready for use.** Queue work is currently in progress:
+offline validation passed: 4,169 current fast-tier tests (browser/simulation
+excluded, known docstring audit separate), 144 frontend tests and ten real-Chrome
+dashboard checks. An earlier disk-backed queue integration run passed 351 tests.
+These are distinct proof scopes, not live portal or release-wide acceptance. The prerequisite must first pass the four CSV / ten-company
+(1+2+3+4) test and two unsubmitted review checks in Single mode. Subsequent mode
+acceptance includes both worker backends, dashboard controls, replay benchmarks
+and 40 unsubmitted attempts across ten real postings. Read the plan before using
+any proposed execution flags; they are design interfaces, not released commands.
+
 ## Contents
 1. [How it works](#how-it-works) · 2. [Install](#install) · 3. [Your files](#your-files-what-is-mounted) · 4. [Models and VPN](#models-and-vpn)
 5. [Everyday commands](#everyday-commands) · 6. [Filling strategies and document strategies](#filling-strategies-and-document-strategies)

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -94,7 +94,7 @@ test("a failed add keeps what was typed", async () => {
   expect(screen.getByRole("textbox", { name: "Job links and companies" })).toHaveValue("Acme");
 });
 
-test("company lookups, pacing and leftovers are shown truthfully and a lookup can be removed", async () => {
+test("company lookups, pacing and leftovers are shown without an immediate removal bypass", async () => {
   const fetch = setup({ "/api/queue/status": { ...STATE, paced: [{ company: "acme", waiting: 3, recent: 2 }], requests: [
     { id: 4, company: "Beta", status: "pending", note: "", waiting: 0 }, { id: 5, company: "Gamma", status: "done", note: "4 queued", waiting: 3 }, { id: 6, company: "Delta", status: "failed", note: "discovery: no careers page found", waiting: 0 }] },
     "/api/queue/requests/delete": { deleted: 1, refused: [] } });
@@ -102,8 +102,8 @@ test("company lookups, pacing and leftovers are shown truthfully and a lookup ca
   expect(screen.getByText(/3 postings of acme held by pacing/)).toBeInTheDocument();
   expect(screen.getByText(/4 queued · 3 postings still waiting/)).toBeInTheDocument();
   expect(screen.getByText(/no careers page found/)).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Remove lookup Beta" }));
-  expect(sent(fetch, "/api/queue/requests/delete")).toEqual([{ ids: [4] }]);
+  expect(screen.queryByRole("button", { name: "Remove lookup Beta" })).toBeNull();
+  expect(sent(fetch, "/api/queue/requests/delete")).toEqual([]);
 });
 
 test("unfinished and unsure postings can be queued again; sent, running and recorded ones cannot", async () => {
@@ -132,7 +132,7 @@ test("select all picks every deletable posting shown and the status buttons narr
   await userEvent.click(screen.getByRole("checkbox", { name: /Select all deletable/ }));
   expect(screen.getByRole("button", { name: "Delete selected (3)" })).toBeEnabled();
   await userEvent.click(screen.getByRole("button", { name: "queued (2)" }));
-  expect(screen.getByText("2 of 6 postings")).toBeInTheDocument();
+  expect(await screen.findByText(/2 of 2 postings/)).toBeInTheDocument();
   expect(screen.queryByText("Co2")).toBeNull();
 });
 
@@ -228,4 +228,161 @@ test("input results and company lookups may break a long unbroken word", async (
   expect(await screen.findByRole("list", { name: "Result for each input" })).toHaveClass("wrapany");
   expect(screen.getByRole("list", { name: "Company lookups" })).toHaveClass("wrapany");
   expect(readFileSync("src/styles.css", "utf8")).toMatch(/\.wrapany\{overflow-wrap:anywhere\}/);
+});
+
+test("company search and pagination go to the server and drill down by stable company id", async () => {
+  const fetch = setup({
+    "/api/queue/companies": (_init, path) => {
+      const p = new URL(path, "http://test.local").searchParams;
+      return { items: [{ id: p.get("offset") === "25" ? 42 : 41, company: p.get("offset") === "25" ? "Distant Robotics" : "First Robotics", status: "done", refresh_pending: true, opening_count: 4, active_count: 1, review_count: 2 }], total: 26 };
+    },
+    "/api/queue/openings": { items: [], total: 0 },
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Companies", exact: true }));
+  expect(await screen.findByText(/refresh pending/)).toBeInTheDocument();
+  await userEvent.type(screen.getByRole("searchbox", { name: "Search companies" }), "Robotics");
+  await userEvent.click(screen.getByRole("button", { name: "Next companies" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Openings for Distant Robotics" }));
+  await waitFor(() => expect(fetch.mock.calls.some(([p]) => p.includes("/api/queue/openings?") && p.includes("company_id=42"))).toBe(true));
+  expect(fetch.mock.calls.some(([p]) => p.includes("/api/queue/companies?") && p.includes("q=Robotics") && p.includes("offset=25"))).toBe(true);
+  expect(screen.getByText("Distant Robotics")).toBeInTheDocument();
+});
+
+test("global company removal previews impact, can cancel, and confirms only the previewed ids", async () => {
+  const fetch = setup({
+    "/api/queue/companies": { items: [{ id: 9, company: "Shared Co", status: "pending", opening_count: 8 }], total: 1 },
+    "/api/queue/companies/preview": { companies: [{ id: 9, company: "Shared Co" }], opening_count: 8, pending_count: 4, active_count: 1, protected_count: 3 },
+    "/api/queue/companies/remove": { removed: 1 },
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Companies", exact: true }));
+  await userEvent.click(await screen.findByRole("button", { name: "Remove company Shared Co globally" }));
+  let dialog = await screen.findByRole("alertdialog", { name: "Confirm global company removal" });
+  expect(dialog).toHaveTextContent("8 openings · 4 pending · 1 active · 3 protected");
+  expect(dialog).toHaveTextContent("including work added since this preview");
+  expect(sent(fetch, "/api/queue/companies/remove")).toEqual([]);
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Remove company Shared Co globally" }));
+  dialog = await screen.findByRole("alertdialog");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Confirm global removal" }));
+  await waitFor(() => expect(sent(fetch, "/api/queue/companies/remove")).toEqual([{ ids: [9] }]));
+  expect(await screen.findByText(/Existing application records are kept/)).toBeInTheDocument();
+});
+
+test("removed companies offer restoration, and read-only company views never offer mutations", async () => {
+  const fixtures = { "/api/queue/companies": { items: [{ id: 7, company: "Suppressed Co", status: "removed" }], total: 1 }, "/api/queue/companies/restore": { restored: 1 } };
+  const fetch = setup(fixtures);
+  await userEvent.click(screen.getByRole("button", { name: "Companies", exact: true }));
+  await userEvent.click(await screen.findByRole("button", { name: "Restore company Suppressed Co" }));
+  expect(sent(fetch, "/api/queue/companies/restore")).toEqual([{ ids: [7] }]);
+  expect(await screen.findByText(/Protected applications will not be retried/)).toBeInTheDocument();
+});
+
+test("read-only company browsing keeps drill-down and hides global removal and restoration", async () => {
+  mockFetch({ "/api/queue/openings": { items: [], total: 0 }, "/api/queue/companies": { items: [{ id: 1, company: "Active Co", status: "pending" }, { id: 2, company: "Removed Co", status: "removed" }], total: 2 } });
+  render(<Queue config={{ read_only: true }} />);
+  await userEvent.click(screen.getByRole("button", { name: "Companies", exact: true }));
+  expect(await screen.findByRole("button", { name: "Openings for Active Co" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Remove company/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Restore company/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Pause company|Resume company/ })).toBeNull();
+});
+
+test("deferred company refresh is reported as saved and suppression stays available for correction", async () => {
+  setup({ "/api/queue/add": { results: [{ input: "Working Co", kind: "company", outcome: "deferred_refresh", note: "one refresh after current work settles" }, { input: "Removed Co", kind: "company", outcome: "suppressed", note: "restore explicitly" }], actor: STATE.actor } });
+  await type("Working Co{enter}Removed Co");
+  await userEvent.click(screen.getByRole("button", { name: "Add to queue" }));
+  expect(await screen.findByText(/Saved 1 to the queue. 1 not queued/)).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Job links and companies" })).toHaveValue("Removed Co");
+});
+
+test("a refused company preview cannot offer or send global removal", async () => {
+  const fetch = setup({
+    "/api/queue/companies": { items: [{ id: 8, company: "Changed Co", status: "pending" }], total: 1 },
+    "/api/queue/companies/preview": { __status: 409, body: { error: "Company changed; reload before removal." } },
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Companies", exact: true }));
+  await userEvent.click(await screen.findByRole("button", { name: "Remove company Changed Co globally" }));
+  expect(await screen.findByText("Company changed; reload before removal.")).toBeInTheDocument();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(sent(fetch, "/api/queue/companies/remove")).toEqual([]);
+});
+
+
+test("an unmigrated queue reports the required upgrade instead of pretending it is empty", async () => {
+  setup({ "/api/queue/openings": { items: [], total: 0, migration_required: true }, "/api/queue/companies": { items: [], total: 0, migration_required: true } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Queue database needs an upgrade");
+  expect(screen.getByRole("alert")).toHaveTextContent("jobagent queue companies");
+  expect(screen.queryByText("Nothing here.")).toBeNull();
+  expect(screen.queryByLabelText("Opening pages")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Companies", exact: true }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Queue database needs an upgrade");
+  expect(screen.queryByLabelText("Company pages")).toBeNull();
+  expect(screen.queryByText("Nothing here.")).toBeNull();
+});
+
+test("a read-only unmigrated dashboard explains the upgrade without offering writes", async () => {
+  mockFetch({ "/api/queue/openings": { items: [], total: 0, migration_required: true }, "/api/queue/companies": { items: [], total: 0, migration_required: true } });
+  render(<Queue config={{ read_only: true }} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Queue database needs an upgrade");
+  expect(screen.queryByRole("button", { name: /Add to queue/ })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Companies", exact: true }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Queue database needs an upgrade");
+  expect(screen.queryByRole("button", { name: /Remove company|Restore company/ })).toBeNull();
+});
+
+
+test("a preview resolving after company search changes cannot reopen the old removal dialog", async () => {
+  let resolvePreview;
+  const pending = new Promise((resolve) => { resolvePreview = resolve; });
+  const fetch = setup({
+    "/api/queue/companies": { items: [{ id: 8, company: "Old Co", status: "pending" }], total: 1 },
+    "/api/queue/companies/preview": () => pending,
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Companies", exact: true }));
+  await userEvent.click(await screen.findByRole("button", { name: "Remove company Old Co globally" }));
+  await userEvent.type(screen.getByRole("searchbox", { name: "Search companies" }), "new");
+  await act(async () => resolvePreview({ companies: [{ id: 8, company: "Old Co" }], opening_count: 2, pending_count: 2, active_count: 0, protected_count: 0 }));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(sent(fetch, "/api/queue/companies/remove")).toEqual([]);
+  expect(screen.getByRole("button", { name: "Remove company Old Co globally" })).toBeEnabled();
+});
+
+test("company-scoped start sends only the drilled company id and can be cleared", async () => {
+  const fetch = setup({ "/api/queue/companies": { items: [{ id: 31, company: "Scoped Co", status: "pending", opening_count: 1 }], total: 1 } });
+  await userEvent.click(screen.getByRole("button", { name: "Companies", exact: true }));
+  await userEvent.click(await screen.findByRole("button", { name: "Openings for Scoped Co" }));
+  expect(screen.getByText("Processing scope:")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Start waiting queue for Scoped Co" }));
+  expect(sent(fetch, "/api/queue/start")[0].company_ids).toEqual([31]);
+  await userEvent.click(screen.getByRole("button", { name: "Clear company scope" }));
+  await userEvent.click(screen.getByRole("button", { name: "Start waiting queue", exact: true }));
+  expect(sent(fetch, "/api/queue/start")[1]).not.toHaveProperty("company_ids");
+});
+
+test("company pause and resume are explicit and distinct from global removal", async () => {
+  let paused = false;
+  const fetch = setup({
+    "/api/queue/companies": () => ({ items: [{ id: 12, company: "Pausable Co", status: "done", paused }], total: 1 }),
+    "/api/queue/companies/pause": (init) => { paused = JSON.parse(init.body).paused; return { changed: 1 }; },
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Companies", exact: true }));
+  await userEvent.click(await screen.findByRole("button", { name: "Pause company Pausable Co" }));
+  expect(await screen.findByText("Company paused for new work. An active opening may finish.")).toBeInTheDocument();
+  await userEvent.click(await screen.findByRole("button", { name: "Resume company Pausable Co" }));
+  expect(sent(fetch, "/api/queue/companies/pause")).toEqual([{ ids: [12], paused: true }, { ids: [12], paused: false }]);
+  expect(sent(fetch, "/api/queue/companies/remove")).toEqual([]);
+});
+
+test("opening records expose requisition, Single-mode claim, review and reverse company navigation", async () => {
+  const fetch = setup({
+    "/api/queue": [ROW(80, "filled", { company: "Reverse Co", company_id: 8, req_id: "REQ-800", claimed_by: "single-worker-1", has_application: true })],
+    "/api/queue/companies": { items: [{ id: 8, company: "Reverse Co", status: "done" }], total: 1 },
+  });
+  expect(await screen.findByText("REQ-800")).toBeInTheDocument();
+  expect(screen.getByText("single-worker-1")).toHaveAttribute("title", "Current Single-mode queue claim; not a phase-worker progress report.");
+  expect(screen.getByRole("link", { name: "Review records" })).toHaveAttribute("href", "/review");
+  await userEvent.click(screen.getByRole("button", { name: "Company details for Reverse Co" }));
+  expect(await screen.findByRole("searchbox", { name: "Search companies" })).toHaveValue("Reverse Co");
+  expect(fetch.mock.calls.some(([p]) => p.startsWith("/api/queue/companies?") && p.includes("q=Reverse+Co"))).toBe(true);
 });

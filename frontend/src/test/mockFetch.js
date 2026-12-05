@@ -3,9 +3,19 @@ import { vi } from "vitest";
 // Replace fetch with a table of path -> JSON (or a function of the request). Returns the mock so a test can look at the calls.
 export function mockFetch(routes) {
   const fn = vi.fn(async (path, init = {}) => {
-    const hit = routes[String(path).split("?")[0]];
+    const pathname = String(path).split("?")[0];
+    let hit = routes[pathname];
+    // Older component fixtures describe the flat queue. Adapt those fixtures to the
+    // paginated endpoint; explicit new endpoint fixtures always take precedence.
+    if (hit === undefined && pathname === "/api/queue/openings" && Array.isArray(routes["/api/queue"])) {
+      const params = new URL(String(path), "http://test.local").searchParams;
+      const q = (params.get("q") || "").toLowerCase(), status = params.get("status");
+      const rows = routes["/api/queue"].filter((r) => (!status || r.status === status) && (!q || `${r.company} ${r.title} ${r.url} ${r.status} ${r.role_id} ${r.notes}`.toLowerCase().includes(q)));
+      const offset = Number(params.get("offset") || 0), limit = Number(params.get("limit") || 25);
+      hit = { items: rows.slice(offset, offset + limit), total: rows.length, offset, limit };
+    }
     if (hit === undefined) return { ok: false, status: 404, json: async () => ({ error: "not found" }) };
-    const out = typeof hit === "function" ? await hit(init) : hit;
+    const out = typeof hit === "function" ? await hit(init, path) : hit;
     if (out && out.__status) return { ok: out.__status < 400, status: out.__status, json: async () => out.body ?? {} };
     return { ok: true, status: 200, json: async () => out };
   });

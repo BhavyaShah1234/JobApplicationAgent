@@ -3,13 +3,13 @@ import { post } from "../api.js";
 import { usePoll } from "../hooks.js";
 import Chip from "./Chip.jsx";
 
-const OUTCOME = { added: ["ok", "added"], requeued: ["ok", "queued again"], already: ["", "already queued"], duplicate: ["", "duplicate"], note: ["warn", "note"], needs_retry: ["warn", "not queued"], refused: ["warn", "not queued"], invalid: ["bad", "not understood"] };
-const KEPT = ["needs_retry", "refused", "invalid"]; // lines with these stay in the box to be corrected
+const OUTCOME = { added: ["ok", "added"], requeued: ["ok", "queued again"], already: ["", "already queued"], duplicate: ["", "duplicate"], note: ["warn", "note"], needs_retry: ["warn", "not queued"], refused: ["warn", "not queued"], invalid: ["bad", "not understood"], deferred_refresh: ["ok", "refresh queued"], suppressed: ["warn", "company removed"] };
+const KEPT = ["needs_retry", "refused", "invalid", "suppressed"]; // lines with these stay in the box to be corrected
 const NO_CONTACT = "Could not contact the dashboard. Check the queue and Runs before trying again.";
 
 // The queue: save many job links and companies (also while a run is working), then start the one runner for whatever is waiting. Nothing here can
 // submit. `onChanged` is called after anything that changes the queue.
-export default function RunForm({ onChanged, onStarted }) {
+export default function RunForm({ onChanged, onStarted, selectedCompany, onClearCompany }) {
   const [inputs, setInputs] = useState("");
   const [through, setThrough] = useState("apply");
   const [limit, setLimit] = useState(5);
@@ -26,7 +26,7 @@ export default function RunForm({ onChanged, onStarted }) {
   const changed = () => { reload(); onChanged?.(); };
 
   async function startRunner() {
-    const r = await post("/api/queue/start", { through, limit: Number(limit), browser_mode: "auto", no_ats: noAts, force });
+    const r = await post("/api/queue/start", { through, limit: Number(limit), browser_mode: "auto", no_ats: noAts, force, ...(selectedCompany ? { company_ids: [selectedCompany.id] } : {}) });
     if (r.ok) onStarted?.();
     return r.ok ? { text: `Started the queue (pid ${r.body.pid}): ${r.body.note}.`, ok: true } : { text: r.body.error || "Could not start.", ok: false };
   }
@@ -52,27 +52,22 @@ export default function RunForm({ onChanged, onStarted }) {
     setResults(got);
     const kept = new Set(got.filter((x) => KEPT.includes(x.outcome)).map((x) => x.input));
     setInputs(lines.filter((l) => kept.has(l)).join("\n"));
-    const n = got.filter((x) => x.outcome === "added" || x.outcome === "requeued").length;
+    const n = got.filter((x) => x.outcome === "added" || x.outcome === "requeued" || x.outcome === "deferred_refresh").length;
     const missed = got.filter((x) => KEPT.includes(x.outcome)).length;
     const saved = `Saved ${n} to the queue.${missed ? ` ${missed} not queued (see below).` : ""}`;
     if (!andStart) return { text: saved, ok: !missed };
-    if (r.body.actor?.active) return { text: `${saved} A run is already working, so no second one was started.${r.body.actor.kind === "queue runner" ? " It takes new entries before its next posting, within its limit." : " Start the waiting queue when it has finished."}`, ok: !missed };
+    if (r.body.actor?.active) return { text: `${saved} A run is already working, so no second one was started.${r.body.actor.kind === "queue runner" ? " It takes eligible new entries within its scope and limit." : " Start the waiting queue when it has finished."}`, ok: !missed };
     const started = await startRunner();
     return { text: `${saved} ${started.text}`, ok: started.ok && !missed };
-  });
-
-  const removeRequest = (id) => act(async () => {
-    const r = await post("/api/queue/requests/delete", { ids: [id] });
-    const why = r.ok ? (r.body.refused || []).map((x) => x.why).join("; ") : r.body.error;
-    return why ? { text: why, ok: false } : { text: "Removed the company lookup.", ok: true };
   });
 
   const check = (label, value, set) => <p><label><input type="checkbox" checked={value} onChange={(e) => set(e.target.checked)} /> {label}</label></p>;
   return (
     <div>
       <p className="mut">
-        Paste many job links or company names, one per line. They are saved first and stay saved across restarts. Companies are only names until the queue looks their roles up. Processing takes postings one at a time and stops at the review screen: it cannot submit.
+        Paste many job links or company names, one per line. They are saved first and stay saved across restarts. CSV/XLSX files are parsed into companies and openings; files are not queued. Manage company discovery and removal in Companies. Processing takes postings one at a time and stops at the review screen: it cannot submit.
       </p>
+      <p><strong>Processing scope:</strong> {selectedCompany ? <>{selectedCompany.company} only. <button type="button" className="act sm sec" onClick={onClearCompany}>Clear company scope</button></> : "All eligible companies in the queue."}</p>
       <textarea rows={5} value={inputs} aria-label="Job links and companies" placeholder="One per line: job URLs, company names, or a CSV/XLSX file name in data/" onChange={(e) => setInputs(e.target.value)} />
       {check("Run earlier postings again (failed, blocked, or only partly done)", retry, setRetry)}
       {check("Re-add postings I deleted", restore, setRestore)}
@@ -92,7 +87,7 @@ export default function RunForm({ onChanged, onStarted }) {
       <div className="tools">
         <button type="button" className="act sec" onClick={() => add(false)} disabled={busy || !lines.length}>Add to queue</button>
         <button type="button" className="act" onClick={() => add(true)} disabled={busy || !lines.length}>Add and process</button>
-        <button type="button" className="act" onClick={() => act(startRunner)} disabled={busy || active || !state?.startable}>Start waiting queue</button>
+        <button type="button" className="act" onClick={() => act(startRunner)} disabled={busy || active || !state?.startable}>Start waiting queue{selectedCompany ? ` for ${selectedCompany.company}` : ""}</button>
       </div>
       <p className={msg.ok ? "ok" : "bad"} role="status">{msg.text}</p>
       {results.length > 0 && (
@@ -118,7 +113,7 @@ export default function RunForm({ onChanged, onStarted }) {
                 <li key={x.id}>
                   <Chip tone={x.status === "failed" ? "bad" : x.status === "done" ? "ok" : x.status === "running" ? "run" : "warn"}>{x.status === "done" ? "looked up" : x.status === "pending" ? "waiting for lookup" : x.status}</Chip>{" "}
                   <strong>{x.company}</strong> <span className="mut">{x.note}{x.waiting ? ` · ${x.waiting} posting${x.waiting === 1 ? "" : "s"} still waiting` : ""}</span>{" "}
-                  {x.status !== "running" && <button type="button" className="act sm sec" aria-label={`Remove lookup ${x.company}`} disabled={busy} onClick={() => removeRequest(x.id)}>Remove</button>}
+
                 </li>
               ))}
             </ul>
