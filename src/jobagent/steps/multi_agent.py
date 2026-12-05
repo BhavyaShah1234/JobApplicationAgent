@@ -144,7 +144,7 @@ class IncrementalBulletFix(T.BulletFix):
 
 class IncrementalRepair(T.Repair):
     """Repair a few bullets or coverage annotations while preserving other work."""
-    fixes: list[IncrementalBulletFix] = Field(min_length=1, max_length=8)
+    fixes: list[IncrementalBulletFix] = Field(min_length=1, max_length=T.REPAIR_LIMIT)
 
 
 class WordingBulletFix(IncrementalBulletFix):
@@ -154,14 +154,14 @@ class WordingBulletFix(IncrementalBulletFix):
 
 class WordingRepair(IncrementalRepair):
     """Validated wording edits with duty annotations inherited from their targets."""
-    fixes: list[WordingBulletFix] = Field(min_length=1, max_length=8)
+    fixes: list[WordingBulletFix] = Field(min_length=1, max_length=T.REPAIR_LIMIT)
 
 
 def incremental_repair_schema(jd):
     """Expose valid posting indices without relaxing patch targets or quality gates."""
     bullet=_posting_bullet_schema(IncrementalBulletFix,jd,'PostingBulletFix')
     return create_model('PostingIncrementalRepair',__base__=IncrementalRepair,
-                        fixes=(list[bullet],Field(min_length=1,max_length=8)))
+                        fixes=(list[bullet],Field(min_length=1,max_length=T.REPAIR_LIMIT)))
 
 
 def apply_incremental_repair(f, repair):
@@ -380,7 +380,10 @@ full descriptions use three. Do not demand expansion of a valid short variant.
 - summary: unsupported factual claims. Opening-title checks run in code; do not rejudge the title prefix.
 The opening job title is a TARGET headline, not employment at that company. Apply CANDIDATE FACTS: authorized
 work duties, impact estimates and overall/domain tenure within the declared ceiling do not need extra dated
-proof. Locked Education establishes the listed degrees; never infer missing education because it is outside
+proof. Draft impact estimates may be printed in Experience AND must also be recorded in the same bullet's
+estimated metadata. That metadata is a review trail, not the sole permitted place for the figure. Do not demand
+that an authorized draft estimate be hidden or historically verified before this unsubmitted draft is generated.
+It remains subject to candidate confirmation before submission. Locked Education establishes the listed degrees; never infer missing education because it is outside
 Experience. Employer identities, titles, dates, credentials and repository implementation features remain protected.
 A bullet that presents a worse metric as its achievement (increasing latency, response time, error rate, downtime or cost; reducing throughput,
 uptime or reliability) is an error unless it openly describes a trade-off, a test or a regression; estimate permission does not excuse it.
@@ -606,7 +609,7 @@ def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last
                     'Prefer an annotation-only patch when the current NEW bullet already supports a missing item: '
                     'copy its exact text and return the UNION of its old and newly supported duties. '
                     'A partial repair that closes some gaps is accepted; never erase earlier coverage to fit all gaps '
-                    'in one response. Return no more than eight fixes and keep every text within the schema limit.')
+                    f'in one response. Return no more than {T.REPAIR_LIMIT} fixes and keep every text within the schema limit.')
             })))
             out=_invoke(ctx,agent,model,incremental_repair_schema(ctx['jd']),msgs,log=log,first='json_mode',
                 validator=lambda repair:validate_incremental_repair(f,ctx['jd'],repair,template=ctx['r'],

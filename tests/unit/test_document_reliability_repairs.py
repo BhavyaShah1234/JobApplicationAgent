@@ -194,6 +194,37 @@ def test_quality_identity_retains_the_rule_and_its_quoted_explanation():
     assert M._quality_keys([issue])=={f'role_0 bullet 1 {detail}'}
 
 
+def test_one_bullet_with_two_quality_findings_gets_one_combined_repair_request(tmp_path,monkeypatch):
+    ctx=context(tmp_path);f=current()
+    f.roles[0].bullets[1].text='Coordinated fabrication and installation activities to meet designs.'
+    issues=T.quality(ctx['r'],ctx['jd'],f)
+    assert len(issues)==2
+    monkeypatch.setattr(T,'facts_block',lambda:'Owner policy')
+    prompt=T.build_repair_prompt(ctx['r'],ctx['jd'],f,issues)[1].content
+    assert prompt.count('TARGET role_0 bullet 2')==1
+    assert all(issue in prompt for issue in issues)
+    assert 'ONE fix' in prompt
+
+
+def test_quality_repair_never_requests_more_distinct_targets_than_the_schema_can_return(tmp_path,monkeypatch):
+    ctx=context(tmp_path);f=current();ctx['r'].roles=[ctx['r'].roles[0]]*3
+    f.roles=[T.FillRole(role=i,bullets=[T.FillBullet(text='Configured Python connections for internal applications.',duties=[])
+                                    for j in range(3)]) for i in range(3)]
+    issues=T.quality(ctx['r'],ctx['jd'],f)
+    monkeypatch.setattr(T,'facts_block',lambda:'Owner policy')
+    prompt=T.build_repair_prompt(ctx['r'],ctx['jd'],f,issues)[1].content
+    assert prompt.count('TARGET role_')==T.REPAIR_LIMIT
+    assert '1 target(s) deferred' in prompt
+    assert not any(issue in prompt for issue in issues if issue.startswith('role_2 bullet 3'))
+
+
+@pytest.mark.parametrize('inline',[True,False])
+def test_a_skill_never_lists_itself_as_its_own_concrete_tool(inline):
+    line=T.SkillLine(category='Design and Simulation',terms=['AutoCAD (AutoCAD)' if inline else 'AutoCAD'],
+        tools_for=[] if inline else [T.ToolsFor(term='AutoCAD',tools=['AutoCAD'])])
+    assert line.render()==['AutoCAD']
+
+
 def test_default_full_coverage_fallback_validates_actual_result_before_acceptance(tmp_path,monkeypatch):
     from test_multi_agent import _coverage_repair_fixture,_coverage_template
     jd,f=_coverage_repair_fixture();checked=[]

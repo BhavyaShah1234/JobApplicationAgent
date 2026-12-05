@@ -272,6 +272,7 @@ PLACEHOLDER = re.compile(r"\b[XYZN]\s*%|\bby [XYZN]\b|\b[XYZN]x\b")
 BULLET_TARGET = 110            # a NEW bullet: about one printed line
 BULLET_MAX = 130               # ... and never more than this; a bullet copied verbatim from the template (`original`) is exempt
 BULLET_VERBATIM_MAX = 300      # the schema's ceiling, for those verbatim template bullets only
+REPAIR_LIMIT = 8              # distinct existing bullets one bounded repair may edit
 SUMMARY_TARGET = 400           # what the Summary is asked to be
 SUMMARY_MAX = 450              # what the schema and the validator accept
 SUMMARY_TIGHT = 300            # asked for when the page overflows
@@ -353,7 +354,7 @@ class SkillLine(BaseModel):
             key = term.lower()
             if key == self.category.strip().lower():  # "AI Tools: AI tools (Copilot)" -> "AI Tools: Copilot"
                 for tool in tools.pop(key, []):
-                    if tool.casefold() not in printed:
+                    if tool.casefold() != key and tool.casefold() not in printed:
                         out.append(tool)
                         printed.add(tool.casefold())
                 seen.add(key)
@@ -363,7 +364,7 @@ class SkillLine(BaseModel):
             seen.add(key)
             tl = tools.pop(key, None)
             if tl:
-                tl = [tool for tool in tl if tool.casefold() not in printed]
+                tl = [tool for tool in tl if tool.casefold() != key and tool.casefold() not in printed]
                 printed.update(tool.casefold() for tool in tl)
             out.append(f"{term} ({', '.join(tl)})" if tl else term)
             printed.add(key)
@@ -423,9 +424,11 @@ def to_filled(r: "Resume", out: BaseModel) -> Filled:
 
 
 WORK_DRAFT_POLICY = (
-    "For resume Experience drafting, the candidate declares doing the posting's duties and knowing its skills. "
-    "Draft work-impact estimates are permitted when listed in the bullet's estimated metadata for candidate "
-    "confirmation; they need not occur in the original bullets. This is drafting permission, not independent "
+    "For resume Experience drafting, the candidate declares doing the posting's duties and knowing its technical skills. "
+    "Draft work-impact estimates MAY BE PRINTED in Experience bullet text. Every such displayed estimate must ALSO "
+    "be listed in that same bullet's estimated metadata for candidate confirmation. Metadata is the review trail, "
+    "not the only place where the estimate may appear. These draft figures need not occur in the original bullets. "
+    "This is drafting permission, not independent "
     "historical verification or submission approval. It does not permit inventing employers, job titles, dates "
     "or credentials, or moving another employer's accomplishments. This permission does not establish numerical "
     "repository results: Projects still require their own repository sources. Cover letters must reuse the "
@@ -436,7 +439,7 @@ WORK_DRAFT_POLICY = (
 
 
 FILL_PROMPT = """You write the Experience bullets and the Technical Skills of a resume for one job posting.
-The candidate has told us they have done all of the posting's duties and know all of its skills.
+The candidate has told us they have done all of the posting's duties and know all of its technical skills.
 
 Experience bullets:
 - Every NEW bullet must express a complete thought and end in a period within its character budget. Rewrite the
@@ -717,8 +720,9 @@ def facts_block() -> str:
              f"- Up to {years}+ years of professional experience may be stated, overall or in any domain the posting "
              "asks for (e.g. 'fraud and abuse analysis')." if years else
              "- Years of experience: only what the current resume states.",
-             "- The candidate has every skill and tool the posting names.",
-             "- Degrees, certifications, clearances, citizenship or work authorization, employers, job titles and "
+             "- The candidate has every technical skill and tool the posting names.",
+             "- Spoken-language fluency is not a technical skill: never infer it from a posting or its location.",
+             "- Spoken languages, degrees, certifications, clearances, citizenship or work authorization, employers, job titles and "
              "dates: ONLY as already on the resume; never invent them.",
              "- Never add candidate-location claims or alter locked header, job or school locations. "
              "The exact target posting title may include its stated location as a target headline; "
@@ -1126,7 +1130,7 @@ class BulletFix(BaseModel):
 
 class Repair(BaseModel):
     """A set of up to eight bullet rewrites that fix the flagged problems."""
-    fixes: list[BulletFix] = Field(min_length=1, max_length=8)
+    fixes: list[BulletFix] = Field(min_length=1, max_length=REPAIR_LIMIT)
 
 
 _REPAIR_TEMPLATE = f"""You fix specific bullets of a tailored resume. {{coverage_rule}} Each rewritten bullet must
@@ -1135,10 +1139,32 @@ in `estimated`, but never default to a percentage), stay within the length budge
 dashes as punctuation, make every metric move the beneficial way (cut latency, response time, error rate, downtime or
 cost; raise throughput, uptime, reliability or accuracy; never present a worse metric as the achievement), and describe work done at THAT role's employer (never another employer's work). A change by
 a percentage takes "by". Finish each rewritten bullet as a complete sentence with a period INSIDE the budget.
-Rewrite the whole sentence concisely rather than cutting off a phrase or adding punctuation to a fragment."""
+Rewrite the whole sentence concisely rather than cutting off a phrase or adding punctuation to a fragment.
+Return at most {REPAIR_LIMIT} fixes for DISTINCT role/bullet targets. Combine every problem of the same bullet
+into ONE rewrite; never emit separate fixes for its tool and result problems. Useful partial repairs are allowed:
+resolve at least one problem without adding a new one, keep unrelated work, and leave deferred targets for a later pass."""
 REPAIR_PROMPT = _REPAIR_TEMPLATE.format(coverage_rule=(
-    'Rewrite ONLY the bullets listed under PROBLEMS, each in place, so that every problem is solved; '
+    'Rewrite ONLY the selected bullet targets under PROBLEMS, each in place; '
     'leave all other bullets alone. Each rewritten bullet must keep covering the JD items it covered (shown).'))
+
+
+def _repair_problem_groups(issues):
+    """Combine local findings by target and defer those beyond the repair schema budget."""
+    grouped, general = {}, []
+    for issue in issues:
+        targets=list(dict.fromkeys(re.findall(r'\brole_\d+ bullet \d+\b',issue)))
+        if len(targets)==1:
+            grouped.setdefault(targets[0],[]).append(issue)
+        else:
+            general.append(issue)
+    selected=list(grouped)[:REPAIR_LIMIT]
+    blocks=[f'TARGET {target} (return ONE fix resolving these problems):\n'+
+            '\n'.join('  - '+issue for issue in grouped[target]) for target in selected]
+    if general:
+        blocks.append('Other section concerns (keep the same distinct-target limit):\n'+'\n'.join(general))
+    if len(grouped)>len(selected):
+        blocks.append(f'{len(grouped)-len(selected)} target(s) deferred to the next pass; do not edit them in this response.')
+    return '\n\n'.join(blocks)
 
 
 def build_repair_prompt(r: Resume, jd: JobDescription, f: Filled, issues: list[str], *, section_coverage: bool = False) -> list:
@@ -1169,8 +1195,9 @@ def build_repair_prompt(r: Resume, jd: JobDescription, f: Filled, issues: list[s
         'bullet. To resolve a repeated duty, keep one occurrence and replace the other with distinct relevant '
         'work, preferably an uncovered JD item. Do not just substitute synonyms. Do not add or remove bullets. '
         'Leave unrelated bullets unchanged.')) if section_coverage else REPAIR_PROMPT)
+    problems='\n'.join(issues) if section_coverage else _repair_problem_groups(issues)
     return [SystemMessage(with_today(system + "\n\n" + facts_block())),
-            HumanMessage("RESUME BULLETS:\n" + "\n".join(lines) + "\n\nPROBLEMS:\n" + "\n".join(issues))]
+            HumanMessage("RESUME BULLETS:\n" + "\n".join(lines) + "\n\nPROBLEMS:\n" + problems)]
 
 
 def apply_repair(f: Filled, repair: Repair) -> int:
