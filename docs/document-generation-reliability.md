@@ -9,8 +9,13 @@ submitted and no external ATS scans were spent.
 All seven selected attempts produced a one-page resume and a one-page cover
 letter through the installed `jobagent tailor … --force --no-ats` command.
 Each pair passed 18 saved-file checks and manual inspection of both final PDFs.
-“Accepted” here means a usable draft for owner review, not independently verified
-employment history, eligibility, a complete keyword match or submission approval.
+The owner subsequently approved the newly generated resumes and cover letters,
+completing Step 9’s bounded document acceptance. This approval is bound to the eight
+presented PDF/TeX pairs in
+`outputs/verification/dashboard-closeout-20261205/owner-document-approval.json`.
+It is not independent verification of employment history, eligibility, complete
+keyword matching or authorization to submit applications. Current release-wide
+verification and deployment remain separate.
 
 | Req | Role/location | Total wall | Resume, including its substeps | Cover letter |
 |---|---|---:|---:|---:|

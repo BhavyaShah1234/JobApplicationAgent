@@ -110,3 +110,14 @@ present or away, in the same reply shape as a live answer, so the filler handles
 answer are asked. A question whose identity changed (other section or employer row, help, options, format, required) is a new
 question, and two fields of one request that the page does not tell apart are never saved or replayed: both are asked.
 The candidate's own `answers.md` is not touched. Live answers still reach `learned.yaml` as before.
+
+## Owner-device notification acceptance — 5 December 2026 UTC
+
+The owner enabled notifications on the private current-image dashboard at port
+8767, received a background native HITL alert, clicked it to open Questions and
+answered `done`. This completes the delivery confirmation; a Chrome `onshow`
+event alone was not counted as proof. Permission remains specific to that
+origin/port: enable alerts separately on production port 8765 when using it.
+The dashboard must stay open and presence Available; closed-browser/mobile push
+is not implemented. See [the verification report](../dashboard-verification-20261205.md)
+for the real-browser checks, corrected keyboard-entry defect and release limits.
