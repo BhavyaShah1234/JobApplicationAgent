@@ -66,15 +66,36 @@ Current validation scopes are separate:
   still has two narrow product-ownership concerns, so content acceptance is withheld.
   Exact role-bound review is tested; vendor-attribution reliability remains partial:
   two four-case Voyager probes each passed three cases, with different false blockers.
-  A fresh Multi-phase content/summary integration check is in progress.
+  The fresh `24013e6` Multi-phase pair reached both reviews in 1,408 seconds,
+  including 4.04 seconds of optional-question waiting; exact handoffs and the
+  targeted vendor-ownership content regression passed. This is functional evidence,
+  not owner factual approval or a controlled speed comparison.
   Managed bare-URL employer pacing is corrected and independently reviewed.
   Prior failures and the first failed synthetic-harness proof are retained.
 
 These checks do not establish a full-release pass, four-mode speedup, or approval
 of generated work claims. Production remains unchanged. Remaining mode acceptance
-includes both worker backends, replay benchmarks and 40 unsubmitted attempts
-across ten real postings. The [execution guide](docs/execution.md) documents
+includes clean live comparison across 40 unsubmitted attempts on ten real postings.
+Both worker backends have functional evidence, and native/process plus container
+idle-supervisor recovery passed; in-flight browser-crash recovery remains a separate limit. The [execution guide](docs/execution.md) documents
 host-supervisor commands and the validation gate.
+
+The controlled **fictional** campaign passed all 24 trials (four warmups, 20
+measurements). Median time for ten fictional reviews was **117.19 s** for the
+managed Single control, **97.03 s** for Multi-container, **169.18 s** for
+Multi-phase and **169.29 s** for Hybrid. Phase splitting was slower on this short
+fixture. These are orchestration measurements with fixed logical-CPU affinity;
+they contain no real portal or model work, and managed Single is not the actual
+legacy Single baseline.
+
+The first registered live Hybrid cohort was interrupted after two applications
+reached unsubmitted review and four document pairs were generated. Independent
+review found an untracked zero-defects estimate and unverified alternate-domain
+company-mission sources in Arrive's packet; it was held before upload. An observer
+file-permission mismatch also delayed two optional answers. All failures/waits
+are retained, both worker groups stopped, and no submission occurred. Corrections
+and a newly registered comparison are required; this is not a completed four-mode
+benchmark or a production release.
 
 Each Hybrid edge below is an eligible handoff. It does not broadcast one opening
 to multiple workers: one durable owner claims each phase.

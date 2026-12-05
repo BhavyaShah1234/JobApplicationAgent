@@ -18,6 +18,65 @@ are recorded below.
 Multi-container, Multi-phase and Hybrid are **not released or accepted for production**.
 Do not infer readiness from the diagram or planned flags below.
 
+### Latest checkpoint: 5 December, after the first registered live cohort
+
+This checkpoint supersedes older pending statements in the chronological record
+below. The renewed private Voyager key works; production credentials are unchanged.
+
+- The `24013e6` native Multi-phase pair reached two unsubmitted reviews, with all
+  23 required fields, six phases and four exact artifact handoffs verified. Raw
+  elapsed time was 1,408 s, including 4.04 s of optional-question waiting and retained
+  generation/transport failures. Both groups stopped; no submission occurred.
+  The targeted vendor-product attribution regression passed; draft factual
+  ownership, ATS scores and universal semantic reliability are not established.
+- Real raw-URL pacing at a full company quota retained resolved job metadata and
+  deferred before research/documents/apply. Native/process and container tests
+  also passed pause → stopped attempt → idle-supervisor restart/adoption → resume,
+  with exact handoffs and resource release. This does not prove recovery of an
+  in-flight browser after a crash. Container control used a separately identified
+  fictional callback image, not the production or formal live image.
+- The controlled fictional runtime campaign passed all **24 trials**, including
+  four warmups and five measurements per mode: **240 fictional reviews** and
+  zero submissions. Median makespan per ten fictional jobs:
+
+  | Layout | Median seconds | Managed Single time / layout time |
+  | --- | ---: | ---: |
+  | Managed Single control | 117.19 | 1.000 |
+  | Multi-container | 97.03 | 1.208 |
+  | Multi-phase | 169.18 | 0.693 |
+  | Hybrid | 169.29 | 0.692 |
+
+  Real scheduler/group/receipt/publication/shutdown code ran, but the domain
+  callback was explicitly fictional. Shared affinity allowed logical CPUs 0/1;
+  this was not exclusive physical CPU allocation or a CPU quota. No real portal,
+  provider, ATS or interview-rate conclusion follows. The actual current Single
+  workflow remains the primary live baseline. Evidence:
+  `outputs/verification/queue-hierarchy-20261205/execution-controlled-replay/controlled-24013-01/`.
+- The first registered ten-posting Hybrid cohort (`ae16792c`, immutable `24013e6`)
+  generated four document pairs and reached two unsubmitted reviews. Independent
+  content audit found **an untagged zero-defects outcome** and **unverified
+  alternate-domain company-mission sources** in Arrive's packet. Normal Pause
+  let existing fills finish; Cancel then stopped both groups with zero held
+  permits/reservations. Arrive's packet was not uploaded. The three other arms
+  were not started. The interrupted result and all waits remain evidence; it is
+  not a clean completed benchmark. See
+  `mode-benchmark-design/formal-live-24013-01/interrupted-result.json` under that
+  verification root.
+- The live observer incorrectly applied a private-secret 0600 requirement to
+  native 0644 HITL requests. Its helper now checks owned regular/non-writable
+  request paths plus native live-attempt fencing; the two exact known optional
+  fields were answered through the normal CLI. Avoidable waits remain in raw
+  timings. This was a harness correction, not a runtime performance improvement.
+- Zero-outcome regression reproduction: **11 failed / 7 passed** on the old
+  installed candidate; corrected recognition/tagging passes **18/18**, and the
+  related quantity/letter scope passes **219 tests in 2.79 s** (9.84 s wall).
+  Technical zero-shot, zero-trust, zero-day and non-zero terms remain negative.
+  Company-source/cache admission and direct-consumer corrections are in progress.
+  No newer image or full-suite acceptance is claimed by these source tests.
+
+Forty clean current-candidate live attempts and independent final review remain
+pending. Production is unchanged; the three additional modes stay unreleased.
+
 ### Current integrated-validation checkpoint
 
 The `2b48d3c` candidate passed **438 installed-image tests in 26.67 s** without
