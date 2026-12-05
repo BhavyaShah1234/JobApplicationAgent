@@ -206,10 +206,32 @@ def consistency(letter: Letter, resume: str, jd: JobDescription, company_md: str
     return issues
 
 
+def recipient_location(jd: JobDescription) -> str:
+    """Use only the shared city when title/location suffixes conflict.
+
+    Args:
+        jd: Original structured posting, unchanged by letter formatting.
+
+    Returns:
+        Its first location, or just the shared city if a title explicitly ends
+        in that city and a different two-letter place suffix. This omits
+        disputed detail rather than inferring a country or geocoding an office.
+    """
+    if not jd.locations:
+        return ''
+    location = jd.locations[0]
+    parts = [part.strip() for part in location.split(',')]
+    if len(parts) >= 3 and parts[0]:
+        match = re.search(r'(?:^|[-–,:]\s*)' + re.escape(parts[0]) + r'\s*,\s*([A-Z]{2})\s*$', jd.title)
+        if match and match[1] not in {part.upper() for part in parts[1:]}:
+            return parts[0]
+    return location
+
+
 def recipient(jd: JobDescription) -> str:
     lines = ["Hiring Team", jd.company or ""]
-    if jd.locations:
-        lines.append(jd.locations[0])
+    if location := recipient_location(jd):
+        lines.append(location)
     return "\\\\\n".join(to_latex(x) for x in lines if x)
 
 
@@ -257,6 +279,8 @@ def write(job_dir: Path, jd: JobDescription, company_md: str, model, rounds: int
         (job_dir / stale).unlink(missing_ok=True)
     resume_tex = (job_dir / "resume.tex").read_text()
     resume = resume_text(resume_tex)
+    if getattr(jd, 'locations', None) and recipient_location(jd) != jd.locations[0]:
+        log('cover letter: title/location place suffixes disagree; using only their shared city in the recipient. Raw JD unchanged.')
     template = template_path().read_text()
     # The final resume's contact block is authoritative. A separately saved
     # letter template must not silently keep an older name/contact line.

@@ -163,6 +163,34 @@ def test_transferable_work_and_target_headline_remain_allowed(tmp_path,monkeypat
     assert not any('target posting worksite' in issue for issue in T.quality(ctx['r'],ctx['jd'],f))
 
 
+@pytest.mark.parametrize('rule', ['claims unsupported formal qualification "Microsoft certification"',
+                                'assigns target posting worksite "Horsens site" to a past role'])
+def test_new_source_rules_keep_their_identity_when_the_accused_bullet_changes(rule):
+    before=f'role_0 bullet 1 ("Old Python bullet.") {rule}'
+    after=f'role_0 bullet 1 ("Reworded Python bullet.") {rule}'
+    assert M._quality_keys([before])==M._quality_keys([after])
+    assert M._quality_keys([before])!=M._quality_keys([after.replace('role_0','role_1')])
+
+
+def test_conflicting_recipient_location_uses_shared_city_without_rewriting_the_jd():
+    jd=JobDescription(title='Associate, Applied AI Engineering - Dublin, IE',company='Acme',
+                      locations=['Dublin, Leinster, US'])
+    before=jd.model_dump_json()
+    assert C.recipient_location(jd)=='Dublin'
+    assert 'Dublin' in C.recipient(jd) and 'US' not in C.recipient(jd)
+    assert jd.model_dump_json()==before
+
+
+@pytest.mark.parametrize('title,location', [
+    ('Engineer - San Francisco, CA','San Francisco, CA, US'),
+    ('Engineer - Dublin, IE','Dublin, Leinster, IE'),
+    ('Engineer','Dublin, Leinster, US'),
+    ('Engineer - Other City, IE','Dublin, Leinster, US'),
+])
+def test_recipient_preserves_locations_without_a_matching_explicit_conflict(title,location):
+    assert C.recipient_location(JobDescription(title=title,company='Acme',locations=[location]))==location
+
+
 def current():
     return T.Filled(summary='Data Engineer building Python services and reliable automated data pipelines.',
         roles=[T.FillRole(role=0,bullets=[

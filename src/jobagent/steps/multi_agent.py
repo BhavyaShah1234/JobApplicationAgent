@@ -204,7 +204,7 @@ def retain_repair_coverage(f, repair):
 
 def _quality_keys(issues):
     """Compare target/problem identities without treating the quoted draft as a rule."""
-    return {re.sub(r'^(role_\d+ bullet \d+) \(".*?"\)(?= (?:is|does|uses|has|names|states|says)\b)',
+    return {re.sub(r'^(role_\d+ bullet \d+) \(".*?"\)(?= (?:is|does|uses|has|names|states|says|claims|assigns)\b)',
                    r'\1',issue) for issue in issues}
 
 
