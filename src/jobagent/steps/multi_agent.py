@@ -147,6 +147,16 @@ class IncrementalRepair(T.Repair):
     fixes: list[IncrementalBulletFix] = Field(min_length=1, max_length=8)
 
 
+class WordingBulletFix(IncrementalBulletFix):
+    """A wording edit may retain an empty coverage list on source backfill."""
+    duties: list[Annotated[int, Field(strict=True, ge=0)]] = Field(max_length=T.ITEMS_PER_BULLET)
+
+
+class WordingRepair(IncrementalRepair):
+    """Validated wording edits with duty annotations inherited from their targets."""
+    fixes: list[WordingBulletFix] = Field(min_length=1, max_length=8)
+
+
 def incremental_repair_schema(jd):
     """Expose valid posting indices without relaxing patch targets or quality gates."""
     bullet=_posting_bullet_schema(IncrementalBulletFix,jd,'PostingBulletFix')
@@ -165,6 +175,29 @@ def apply_incremental_repair(f, repair):
     by_role={e.role:e for e in f.roles}
     for fx in repair.fixes:
         by_role[fx.role].bullets[fx.bullet-1].duties=list(fx.duties)
+
+
+def retain_repair_coverage(f, repair):
+    """Bind wording-only fixes to their existing coverage without asking for retags.
+
+    Args:
+        f: Retained draft supplying exact target identities and duty annotations.
+        repair: Wording/estimate edits, each naming an existing role and bullet.
+
+    Returns:
+        A coverage-aware patch for the ordinary validation and merge path.
+
+    Raises:
+        ValueError: A proposed edit does not identify an existing bullet.
+    """
+    by_role={role.role:role for role in f.roles}
+    fixes=[]
+    for fix in repair.fixes:
+        role=by_role.get(fix.role)
+        if role is None or not 1 <= fix.bullet <= len(role.bullets):
+            raise ValueError('Each repair must name an existing role and 1-based bullet')
+        fixes.append(WordingBulletFix(**fix.model_dump(),duties=list(role.bullets[fix.bullet-1].duties)))
+    return WordingRepair(fixes=fixes)
 
 
 def validate_incremental_repair(f, jd, repair, *, template, require_coverage=False):
@@ -526,8 +559,20 @@ def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last
                 out = _invoke(ctx, agent, model, schema, msgs, log=log, deadline_s=180)
         elif targeted:
             # targeted edit: only the bullets the validators named (a full rewrite moves every orphan word)
+            retag = any(t.startswith('REQUIRED JD item indices not covered by any NEW bullet:')
+                        or re.search(r'(?i)duplicat|repeated duty',t) for t in tasks)
             msgs = T.build_repair_prompt(ctx["r"], ctx["jd"], f, tasks + ([f"LAST ROUND: {last}"] if last else []),
-                                        section_coverage=True)
+                                        section_coverage=retag)
+            if not retag:
+                msgs.append(HumanMessage('This is a wording-only repair. Keep the listed work and its covered '
+                    'requirements; change only what the named quality issue requires. The harness retains '
+                    'each target bullet\'s existing duty indices. Do not return duty annotations or retag work.'))
+                out=_invoke(ctx,agent,model,T.Repair,msgs,log=log,first='json_mode',
+                    validator=lambda repair:validate_incremental_repair(f,ctx['jd'],
+                        retain_repair_coverage(f,repair),template=ctx['r']))
+                out=retain_repair_coverage(f,out)
+                log(f"  {agent} agent ({ctx['models'][agent]}): {time.monotonic() - t0:.0f}s")
+                return agent,out
             # Both strategies repair text and coverage together.
             msgs.append(HumanMessage(json.dumps({
                 'jd_items':[{'index':i,'text':text,'coverage_target':need}
@@ -552,7 +597,7 @@ def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last
                       if agent=='experience' else {'skills':SkillsOut,'summary':IncrementalSummaryOut if ctx.get('incremental') else SummaryOut}[agent])
             # Live compact drafts repeatedly exhausted tool/schema retries,
             # then succeeded in JSON mode. Prefer that transport for the full
-            # opt-in experience draft; retain the shared bounded fallbacks.
+            # experience draft in either strategy; retain the bounded fallbacks.
             guards={}
             if agent=='experience' and (ctx.get('incremental') or ctx.get('_require_coverage')):
                 def valid_references(draft):
@@ -578,7 +623,8 @@ def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last
                                          'unsupported claims rather than repeating them.')
                 guards['validator']=changed_summary
             out = _invoke(ctx, agent, model, schema, _section_messages(ctx, agent, f, tasks, last), log=log,**guards,
-                          **({'first':'json_mode'} if ctx.get('incremental') and agent in ('experience','summary') else {}))
+                          **({'first':'json_mode'} if agent=='experience' or
+                             (ctx.get('incremental') and agent=='summary') else {}))
         log(f"  {agent} agent ({ctx['models'][agent]}): {time.monotonic() - t0:.0f}s")
         return agent, out
     except (llm.LLMConfigError, T.ClaimsProfileError):
@@ -614,7 +660,10 @@ def _readable_titles(st: dict, numbers: list[int]) -> dict[int, str] | None:
             return None
         slug = repo.split("/")[-1]
         split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", slug).replace("-", " ").replace("_", " ")
-        pick = next((t for t in (P.card_title(card), split) if t and t.casefold() != slug.casefold() and P.title_supported(t, card)), None)
+        full_title = ' '.join(str(card.get('title') or '').split())
+        pick = next((t for t in (P.card_title(card), full_title, split)
+                     if t and len(t) <= 70 and t.casefold() != slug.casefold()
+                     and P.title_supported(t, card)), None)
         if not pick:
             return None
         titles[n] = pick

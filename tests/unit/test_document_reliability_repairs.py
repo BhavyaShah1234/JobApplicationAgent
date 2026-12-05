@@ -110,6 +110,34 @@ def test_default_coverage_only_patch_cannot_spend_a_round_on_cosmetic_changes(tm
     assert checked==[True]
 
 
+def test_wording_repairs_do_not_ask_the_model_to_retag_accepted_duties(tmp_path,monkeypatch):
+    ctx=context(tmp_path);f=current();checked=[]
+    monkeypatch.setattr(T,'facts_block',lambda:'Owner policy')
+    monkeypatch.setattr(M.llm,'writer',lambda *a,**kw:object())
+    def invoke(ctx,stage,model,schema,messages,**kw):
+        assert schema is T.Repair
+        assert 'wording-only repair' in messages[-1].content
+        result=schema.model_validate({'fixes':[{'role':0,'bullet':1,
+            'text':'Built Python services, reducing failed requests by 25%.','estimated':['25%']}]})
+        kw['validator'](result);checked.append(True);return result
+    monkeypatch.setattr(M,'_invoke',invoke)
+    _,patch=M._run_agent(ctx,'experience',f,['role_0 bullet 1: correct the result wording.'],'')
+    updated=M._merge(ctx,f,{'experience':patch})
+    assert checked==[True] and updated.roles[0].bullets[0].duties==[0]
+    assert updated.roles[0].bullets[0].estimated==['25%']
+    assert updated.roles[0].bullets[1:]==f.roles[0].bullets[1:]
+    bad=T.Repair(fixes=[T.BulletFix(role=9,bullet=1,text='Built Python systems.')])
+    with pytest.raises(ValueError,match='existing role'):M.retain_repair_coverage(f,bad)
+
+
+def test_wording_repairs_preserve_an_empty_source_backfill_annotation():
+    f=current()
+    patch=T.Repair(fixes=[T.BulletFix(role=0,bullet=2,text='Validated OpenCV image inputs to prevent malformed frames.')])
+    bound=M.retain_repair_coverage(f,patch)
+    assert bound.fixes[0].duties==[]
+    assert f.roles[0].bullets[1].duties==[]
+
+
 def test_default_full_coverage_fallback_validates_actual_result_before_acceptance(tmp_path,monkeypatch):
     from test_multi_agent import _coverage_repair_fixture,_coverage_template
     jd,f=_coverage_repair_fixture();checked=[]
@@ -118,6 +146,7 @@ def test_default_full_coverage_fallback_validates_actual_result_before_acceptanc
     monkeypatch.setattr(M.llm,'writer',lambda *a,**kw:object())
     monkeypatch.setattr(M,'_section_messages',lambda *a:[])
     def invoke(ctx,stage,model,schema,messages,**kw):
+        assert kw['first']=='json_mode'
         with pytest.raises(ValueError,match='Coverage rewrite must cover'):
             kw['validator'](NS(role_0=f.roles[0].bullets))
         bullets=[b.model_copy(deep=True) for b in f.roles[0].bullets]
@@ -133,6 +162,18 @@ def card(name,title,summary):
     return {'full_name':'me/'+name,'url':'https://github.com/me/'+name,'title':title,'summary':summary,
             'readme':'','tech_stack':['Python'],'fields':['Software'],'owned':True,'kind':'application',
             'substance':4,'results':[],'created_at':'2025-01-01T00:00:00Z'}
+
+
+def test_title_repair_uses_full_source_identity_when_its_canonical_stem_is_bare():
+    cards=[card('InternshipChatbot',
+        'InternshipChatbot — Local RAG Chatbot for the Helios Scholar Internship and Handbook',
+        'A local handbook chatbot.'),
+        card('hiring','hiring — Salary Prediction ML Model Deployment','Predicts salaries from applicant inputs.')]
+    st={'kept':2,'ranked':[{'repo':c['full_name']} for c in cards],
+        'evidence':{c['full_name'].casefold():P.evidence_snapshot(c) for c in cards}}
+    titles=M._readable_titles(st,[1,2])
+    assert titles=={1:'Internship Chatbot',2:'hiring — Salary Prediction ML Model Deployment'}
+    assert all(P.title_supported(t,cards[i-1]) for i,t in titles.items())
 
 
 def project_world(monkeypatch):
