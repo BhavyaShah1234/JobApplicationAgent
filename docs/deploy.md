@@ -36,8 +36,8 @@ If the smoke test fails it **goes back to the previous image by itself** and exi
 
 ## Backup and restore
 `scripts/agentctl backup` writes `backups/agent-<time>.tar.gz` (mode 600, with a checksum) holding `data/` and `state/`; `--with-outputs` adds `outputs/`.
-Run backup with all jobs and other state writers idle, preferably after `scripts/agentctl down`; backup does not quiesce SQLite itself.
-It leaves out `.env`, browser/desktop profiles, logs, HITL state (including presence/pending answers), and lock files. **The VAULT_KEY is not in the archive on purpose**: an archive next to its own key would make the
+The helper requires host `python3` and snapshots each SQLite database using SQLite's backup API, including committed data still in its WAL. It never archives live journal/SHM files or changes the source database's journal mode. Each database is consistent independently; this is not a transaction across databases, documents and the vault. If a new state database appears during archiving, the helper refuses to publish a partial backup. For a coordinated restore point, leave all writers idle, preferably after `scripts/agentctl down`.
+It leaves out `.env`, browser/desktop profiles, logs, HITL state (including presence/pending answers), private benchmark files and lock files. **The VAULT_KEY is not in the archive on purpose**: an archive next to its own key would make the
 encryption pointless. Store the key somewhere safe (a password manager); without it `state/vault.enc` cannot be read.
 `scripts/agentctl restore FILE --yes` puts an archive back, but only while the container is stopped, checking its checksum if a `.sha256` sidecar is present, and the folders it replaces
 are moved to `data.before-restore-<time>` / `state.before-restore-<time>`, not deleted.

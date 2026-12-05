@@ -7,6 +7,12 @@ status and the four planned execution modes are in [Step 31](steps/31-async-exec
 Use a build containing these changes for the company controls below. Single is the
 default; the three concurrent modes remain gated behind acceptance.
 
+Writable queue databases use SQLite WAL on local storage shared by processes on
+one host. The dashboard continues opening the database read-only. This does not
+support sharing the state directory over a network filesystem. Use
+`scripts/agentctl backup` for a consistent SQLite snapshot, including committed
+WAL data; see [backup and restore](deploy.md#backup-and-restore).
+
 ## Dashboard (Queue page)
 
 - **Add to queue** saves the pasted lines (job links, company names, or the name of a CSV/XLSX file in `data/`), up to 200 at once. Each line gets its own result; lines that were not queued stay in the box.

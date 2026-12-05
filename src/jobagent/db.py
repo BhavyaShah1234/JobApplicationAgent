@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+import time
 from pathlib import Path
 
 SCHEMA = """
@@ -377,7 +378,70 @@ def create_schema(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _enable_wal(conn: sqlite3.Connection) -> None:
+    """Enable WAL for writable files; memory databases keep their native mode.
+
+    WAL coordinates processes on one host with working shared-memory/file locks.
+    This does not establish support for a network filesystem. Read-only dashboard
+    connections deliberately do not call this writable initialization path.
+
+    Args:
+        conn: A newly opened writable connection with no caller transaction.
+
+    Raises:
+        RuntimeError: SQLite did not accept WAL for a file-backed database.
+        sqlite3.Error: SQLite refused the journal transition; never fall back.
+    """
+    databases = conn.execute("PRAGMA database_list").fetchall()
+    if not any(row[1] == "main" and row[2] for row in databases):
+        return
+    timeout_ms = int(conn.execute('PRAGMA busy_timeout').fetchone()[0])
+    deadline = time.monotonic() + timeout_ms / 1000
+    try:
+        while True:
+            # A journal transition may return SQLITE_BUSY immediately rather
+            # than invoke SQLite's busy handler (read-to-write lock upgrade).
+            # Retry only lock contention, within the original total timeout.
+            remaining = max(0, int((deadline - time.monotonic()) * 1000))
+            conn.execute(f'PRAGMA busy_timeout={remaining}')
+            try:
+                current = conn.execute('PRAGMA journal_mode').fetchone()[0]
+                if str(current).lower() == 'wal':
+                    return
+                transition_wait = deadline - time.monotonic()
+                if timeout_ms and transition_wait <= 0:
+                    raise sqlite3.OperationalError('database is locked: WAL initialization deadline exceeded')
+                conn.execute(f'PRAGMA busy_timeout={max(0, int(transition_wait * 1000))}')
+                actual = conn.execute('PRAGMA journal_mode=WAL').fetchone()[0]
+                if str(actual).lower() != 'wal':
+                    raise RuntimeError(f'SQLite refused WAL initialization (journal mode: {actual})')
+                return
+            except sqlite3.OperationalError as exc:
+                code = getattr(exc, 'sqlite_errorcode', 0) & 255
+                wait = deadline - time.monotonic()
+                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or wait <= 0 or conn.in_transaction:
+                    raise
+                time.sleep(min(0.05, wait))
+    finally:
+        conn.execute(f'PRAGMA busy_timeout={timeout_ms}')
+
+
 def connect(path: Path | None = None) -> sqlite3.Connection:
+    """Open and migrate a writable database with same-host WAL coordination.
+
+    Args:
+        path: Database path, or the configured state database when omitted.
+
+    Returns:
+        A connection with named rows, foreign keys and the existing 30-second
+        busy timeout. No synchronous/durability setting is weakened. File-backed
+        databases use WAL; backups must use SQLite's backup API or a quiescent,
+        checkpointed copy rather than copying the main file alone.
+
+    Raises:
+        sqlite3.Error: Opening, WAL initialization or migration fails.
+        RuntimeError: A file-backed database does not accept WAL.
+    """
     if path is None:
         from jobagent.config import get_settings
 
@@ -387,6 +451,7 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.create_function("jobagent_job_key", 1, job_key, deterministic=True)
     try:
+        _enable_wal(conn)
         create_schema(conn)
         missing=[(table,column,decl) for table,column,decl in MIGRATIONS
                  if column not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}]
@@ -429,6 +494,11 @@ def migrate_relationships(conn: sqlite3.Connection) -> None:
     Unknown legacy postings get non-queueable identity rows. Orphan attempt history gets an uncertain application instead
     of being discarded or made retryable. Triggers keep old clients' path-only inserts linked during migration rollout.
     """
+    # An already-current opener only reads metadata. Even redundant CREATE can
+    # request writer access, which is unnecessary behind an active publisher.
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").fetchone():
+        if conn.execute("SELECT 1 FROM schema_migrations WHERE version='relationships_v1'").fetchone():
+            return
     conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
     if conn.execute("SELECT 1 FROM schema_migrations WHERE version='relationships_v1'").fetchone():
         return

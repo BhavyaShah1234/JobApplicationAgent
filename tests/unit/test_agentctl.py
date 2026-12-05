@@ -51,13 +51,17 @@ def world(tmp_path):
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
     shutil.copy(ROOT / "scripts" / "agentctl", repo / "scripts" / "agentctl")
+    shutil.copy(ROOT / "scripts" / "backup_state.py", repo / "scripts" / "backup_state.py")
     shutil.copy(ROOT / "scripts" / "setup_env.sh", repo / "scripts" / "setup_env.sh")
     for d in ("data/templates", "state/chrome-profile", "state/logs", "outputs/acme"):
         (repo / d).mkdir(parents=True)
     (repo / "data" / "applicant.yaml").write_text("name: Test\n")
     (repo / "data" / "templates" / "resume.tex").write_text("tex")
     (repo / "state" / "vault.enc").write_text("encrypted")
-    (repo / "state" / "jobs.sqlite").write_text("db")
+    import sqlite3
+    with sqlite3.connect(repo / 'state' / 'jobs.sqlite') as conn:
+        conn.execute('CREATE TABLE proof (value TEXT)')
+        conn.execute("INSERT INTO proof VALUES ('initial')")
     (repo / "state" / "chrome-profile" / "Cookies").write_text("secret cookies")
     (repo / "state" / "logs" / "run.log").write_text("log")
     (repo / "outputs" / "acme" / "resume.pdf").write_text("pdf")
@@ -114,6 +118,90 @@ def test_backup_holds_the_data_and_vault_but_never_the_env_file_or_the_browser_p
     assert world.run("backup", "--with-outputs").returncode == 0
     newest = sorted((world.repo / "backups").glob("*.tar.gz"))[-1]
     assert any(n.startswith("outputs/") for n in tarfile.open(newest).getnames())
+
+
+def test_backup_snapshots_live_wal_databases_without_sidecars_or_private_benchmark_keys(world, tmp_path):
+    import sqlite3
+    from contextlib import ExitStack, closing
+
+    private = world.repo / 'state' / 'benchmarks'
+    private.mkdir()
+    (private / 'voyager-validation.key').write_text('private-test-key')
+    with ExitStack() as stack:
+        writers = []
+        for name in ('jobs.sqlite', 'checkpoints.sqlite'):
+            conn = stack.enter_context(closing(sqlite3.connect(world.repo / 'state' / name)))
+            writers.append(conn)
+            assert conn.execute('PRAGMA journal_mode=WAL').fetchone()[0] == 'wal'
+            conn.execute('PRAGMA wal_autocheckpoint=0')
+            conn.execute('CREATE TABLE IF NOT EXISTS proof (value TEXT)')
+            conn.execute("INSERT INTO proof VALUES ('committed in WAL')")
+            conn.commit()
+            assert (world.repo / 'state' / (name + '-wal')).stat().st_size > 0
+            conn.execute("INSERT INTO proof VALUES ('not committed')")
+        result = world.run('backup')
+        assert result.returncode == 0, result.stderr
+        archive = next((world.repo / 'backups').glob('*.tar.gz'))
+        with tarfile.open(archive) as saved:
+            names = saved.getnames()
+            assert not any(n.endswith(('-wal', '-shm', '-journal')) or 'benchmarks' in n for n in names)
+            for name in ('jobs.sqlite', 'checkpoints.sqlite'):
+                target = tmp_path / name
+                target.write_bytes(saved.extractfile('state/' + name).read())
+                with closing(sqlite3.connect(target)) as restored:
+                    assert restored.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+                    values = [r[0] for r in restored.execute('SELECT value FROM proof')]
+                    assert 'committed in WAL' in values and 'not committed' not in values
+        # The backup must neither checkpoint nor interrupt the live writers.
+        assert all(conn.in_transaction for conn in writers)
+        assert (world.repo / 'state/jobs.sqlite-wal').exists()
+
+
+def test_backup_refuses_a_corrupt_database_without_publishing_an_archive(world):
+    (world.repo / 'state/jobs.sqlite').write_bytes(b'not a SQLite database')
+    result = world.run('backup')
+    assert result.returncode == 1 and 'no archive published' in result.stderr
+    assert not list((world.repo / 'backups').glob('*.tar.gz'))
+
+
+def test_backup_never_archives_orphan_sqlite_sidecars(world):
+    for suffix in ('-wal', '-shm', '-journal'):
+        (world.repo / 'state' / ('orphan.sqlite' + suffix)).write_bytes(b'orphan')
+    result = world.run('backup')
+    assert result.returncode == 0, result.stderr
+    with tarfile.open(next((world.repo / 'backups').glob('*.tar.gz'))) as archive:
+        assert not any(n.endswith(('-wal', '-shm', '-journal')) for n in archive.getnames())
+
+
+@pytest.mark.parametrize('suffix', ['.sqlite', '.sqlite3', '.db'])
+def test_database_created_during_archiving_cannot_bypass_sqlite_snapshot(world, tmp_path, monkeypatch, suffix):
+    import importlib.util
+    import sqlite3
+    spec = importlib.util.spec_from_file_location('backup_state_under_test', world.repo / 'scripts/backup_state.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    original = tarfile.TarFile.add
+    live = []
+
+    def race(archive, name, *args, **kwargs):
+        if kwargs.get('arcname') == 'state':
+            conn = sqlite3.connect(world.repo / ('state/late' + suffix))
+            live.append(conn)
+            conn.execute('PRAGMA journal_mode=WAL')
+            conn.execute('CREATE TABLE proof(value TEXT)')
+            conn.execute("INSERT INTO proof VALUES('committed in WAL')")
+            conn.commit()
+        return original(archive, name, *args, **kwargs)
+
+    monkeypatch.setattr(tarfile.TarFile, 'add', race)
+    target = tmp_path / 'must-not-publish.tar.gz'
+    try:
+        with pytest.raises(RuntimeError, match='appeared during backup'):
+            module.backup(world.repo, target)
+        assert not target.exists()
+    finally:
+        for conn in live:
+            conn.close()
 
 
 def test_restore_refuses_without_yes_or_while_running_and_otherwise_moves_the_old_folders_aside(world):

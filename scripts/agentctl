@@ -123,11 +123,12 @@ cmd_backup() {
   [ "${1:-}" = "--with-outputs" ] && with_out=1
   ts="$(date -u +%Y%m%dT%H%M%SZ)"; mkdir -p backups; out="backups/agent-$ts.tar.gz"
   local items=(data state); [ "$with_out" -eq 1 ] && items+=(outputs)
-  tar -czf "$out" --exclude='state/chrome-profile' --exclude='state/desktop-browser' --exclude='state/carvana-desktop' --exclude='state/logs' \
-      --exclude='state/browser.lock' --exclude='state/*.lock' --exclude='state/hitl' "${items[@]}" || die "backup failed"
+  command -v python3 >/dev/null 2>&1 || die "backup needs python3 for consistent SQLite snapshots"
+  local backup_args=(); [ "$with_out" -eq 1 ] && backup_args+=(--with-outputs)
+  python3 scripts/backup_state.py "$ROOT" "$out" "${backup_args[@]}" || die "backup failed (no archive published)"
   chmod 600 "$out"; sha256sum "$out" > "$out.sha256"
   echo "wrote $out ($(du -h "$out" | cut -f1)); contains: ${items[*]}"
-  echo "NOT inside: .env (so the vault key is not stored next to the vault), the browser profile, logs. Keep the VAULT_KEY somewhere safe: without it vault.enc is unreadable."
+  echo "NOT inside: .env (so the vault key is not stored next to the vault), the browser profile, logs, HITL and private benchmarks. SQLite databases use consistent snapshots. Keep the VAULT_KEY somewhere safe: without it vault.enc is unreadable."
 }
 
 cmd_restore() {

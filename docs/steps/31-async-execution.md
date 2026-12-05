@@ -5,15 +5,16 @@ latest plan: CSV files are temporary import inputs, never a third queue. The
 company/opening prerequisite must pass Single-mode acceptance before implementation
 of the three additional execution modes begins.
 
-Current offline validation passed **4,222 fast-tier tests in 149.80 s** (155.26 s
+Current offline validation passed **4,239 fast-tier tests in 139.55 s** (145.73 s
 wall time, memory-backed temporary test files; browser/simulation tests excluded
 and the known docstring audit checked separately). An earlier disk-backed queue
 integration snapshot passed **351 tests in 719.27 s**. The current frontend passed
 **144 tests in 19.06 s**, and a real-Chrome/private HTTP/SQLite check passed ten
 queue controls; its process launch was a labelled stand-in, with native CLI child
 dispatch covered separately by the backend tests. These scopes are not a full
-release suite or live portal acceptance. Installed-image verification, live
-ten-company discovery and two review-stage applications remain pending.
+release suite or live portal acceptance. Installed discovery checks passed 104
+tests from revision `77326c7` without host source overlays. Live ten-company
+acceptance and two review-stage applications remain pending.
 Multi-container, Multi-phase and Hybrid are **not implemented or ready for use**.
 Do not infer readiness from the diagram or planned flags below.
 
@@ -34,13 +35,32 @@ propagates explicit enumeration completeness to both queue entry points. Empty
 verified feeds remain distinct from unsupported, truncated or provisional results.
 Focused discovery checks passed 99 tests; the final local-browser scope passed
 11 tests. The current fast-tier result above includes the additional source guards.
-The earlier installed image proved queue controls, not these later discovery fixes.
+The `77326c7` installed-image scope covers these discovery fixes; the earlier
+installed queue-control scope is separate.
 
-A second four-file cohort uses ten different canonical contact-company items:
+A second four-file cohort used ten distinct canonical contact-company items:
 Veeva Systems; MongoDB and Coram.ai; Carvana, DoorDash and Dropbox; Zoox, Pure
-Storage, Samsara and Roku. Actual provider coverage remains to be verified by the
-native agent. This is a functional prerequisite, separate from the later fixed
-five-portal timing comparison. The first cohort and its failures remain evidence.
+Storage, Samsara and Roku. Its native command finished in **893.17 s**, exit 1:
+seven complete public catalogs, **2,421 listings and 41 queued matches**, one
+successful JD scrape, zero applications/submissions. Carvana, DoorDash and Dropbox
+stopped at access checks and remained failed/blocked, not complete. Four-file
+imports, a native restart and later overlapping imports preserved ten company
+identities with zero CSV queue items. The all-ten/review-stage gate did not pass.
+
+The dashboard reflected actual discovery counts, but DELETE journal contention
+caused a 4.75 s response and a separate read timeout during publication. The next
+candidate enables same-host SQLite WAL without weakening durability and uses
+SQLite backup snapshots instead of copying live database/journal files. Its initial 22
+focused checks passed; broader tests and independent review caught a startup
+transition race and two backup/timeout edge cases, which were corrected. The final
+4,239-test fast tier above includes all those regressions. Image/live validation
+remains separate.
+
+A third functional cohort is prepared: retain the seven second-cohort companies
+and replace the three blocked selections with AlphaSights, TRM Labs and dbt Labs
+from the same contacts file. Their catalogs have not yet passed validation. This
+is not a timing comparison or a claim that the blocked companies now work. Both
+earlier cohorts and their failures remain evidence.
 
 ## 1. Owner's execution diagram
 
