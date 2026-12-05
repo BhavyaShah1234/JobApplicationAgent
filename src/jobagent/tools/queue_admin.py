@@ -3,6 +3,7 @@
 The queue is the `jobs` table. Only a posting that nobody is working on and that has no application on record can be deleted
 (`queued`, `needs_review`, `skipped`, `failed`, `blocked`); a `running`, `scraped`, `applied` or `closed` posting is a record or is in use and
 is refused with the reason. A deleted address is remembered in `queue_removed`, so the next discovery run does not put it back.
+Rows linked to execution or accepted advisory history are retained as cancelled records.
 """
 
 import sqlite3
@@ -31,6 +32,7 @@ def delete(conn: sqlite3.Connection, ids: list[int]) -> dict:
     deleted, refused = 0, []
     from jobagent.tools import company_queue as C
     managed_history = C._table(conn, 'execution_tasks')
+    advisory_history = C._table(conn, 'company_skill_observations')
     with conn:
         for jid in dict.fromkeys(ids):
             row = conn.execute("SELECT status, url, company, title FROM jobs WHERE id = ?", (jid,)).fetchone()
@@ -46,8 +48,14 @@ def delete(conn: sqlite3.Connection, ids: list[int]) -> dict:
                 # also the canonical address, which is how discovery looks a deleted posting up (a pasted link is kept as given)
                 for url in dict.fromkeys((row["url"], url_key(row["url"]) if row["url"].lower().startswith("http") else row["url"])):
                     conn.execute("INSERT OR REPLACE INTO queue_removed (url, company, title) VALUES (?, ?, ?)", (url, row["company"], row["title"]))
+                retained = []
                 if managed_history and conn.execute('SELECT 1 FROM execution_tasks WHERE job_id=? LIMIT 1', (jid,)).fetchone():
-                    conn.execute("UPDATE jobs SET status='cancelled',company_cancel_requested=1,notes='Removed from queue; execution history retained' WHERE id=?", (jid,))
+                    retained.append('execution')
+                if advisory_history and conn.execute('SELECT 1 FROM company_skill_observations WHERE job_id=? LIMIT 1', (jid,)).fetchone():
+                    retained.append('accepted company skill context')
+                if retained:
+                    note = 'Removed from queue; ' + ' and '.join(retained) + ' history retained'
+                    conn.execute("UPDATE jobs SET status='cancelled',company_cancel_requested=1,notes=? WHERE id=?", (note, jid))
                 else:
                     conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
                 deleted += 1

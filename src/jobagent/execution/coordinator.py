@@ -114,9 +114,10 @@ class Supervisor:
 
     def connect(self):
         """Initialize coordinator-owned additive schema outside worker processes."""
-        from jobagent.tools import queue_ingest
+        from jobagent.tools import queue_ingest, company_skill_context
         conn = queue_ingest.connect(self.settings)
         store.ensure_schema(conn)
+        company_skill_context.ensure_schema(conn)
         return conn
 
     def capabilities(self):
@@ -446,6 +447,7 @@ class Supervisor:
         from jobagent.execution.publication import finalize
         from jobagent.execution.learning import publish_learning
         from jobagent.execution.cache_publish import publish_caches
+        from jobagent.execution.company_skill_context import ContextPublicationError, publish_company_context
         path = self._execution_root(scope.execution_id) / 'accepted' / (scope.attempt_id + '.json')
         expected = {'version': 1, 'task_id': scope.task_id, 'token': scope.token,
                     'manifest_sha256': published['sha256']}
@@ -457,7 +459,16 @@ class Supervisor:
         final = finalize(conn, scope, published, self.settings)
         caches = publish_caches(conn, scope, published, self.settings)
         learning = publish_learning(conn, scope, published, self.settings)
-        write_private(path, {**expected, 'final': final, 'caches': caches, 'learning': learning})
+        try:
+            company_context = publish_company_context(conn, scope, published, self.settings)
+        except (ContextPublicationError, sqlite3.Error) as exc:
+            # Demand summaries are advisory. Existing publication/cache checks
+            # above still enforce artifact identity and every accepted byte.
+            company_context = {'recorded': False, 'error': type(exc).__name__, 'note': str(exc)[:400]}
+            self.log('company skills: accepted application retained; advisory context not recorded ('
+                     + type(exc).__name__ + ')')
+        write_private(path, {**expected, 'final': final, 'caches': caches, 'learning': learning,
+                             'company_context': company_context})
 
     def _collect(self, conn, run, groups, snapshot):
         """Accept only receipts followed by the native descendant-stop acknowledgment."""

@@ -904,8 +904,21 @@ def scrape(page: Page, url: str, hitl: Hitl, log=print) -> ScrapeResult:
         memory.note(f"job description lives in `{selector}`")
     memory.record_visit(url, ok=not missing, content_selector=selector if selector not in ("vision",) else None,
                         has_jsonld=posting is not None)
-    job_id, out = save(jd, url, jd_text, provenance(url, posting, headings, header, jd_text, selector,
-                                                    [c for c in grounding if c.startswith("flag:")]))
+    capture = provenance(url, posting, headings, header, jd_text, selector,
+                         [c for c in grounding if c.startswith("flag:")])
+    job_id, out = save(jd, url, jd_text, capture)
+    if not missing:
+        # Saving an incomplete/cached JD is not acceptance. Only this existing
+        # complete-extraction boundary may stage new advisory source evidence.
+        import sqlite3
+        from jobagent.execution.context import current as managed_scope
+        from jobagent.tools import company_skill_context
+        try:
+            company_skill_context.stage_accepted(out)
+            if managed_scope() is None:
+                company_skill_context.record_single(out)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            log(f"company skills: advisory source not recorded ({type(exc).__name__}); posting outcome is unchanged")
     log(f"scrape: {jd.title} @ {jd.company} → {out} ({'complete' if not missing else 'missing ' + ', '.join(missing)})")
     return ScrapeResult(jd, job_id, out, portal, used_memory, selector, len(jd_text), via_vision)
 

@@ -169,6 +169,50 @@ def register(app: typer.Typer, console) -> None:
             mates = [g.nodes[c]["name"] for c, _ in sorted(g.children(duty), key=lambda x: -x[1]) if c != sid][:8]
             console.print(f"  duty '{g.nodes[duty]['name']}' ({w} posting(s)); roles: {', '.join(roles)}; with: {', '.join(mates)}", highlight=False)
 
+    @skills_app.command("company-context")
+    def company_context(company: str, role: str = typer.Option(None, help="Only this recorded role family."),
+                        limit: int = typer.Option(20, min=1, max=100, help="Maximum skills; at most 20 posting sources per skill."),
+                        json_output: bool = typer.Option(False, "--json", help="Print structured advisory evidence.")) -> None:
+        """Show observed employer demand without changing skills or candidate ownership.
+
+        Args:
+            company: Canonical employer name or an explicitly verified alias.
+            role: Optional recorded target-role family.
+            limit: Maximum displayed skills, with independently bounded source lists.
+            json_output: Emit the full structured evidence rather than a compact table.
+        """
+        import sqlite3
+        from jobagent.config import get_settings
+        from jobagent.tools import company_queue, company_skill_context
+        path = get_settings().state_dir / 'jobs.sqlite'
+        result = {'available': False, 'company': company, 'unique_postings': 0, 'skills': [],
+                  'note': 'No accepted company-context evidence is available; legacy outputs are not backfilled.'}
+        if path.is_file():
+            conn = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+            conn.row_factory = sqlite3.Row
+            try:
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='companies'").fetchone():
+                    owner = company_queue.resolve_company(conn, company)
+                    if owner is not None:
+                        result = company_skill_context.summary(conn, owner['id'], role_id=role, limit=limit, source_limit=20)
+                        result['company'] = owner['company']
+            finally:
+                conn.close()
+        if json_output:
+            console.print_json(data=result)
+            return
+        console.print(f"{result['company']}: {result['unique_postings']} unique accepted posting(s); advisory requirements only",
+                      highlight=False)
+        if not result['available']:
+            console.print(result['note'], highlight=False)
+        for skill in result['skills']:
+            console.print(f"  {skill['skill']}: {skill['posting_count']} posting(s), required {skill['required_count']}, "
+                          f"preferred {skill['preferred_count']}, duty {skill['duty_count']}, unspecified {skill['unspecified_count']}",
+                          highlight=False)
+        if result['available']:
+            console.print('Counts describe named-skill source mentions, not complete hiring requirements or candidate ownership; use --json for sources.',
+                          highlight=False)
+
     @skills_app.command("suggest")
     def suggest(job_dir: Path) -> None:
         """Neighbouring skills for a job folder's posting: the ones you have (usable on the resume) and the ones to confirm."""
