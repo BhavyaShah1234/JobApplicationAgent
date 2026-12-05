@@ -340,6 +340,14 @@ def record_url_alias(conn: sqlite3.Connection, alias: str, canonical: str) -> No
     from jobagent.tools.jobqueue import canonical_url
 
     a, c = canonical_url(alias), canonical_url(canonical)
+    from jobagent.execution.context import current, ManagedIdentityConflict
+    scope = current()
+    if scope is not None:
+        owner = job_for_urls(conn, c)
+        other = job_for_urls(conn, a)
+        if owner is None or (other is not None and other['id'] != owner['id']):
+            raise ManagedIdentityConflict('Managed alias would merge different postings')
+        scope.assert_job(conn, owner['id'])
     if a and c and a != c:
         with conn:
             conn.execute("INSERT OR IGNORE INTO url_aliases (alias, canonical) VALUES (?, ?)", (a, c))
@@ -442,6 +450,10 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
         sqlite3.Error: Opening, WAL initialization or migration fails.
         RuntimeError: A file-backed database does not accept WAL.
     """
+    from jobagent.execution.context import database_override
+    managed = database_override(path)
+    if managed is not None:
+        return managed
     if path is None:
         from jobagent.config import get_settings
 
@@ -479,6 +491,13 @@ def ensure_job(conn: sqlite3.Connection, jd: dict, key: str) -> int:
     """Return the stable posting row, including source/apply aliases; never invent an external posting URL."""
     urls = [u for u in (jd.get("source_url"), jd.get("apply_url"), jd.get("url")) if u]
     row = job_for_urls(conn, *urls) if urls else None
+    from jobagent.execution.context import current
+    scope = current()
+    if scope is not None:
+        if row is None:
+            from jobagent.execution.context import ManagedIdentityConflict
+            raise ManagedIdentityConflict('Managed stages cannot invent another posting identity')
+        scope.assert_job(conn, row['id'])
     if row is not None:
         return row["id"]
     from jobagent.tools.jobqueue import canonical_url

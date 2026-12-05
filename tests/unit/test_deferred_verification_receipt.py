@@ -7,6 +7,7 @@ differs by the one defect only and is then accepted."""
 import imaplib
 import time
 from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 from playwright.sync_api import sync_playwright
@@ -96,12 +97,14 @@ def submit_code(site, origin=ORIGIN):
 
 
 def mail_in(tmp_path, epoch="1700000001", to=ME, uid="5", mid=None):
-    inbox, _ = make(tmp_path, [])
+    inbox, _ = make(tmp_path / f'mail-{uuid4().hex}', [])
     msg = vendor_mail(uid, to, NOW - timedelta(minutes=1))
     if mid:
         msg.mid = mid
     inbox._imap = EpochImap([msg], epoch)
-    return inbox, inbox.fetch_headers(uid)
+    mail, _ = inbox.wait_for_verification('https://vendor.com', NOW - timedelta(minutes=2), address=to, timeout_s=0)
+    inbox._imap.log.clear()  # The receipt tests measure subsequent exact-UID header reads, not initial code selection.
+    return inbox, mail
 
 
 def receipt_for(site, tmp_path, origin=ORIGIN, **kw):

@@ -25,6 +25,11 @@ def execution(*, new=False, **values):
     context = {} if new else metadata()
     context.setdefault('execution_id', uuid.uuid4().hex)
     context.update({k: v for k, v in values.items() if v is not None})
+    from jobagent.execution.context import current
+    scope = current()
+    if scope is not None:
+        context.update(execution_id=scope.execution_id, task_id=scope.task_id,
+                       attempt_id=scope.attempt_id, group_id=scope.group_id)
     token = _context.set(context)
     try:
         yield context
@@ -60,7 +65,20 @@ def job_command(stage):
             previous = _current.get()
             log = runlog(fn.__name__.removesuffix('_cmd').replace('_', '-'), details.get('job', ''))
             try:
-                with execution(**details):
+                from jobagent.execution.admission import lease
+                from jobagent.execution.context import current, ManagedContextError
+                from contextlib import nullcontext
+                scope = current()
+                if scope is not None and stage == 'submit':
+                    raise ManagedContextError('Managed execution has no submission capability')
+                account = nullcontext()
+                if scope is not None and stage == 'apply':
+                    from urllib.parse import urlsplit
+                    host = urlsplit(details.get('url', '')).hostname
+                    if not host:
+                        raise ManagedContextError('Managed application has no bound account host')
+                    account = scope.resource('account:' + host.casefold(), retain_until_stopped=True)
+                with lease(get_settings().state_dir), execution(**details), account:
                     progress(log, stage, 'running')
                     try:
                         result = fn(*args, **kwargs)

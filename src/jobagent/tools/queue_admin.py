@@ -29,11 +29,15 @@ def delete(conn: sqlite3.Connection, ids: list[int]) -> dict:
     if not isinstance(ids, list) or not ids or len(ids) > MAX_IDS or not all(type(i) is int for i in ids):
         raise ValueError(f"give a list of 1 to {MAX_IDS} job ids")
     deleted, refused = 0, []
+    from jobagent.tools import company_queue as C
+    managed_history = C._table(conn, 'execution_tasks')
     with conn:
         for jid in dict.fromkeys(ids):
             row = conn.execute("SELECT status, url, company, title FROM jobs WHERE id = ?", (jid,)).fetchone()
             if row is None:
                 refused.append({"id": jid, "why": "no such posting"})
+            elif managed_history and C._managed_active(conn, [{'id': jid}]):
+                refused.append({'id': jid, 'why': 'a managed phase still owns this posting; drain or cancel its execution first'})
             elif row["status"] not in DELETE_FROM:
                 refused.append({"id": jid, "why": f"a {row['status'].replace('_', ' ')} posting is not deleted (it is in use or a record)"})
             elif conn.execute("SELECT 1 FROM applications WHERE job_id = ? OR url = ? LIMIT 1", (jid, row["url"])).fetchone():
@@ -42,6 +46,9 @@ def delete(conn: sqlite3.Connection, ids: list[int]) -> dict:
                 # also the canonical address, which is how discovery looks a deleted posting up (a pasted link is kept as given)
                 for url in dict.fromkeys((row["url"], url_key(row["url"]) if row["url"].lower().startswith("http") else row["url"])):
                     conn.execute("INSERT OR REPLACE INTO queue_removed (url, company, title) VALUES (?, ?, ?)", (url, row["company"], row["title"]))
-                conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
+                if managed_history and conn.execute('SELECT 1 FROM execution_tasks WHERE job_id=? LIMIT 1', (jid,)).fetchone():
+                    conn.execute("UPDATE jobs SET status='cancelled',company_cancel_requested=1,notes='Removed from queue; execution history retained' WHERE id=?", (jid,))
+                else:
+                    conn.execute("DELETE FROM jobs WHERE id = ?", (jid,))
                 deleted += 1
     return {"deleted": deleted, "refused": refused}

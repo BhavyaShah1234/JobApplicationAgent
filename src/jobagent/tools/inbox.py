@@ -15,7 +15,7 @@ import re
 import smtplib
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage, Message
 from email.utils import parsedate_to_datetime
@@ -74,6 +74,7 @@ class Mail:
     delivered: datetime | None = None   # INTERNALDATE: when the mailbox received it (not what the Date header claims)
     date_ok: bool = True          # False when the Date header was missing or unparsable (date is then None)
     bulk: bool = False            # List-Unsubscribe or Precedence: bulk/list/junk: a mailing, not a personal message
+    action_id: int | None = None  # Exact verification action that atomically selected this Message-ID; never inferred.
 
 
 @dataclass
@@ -475,8 +476,8 @@ class Inbox:
 
         An action is recorded first. A candidate is read only if, from its headers alone, it comes from the site's exact
         sender domain, was sent inside the action's window and (when the action used a plus-addressed `address`) was
-        delivered to exactly that address. The mail that matches is recorded as consumed by the action, which is what later
-        allows it to be trashed.
+        delivered to exactly that address. The exact action atomically reserves its Message-ID against other open/consumed
+        actions. Selection is not consumption: only `mark_used` after site acceptance grants cleanup ownership.
         """
         allowed = db.record_agent_domain(self.conn, site, kind) if self.conn is not None else {db.registrable_domain(site)}
         for extra in also_from:       # another site the same flow hands over to (a posting on garmin.com whose mail comes from icims.com)
@@ -496,33 +497,56 @@ class Inbox:
                 return False
             if sender_domain(m) not in allowed:          # the exact registrable domain, not a substring of the address
                 return False
+            if self.conn is not None and (not m.message_id or self.conn.execute(
+                "SELECT 1 FROM agent_actions WHERE id!=? AND status IN ('open','consumed') "
+                "AND (candidate_message_id=? OR consumed_message_id=?) LIMIT 1",
+                (action, m.message_id, m.message_id),
+            ).fetchone()):
+                return False                            # Already reserved: do not retrieve another action's body.
             return (not want or want in m.recipients) and (header_filter is None or header_filter(m))
 
         def match(m: Mail) -> bool:
             v = classify(m)
-            if v:
-                found[m.uid] = v
-            return v is not None
+            if v is None:
+                return False
+            if self.conn is not None and action:
+                if not m.message_id:
+                    return False
+                # One statement performs the uniqueness check under SQLite's writer lock. Header checks alone race.
+                with self.conn:
+                    claimed = self.conn.execute(
+                        "UPDATE agent_actions SET candidate_message_id=? WHERE id=? AND status='open' "
+                        "AND (candidate_message_id IS NULL OR candidate_message_id=?) "
+                        "AND NOT EXISTS (SELECT 1 FROM agent_actions other WHERE other.id!=? "
+                        "AND other.status IN ('open','consumed') "
+                        "AND (other.candidate_message_id=? OR other.consumed_message_id=?))",
+                        (m.message_id, action, m.message_id, action, m.message_id, m.message_id),
+                    ).rowcount
+                if not claimed:
+                    return False                        # Another action won; continue the bounded polling scan.
+            found[m.uid] = v
+            return True
 
         mail = self.wait_for(match, criteria, timeout_s, header_filter=headers_ok)
         # Selecting a candidate is NOT ownership: it only means the headers and a code pattern fit. The mail becomes the
         # agent's, and may be trashed, when the caller confirms the site accepted it (`mark_used`).
-        if self.conn is not None and action:
-            with self.conn:
-                self.conn.execute("UPDATE agent_actions SET candidate_message_id = ? WHERE id = ?", (mail.message_id, action))
-        return mail, found[mail.uid]
+        return replace(mail, action_id=action or None), found[mail.uid]
 
     def mark_used(self, mail: Mail, evidence: str = "") -> bool:
         """The caller saw the site accept this verification mail's code or link (the page moved on, the account is signed in):
         only now does the action own it, which is what allows it to be trashed. Mail that was merely selected, a code that
         was rejected or had no field to go into, and ambiguous same-vendor mail never become the agent's this way."""
-        if self.conn is None:
+        if self.conn is None or type(mail.action_id) is not int or mail.action_id <= 0 or not mail.message_id:
             return False
         with self.conn:
             cur = self.conn.execute(
                 "UPDATE agent_actions SET status = 'consumed', consumed_message_id = ?, consumed_at = ?, evidence = ? "
-                "WHERE id = (SELECT id FROM agent_actions WHERE candidate_message_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1)",
-                (mail.message_id, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), evidence[:200], mail.message_id))
+                "WHERE id=? AND candidate_message_id=? AND status='open' AND consumed_message_id IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM agent_actions other WHERE other.id!=? "
+                "AND other.status IN ('open','consumed') "
+                "AND (other.candidate_message_id=? OR other.consumed_message_id=?))",
+                (mail.message_id, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), evidence[:200],
+                 mail.action_id, mail.message_id, mail.action_id, mail.message_id, mail.message_id))
         return cur.rowcount > 0
 
     # --- sending ------------------------------------------------------------------

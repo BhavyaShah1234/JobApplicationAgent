@@ -1,5 +1,6 @@
 """Dedicated desktop Chrome sessions for application URLs, shared with the Docker agent."""
 
+from contextlib import contextmanager
 import ipaddress
 import json
 import os
@@ -7,6 +8,7 @@ import shlex
 import shutil
 import signal
 import socketserver
+import stat
 import subprocess
 import threading
 import time
@@ -15,6 +17,42 @@ from urllib.parse import urlsplit
 
 PROTOCOL = 2
 ROOT = 'desktop-browser'
+
+
+@contextmanager
+def unix_socket_address(path):
+    """Keep a long Unix socket inside its exact owned private directory.
+
+    Linux limits sockaddr_un paths to 107 bytes. A directory descriptor gives
+    the same filesystem socket a short /proc/self/fd spelling; it is retained
+    for the server lifetime or through the client's connect call. No abstract
+    namespace, shared temporary directory or symlink traversal is used.
+    """
+    path = Path(os.path.abspath(path))
+    if len(os.fsencode(path)) < 108:
+        yield str(path)
+        return
+    descriptor = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in path.parent.parts[1:]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        info = os.fstat(descriptor)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise PermissionError('Long desktop socket requires an owned private directory')
+        yield '/proc/self/fd/' + str(descriptor) + '/' + path.name
+    finally:
+        os.close(descriptor)
+
+
+def managed_display_args():
+    """Route managed Chrome to its private X server; preserve legacy flags."""
+    if not os.environ.get('JOBAGENT_MANAGED_SCOPE'):
+        return []
+    # The managed Docker group drops all capabilities; Chrome's namespace
+    # sandbox is unavailable there, as in the existing Playwright launch.
+    return ['--ozone-platform=x11', *(['--no-sandbox'] if Path('/.dockerenv').is_file() else [])]
 
 
 def process_alive(pid):
@@ -274,7 +312,7 @@ def launch(root, url, proxy_port):
     # Every connection of this browser goes through the public-only proxy; loopback is not exempt from it.
     command = [chrome, f'--user-data-dir={profile}', '--remote-debugging-address=127.0.0.1',
                '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
-               f'--proxy-server=http://127.0.0.1:{proxy_port}', '--proxy-bypass-list=<-loopback>', url]
+               f'--proxy-server=http://127.0.0.1:{proxy_port}', '--proxy-bypass-list=<-loopback>', *managed_display_args(), url]
     with (root / 'chrome.log').open('ab') as log:
         process = subprocess.Popen(command, stdout=log, stderr=log, start_new_session=True)
     # Persist ownership even if startup fails, so a later run cannot mistake this for a personal profile.
@@ -385,7 +423,7 @@ def serve(root):
     def stop(*args):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stop)
-    root.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     socket_path = root / 'bridge.sock'
     if socket_path.exists():
         raise RuntimeError('Desktop bridge socket already exists; use or stop the running bridge')
@@ -402,10 +440,11 @@ def serve(root):
             self.wfile.write((json.dumps(reply) + '\n').encode())
 
     try:
-        with socketserver.UnixStreamServer(str(socket_path), Handler) as server:
-            os.chmod(socket_path, 0o600)
-            print(f'Desktop application bridge ready: {socket_path}', flush=True)
-            server.serve_forever()
+        with unix_socket_address(socket_path) as address:
+            with socketserver.UnixStreamServer(address, Handler) as server:
+                os.chmod(socket_path, 0o600)
+                print(f'Desktop application bridge ready: {socket_path}', flush=True)
+                server.serve_forever()
     finally:
         socket_path.unlink(missing_ok=True)
 
@@ -429,7 +468,9 @@ def main():
         if not valid_entry(args.application_url):parser.error('--application-url requires a complete public HTTPS application page')
     import socket
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
-        client.settimeout(25);client.connect(str(root/'bridge.sock'))
+        client.settimeout(25)
+        with unix_socket_address(root/'bridge.sock') as address:
+            client.connect(address)
         client.sendall((json.dumps({'protocol':PROTOCOL,'action':'handoff','url':args.url,
             **({'entry_url':args.application_url} if args.application_url is not None else {})})+'\n').encode())
         reply=json.loads(client.makefile('rb').readline(8192))

@@ -132,6 +132,12 @@ def _enqueue_locked(conn: sqlite3.Connection, item: Listing, match: Match, locat
     status, why = combine(location, match)
     from jobagent.tools import company_queue as C
     cid = C.identity(conn, item.company) if employer_key(item.company or '') != 'unknown' else None
+    from jobagent.execution.context import current, ManagedIdentityConflict
+    scope = current()
+    if scope is not None:
+        if scope.kind != 'discovery' or cid is None:
+            raise ManagedIdentityConflict('Only assigned company discovery can enqueue managed postings')
+        scope.assert_company(conn, cid)
     if cid and conn.execute("SELECT status FROM companies WHERE id=?", (cid,)).fetchone()[0] == 'removed':
         return 'unchanged'
     if item.req_id and cid:
@@ -337,6 +343,14 @@ def deferred_count(conn: sqlite3.Connection) -> int:
 def mark(conn: sqlite3.Connection, url: str, status: str, note: str = "") -> None:
     """Set a job's status (discovery, the `queue` commands, a step recording what it found). Leaving `running` also
     releases the claim."""
+    from jobagent.execution.context import current, ManagedContextError
+    scope = current()
+    if scope is not None:
+        from jobagent import db
+        row = db.job_for_urls(conn, url)
+        scope.assert_job(conn, row['id'] if row is not None else -1)
+        if status in {'filled', 'applied', 'submitted', 'confirmed'}:
+            raise ManagedContextError('Final application state belongs to accepted publication')
     with conn:
         conn.execute("UPDATE jobs SET status = ?, notes = COALESCE(NULLIF(?, ''), notes), "
                      "claimed_by = CASE WHEN ? = 'running' THEN claimed_by ELSE NULL END, "

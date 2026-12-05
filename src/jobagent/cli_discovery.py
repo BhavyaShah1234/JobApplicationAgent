@@ -1,6 +1,7 @@
 """CLI for step 14: `jobagent discover` (company names / CSV -> queued roles) and `jobagent queue` (look, decide, run)."""
 
 import typer
+from jobagent.execution.admission import guarded as execution_admission
 from jobagent.config import get_settings
 from jobagent.log import runlog
 from rich.table import Table
@@ -14,6 +15,7 @@ def register(app: typer.Typer, console) -> None:
     app.add_typer(queue_app, name="queue")
 
     @app.command("discover")
+    @execution_admission
     def discover_cmd(
         inputs: list[str] = typer.Argument(..., help="Company names (comma lists ok) or a .csv/.xlsx file of companies."),
         refresh_careers: bool = typer.Option(False, help="Ignore careers pages cached in the last 30 days."),

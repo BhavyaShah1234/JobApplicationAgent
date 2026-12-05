@@ -109,7 +109,7 @@ def prepare(root, url, proxy_port, *, entry_url=None):
     (profile/'DevToolsActivePort').unlink(missing_ok=True)
     started=time.time_ns()
     command=[chrome,f'--user-data-dir={profile.resolve()}','--no-first-run','--no-default-browser-check',
-             f'--proxy-server=http://127.0.0.1:{proxy_port}','--proxy-bypass-list=<-loopback>',url]
+             f'--proxy-server=http://127.0.0.1:{proxy_port}','--proxy-bypass-list=<-loopback>',*D.managed_display_args(),url]
     with (root/'chrome.log').open('ab') as log:
         process=subprocess.Popen(command,stdout=log,stderr=log,start_new_session=True)
     manifest={'protocol':D.PROTOCOL,'kind':'consented','url':url,'pid':process.pid,

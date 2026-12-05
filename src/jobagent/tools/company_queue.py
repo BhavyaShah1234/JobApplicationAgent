@@ -209,10 +209,23 @@ def _jobs(conn, cid):
 
 
 def _started(conn, jobs):
-    return any(j['company_work_started'] or j['status'] not in _UNSTARTED | {'cancelled'} or j['claimed_by'] or _application(conn, j) for j in jobs)
+    return bool(_managed_active(conn, jobs)) or any(j['company_work_started'] or j['status'] not in _UNSTARTED | {'cancelled'} or j['claimed_by'] or _application(conn, j) for j in jobs)
+
+
+def _managed_active(conn, jobs):
+    """Opening IDs still owned by managed phases, including orphaned children."""
+    if not jobs or not _table(conn, 'execution_tasks'):
+        return set()
+    identifiers = {job['id'] for job in jobs}
+    return {row[0] for row in conn.execute("""SELECT DISTINCT t.job_id FROM execution_tasks t
+        LEFT JOIN execution_attempts a ON a.id=t.current_attempt_id WHERE t.job_id IS NOT NULL
+        AND (t.state IN ('running','awaiting_acceptance','orphaned','reconciliation_required')
+             OR (a.id IS NOT NULL AND a.stopped_at IS NULL))""") if row[0] in identifiers}
 
 
 def _unsettled(conn, jobs):
+    if _managed_active(conn, jobs):
+        return True
     for job in jobs:
         if job['claimed_by'] or job['deferred_at']:
             return True
@@ -351,7 +364,8 @@ def list_companies(conn: sqlite3.Connection, query: str = '', limit: int = 100, 
     result = []
     for c in rows:
         jobs = _jobs(conn, c['id'])
-        result.append({**dict(c), 'opening_count': len(jobs), 'active_count': sum(bool(j['claimed_by']) or j['status'] == 'running' for j in jobs),
+        owned = _managed_active(conn, jobs)
+        result.append({**dict(c), 'opening_count': len(jobs), 'active_count': sum(bool(j['claimed_by']) or j['status'] == 'running' or j['id'] in owned for j in jobs),
                        'review_count': sum(j['status'] == 'filled' or bool(conn.execute("SELECT 1 FROM applications WHERE (job_id=? OR url=?) AND state IN ('filled','approved') LIMIT 1", (j['id'],j['url'])).fetchone()) for j in jobs) if _table(conn, 'applications') else sum(j['status']=='filled' for j in jobs)})
     return result
 
@@ -381,7 +395,8 @@ def remove(conn: sqlite3.Connection, ids: list[int], preview: bool = False) -> d
         if c:
             companies.append(c)
             jobs.extend(_jobs(conn, cid))
-    active = [j for j in jobs if j['claimed_by'] or j['status'] == 'running']
+    owned = _managed_active(conn, jobs)
+    active = [j for j in jobs if j['claimed_by'] or j['status'] == 'running' or j['id'] in owned]
     protected = [j for j in jobs if _application(conn, j) or j['status'] in ('filled','applied','already_applied','closed')]
     protected_ids = {j['id'] for j in protected}; active_ids = {j['id'] for j in active}
     pending = [j for j in jobs if j['id'] not in protected_ids | active_ids and j['status'] != 'cancelled']

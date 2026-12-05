@@ -96,7 +96,11 @@ def browser_lock(settings: Settings | None = None, log=print, poll_s: float = 5.
 def persistent_context(settings: Settings | None = None) -> Iterator[BrowserContext]:
     s = settings or get_settings()
     s.chrome_profile_dir.mkdir(parents=True, exist_ok=True)
-    with browser_lock(s), _persistent_context(s) as ctx:
+    from contextlib import nullcontext
+    from jobagent.execution.context import current
+    scope = current()
+    admission = scope.resource('browser') if scope is not None else nullcontext()
+    with admission, browser_lock(s), _persistent_context(s) as ctx:
         yield ctx
 
 
@@ -161,6 +165,21 @@ def handoff_tab_allowed(requested, page, related_urls=(), *, lease=None, target_
 @contextmanager
 def application_context(mode, url, settings=None, *, related_urls=()):
     """Docker by default; opt-in desktop uses the host broker and the same Voyager application code."""
+    from jobagent.execution.context import current
+    managed = current()
+    if managed is not None and mode == 'desktop':
+        from jobagent.execution.desktop import broker
+        with broker(managed):
+            with _application_context(mode, url, settings, related_urls=related_urls) as ctx:
+                yield ctx
+        return
+    with _application_context(mode, url, settings, related_urls=related_urls) as ctx:
+        yield ctx
+
+
+@contextmanager
+def _application_context(mode, url, settings=None, *, related_urls=()):
+    """Existing session implementation, scoped by the caller's broker ownership."""
     if mode == 'docker':
         with persistent_context(settings) as ctx:
             yield ctx
@@ -180,7 +199,8 @@ def application_context(mode, url, settings=None, *, related_urls=()):
             if not path.exists():
                 path = s.state_dir / 'carvana-desktop' / 'bridge.sock'  # updated legacy serve command
             try:
-                client.connect(str(path))
+                with desktop_browser.unix_socket_address(path) as address:
+                    client.connect(address)
             except OSError as exc:
                 raise RuntimeError('Start the host desktop bridge: PYTHONPATH=src python3 -m '
                                    'jobagent.tools.desktop_browser serve') from exc
@@ -263,6 +283,8 @@ def application_context(mode, url, settings=None, *, related_urls=()):
 @contextmanager
 def _persistent_context(s: Settings) -> Iterator[BrowserContext]:
     clear_stale_lock(s.chrome_profile_dir)
+    from jobagent.execution.context import current
+    display_args = ['--ozone-platform=x11'] if current() is not None else []
     with sync_playwright() as pw:
         ctx = pw.chromium.launch_persistent_context(
             user_data_dir=str(s.chrome_profile_dir),
@@ -270,7 +292,7 @@ def _persistent_context(s: Settings) -> Iterator[BrowserContext]:
             headless=s.headless,
             viewport=None,  # use the real window size, like a normal user
             # --start-maximized makes Page.captureScreenshot fail under Xvfb + fluxbox; size the window explicitly.
-            args=[
+            args=[*display_args,
                 "--window-position=0,0",
                 "--window-size=1920,1080",
                 # Under Xvfb, Chrome can consider its window occluded and stop painting, which makes
@@ -355,6 +377,18 @@ def _plain_chrome(url: str, s: Settings) -> Iterator[subprocess.Popen]:
 
 def screenshot(page: Page, path: str, attempts: int = 3) -> None:
     """Capture with retries, keeping a consented desktop window in the background."""
+    from jobagent.execution.context import current, ManagedContextError
+    scope = current()
+    if scope is not None:
+        target = Path(path)
+        legacy = Path('/app/state/logs')
+        if target.is_relative_to(legacy):
+            target = scope.private_state / 'logs' / target.relative_to(legacy)
+        target = target.resolve()
+        if not (target.is_relative_to(scope.private_state) or target.is_relative_to(scope.private_outputs)):
+            raise ManagedContextError('Managed screenshots must remain in the private attempt')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        path = str(target)
     for i in range(attempts):
         try:
             if not getattr(getattr(page,'context',None),'jobagent_background',False):

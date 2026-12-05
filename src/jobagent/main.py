@@ -6,6 +6,7 @@ import json
 import typer
 from jobagent.log import runlog
 from jobagent.progress import job_command
+from jobagent.execution.admission import guarded as execution_admission
 from rich.console import Console
 from rich.table import Table
 
@@ -39,8 +40,13 @@ from jobagent import cli_dashboard  # noqa: E402
 
 cli_dashboard.register(app, console)  # step 17: dashboard
 
+from jobagent import cli_execution  # noqa: E402
+
+cli_execution.register(app, console)  # step 31: opt-in bounded execution
+
 
 @app.command('temp-mail')
+@execution_admission
 def temp_mail_cmd(
     browser_mode: str = typer.Option('auto', help='docker, desktop, or auto (desktop after a Docker security check).'),
     wait_minutes: float = typer.Option(2, min=0.01, max=60, help='Time to wait for the mailbox or human verification.'),
@@ -96,6 +102,7 @@ def step_harness(
 
 
 @step_app.command("gmail")
+@execution_admission
 def step_gmail(
     existing: str = typer.Option(None, "--existing", help="Use this already-created Gmail address instead of signing up."),
 ) -> None:
@@ -147,6 +154,7 @@ def step_browser_check() -> None:
 
 
 @step_app.command("overleaf")
+@execution_admission
 def step_overleaf() -> None:
     """Step 4 (optional): log in to Overleaf with the agent's Google session and detect the plan's features."""
     from jobagent.steps.overleaf import setup
@@ -173,6 +181,7 @@ def step_overleaf_check() -> None:
 
 
 @step_app.command("github")
+@execution_admission
 def step_github() -> None:
     """Step 4b (optional): log in to GitHub with the agent's Google session."""
     from jobagent.steps.github import setup
@@ -256,6 +265,7 @@ def _read_urls(urls: list[str], file: str | None) -> list[str]:
 
 
 @app.command("scrape")
+@execution_admission
 def scrape_cmd(
     urls: list[str] = typer.Argument(None, help="One or more posting URLs."),
     file: str = typer.Option(None, "--file", "-f", help="A file with one URL per line."),
@@ -346,6 +356,10 @@ def _note_company_work(directory):
     try:
         with conn:
             cid = C.identity(conn, name)
+            from jobagent.execution.context import current
+            managed = current()
+            if managed is not None:
+                managed.assert_company(conn, cid)
             company = conn.execute('SELECT status FROM companies WHERE id=?', (cid,)).fetchone()
             if company['status'] == 'removed':
                 console.print('Company removed globally; restore it before starting new work.', highlight=False)
@@ -643,6 +657,7 @@ def tailor_cmd(
 
 
 @app.command("run")
+@execution_admission
 def run_pipeline_cmd(
     inputs: list[str] = typer.Argument(..., help="Job URLs, company names (comma lists ok) and/or CSV/XLSX files, in any mix."),
     through: str = typer.Option("apply", help="scrape, tailor, apply or submit; submit still requires review approval (job URLs only)."),
@@ -907,6 +922,7 @@ def multi_agent_cmd(
 
 
 @app.command("portal-login")
+@execution_admission
 def portal_login_cmd(
     url: str = typer.Argument(..., help="A posting or career-site URL on the portal."),
     fresh: bool = typer.Option(False, "--fresh", help="Forget the portal's session first (tests a real sign-in)."),
@@ -929,6 +945,7 @@ def portal_login_cmd(
 
 
 @app.command("portal-forget")
+@execution_admission
 def portal_forget_cmd(
     url: str = typer.Argument(..., help="A posting or sign-in URL on the portal whose local browser state should be forgotten."),
     attempts: bool = typer.Option(False, "--attempts", help="Also forget the cross-run password-attempt count for this host. "
@@ -953,6 +970,7 @@ def portal_forget_cmd(
 
 
 @app.command("portal-logout")
+@execution_admission
 def portal_logout_cmd(url: str = typer.Argument(..., help="A posting or career-site URL on the portal.")) -> None:
     """Sign the agent out of a job portal (confirmed: the site no longer shows the account)."""
     from jobagent.tools.browser import persistent_context
@@ -1023,6 +1041,12 @@ def apply_cmd(
     if (wf.stage("apply") or {}).get("status") == "interrupted":
         log("apply: an earlier run was interrupted; the page is reopened and read again (filling never sends)")
     wf.mark("apply", "running")
+    from jobagent.execution.context import current as managed_scope
+    managed = managed_scope()
+    if managed is not None:
+        from jobagent.execution import store as execution_store
+        with managed.connect() as ownership:
+            execution_store.mark_application_entered(ownership, managed.attempt_id, managed.token)
     vault = open_vault()
     email = (vault.get("gmail") or {})["email"]
     from pathlib import Path
@@ -1230,6 +1254,7 @@ def applications_cmd() -> None:
 
 
 @app.command("locate")
+@execution_admission
 def locate_cmd(job_dir: str = typer.Argument(..., help="outputs/<company>/<job-id> with jd.json."),
                company: str = typer.Argument(..., help="Company slug of the research profile (state/companies/<slug>.md).")
                ) -> None:
@@ -1259,6 +1284,7 @@ def learned_cmd(question: str = typer.Argument(None, help="Show the entries clos
 
 
 @app.command("portal-reset")
+@execution_admission
 def portal_reset_cmd(
     url: str = typer.Argument(..., help="A career-site login URL; for desktop, the posting that owns the current tab."),
     browser_mode: str = typer.Option('docker', help="docker or desktop; use desktop to preserve the open recovery session."),
@@ -1289,6 +1315,7 @@ def portal_reset_cmd(
 
 
 @app.command("research")
+@execution_admission
 def research_cmd(
     companies: list[str] = typer.Argument(None),
     file: str = typer.Option(None, "--file", "-f", help="One company per line."),
@@ -1362,6 +1389,7 @@ def step_research_check(workers: int = typer.Option(5)) -> None:
 
 
 @app.command("bootstrap")
+@execution_admission
 def bootstrap() -> None:
     """Global default action: check/repair the harness and accounts (resumes after a crash)."""
     from jobagent.graph.bootstrap import run
@@ -1408,6 +1436,7 @@ app.add_typer(browser_app, name="browser")
 
 
 @browser_app.command("google-login")
+@execution_admission
 def browser_google_login() -> None:
     """Sign in to the agent's Google account by hand, once, in plain (non-automated) Chrome via noVNC."""
     from jobagent.steps.browser import google_login
@@ -1423,6 +1452,7 @@ def browser_google_login() -> None:
 
 
 @browser_app.command("warm-up")
+@execution_admission
 def browser_warm_up(minutes: float = typer.Option(5, help="How long to browse.")) -> None:
     """Ordinary browsing so the profile collects normal cookies and history (optional)."""
     from jobagent.steps.browser import warm_up

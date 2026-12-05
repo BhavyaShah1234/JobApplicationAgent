@@ -11,6 +11,7 @@ import json
 import time
 
 from jobagent.tools import workflow as W
+from jobagent.execution.admission import lease as execution_lease
 
 
 class CompanyWorkCancelled(RuntimeError):
@@ -107,7 +108,11 @@ class Pipeline:
     def run(self, url, *, through="apply", browser_mode="docker", allow_desktop_submit=False, force=False, no_ats=False,
             filling_strategy=None, ignore_eligibility=False, document_strategy=None, ats_refine=False):
         from jobagent.tools import bundle
-        if through not in {"scrape", "tailor", "apply", "submit"}:
+        from jobagent.execution.context import current
+        managed = current()
+        if managed is not None and through == 'submit':
+            raise ValueError('Managed executions never submit')
+        if through not in {"scrape", "tailor", "apply", "submit"} and not (managed and through == 'prepare'):
             raise ValueError("through must be scrape, tailor, apply or submit")
         from jobagent.tools.session import check_mode
         check_mode(browser_mode, submitting=through == "submit", allow_desktop_submit=allow_desktop_submit)
@@ -121,7 +126,7 @@ class Pipeline:
             raise ValueError('--ats-refine requires incremental documents with ATS enabled')
         root = (self.settings.state_dir / "workflows" / hashlib.sha256(url.encode()).hexdigest()[:24]).resolve()
         from jobagent.progress import execution
-        with bundle.job_lock(root, "pipeline"), execution(new=True, url=url):
+        with execution_lease(self.settings.state_dir), bundle.job_lock(root, "pipeline"), execution(new=True, url=url):
             try:
                 return self._run(url, through, browser_mode, allow_desktop_submit, force, root, no_ats, filling_strategy, ignore_eligibility, document_strategy, ats_refine)
             except CompanyWorkCancelled as exc:
@@ -136,7 +141,7 @@ class Pipeline:
         from jobagent.tools import research, places
         from jobagent.tools.queue_runner import outcome_of_apply, fresh_result
         from jobagent.log import progress
-        plan = {"scrape": ["scrape"], "tailor": ["scrape", "research", "documents"], "apply": ["scrape", "research", "documents", "apply"],
+        plan = {"scrape": ["scrape"], "prepare": ["scrape", "research"], "tailor": ["scrape", "research", "documents"], "apply": ["scrape", "research", "documents", "apply"],
                 "submit": ["scrape", "research", "documents", "submit"]}[through]
         meta = {"job": "", "title": "", "company": ""}
 
@@ -223,6 +228,8 @@ class Pipeline:
         current.data["stages"]["scrape"] = wf.stage("scrape")
         current.save()
         P("research", "done")
+        if through == 'prepare':
+            return PipelineResult('prepared', str(d))
         P("documents", "running", label="Resume and cover letter")
         document_options = {}
         if document_strategy is not None: document_options['document_strategy'] = document_strategy

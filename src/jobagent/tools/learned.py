@@ -13,6 +13,8 @@ import json
 import math
 import re
 import shutil
+import os
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -31,23 +33,24 @@ HEAD = """# What you taught the agent while it filled forms (`jobagent hitl`). T
 """
 
 
-def path() -> Path:
-    return get_settings().data_dir / "learned.yaml"
+def path(data_root: Path | None = None) -> Path:
+    """Locate private or explicitly selected canonical learned answers."""
+    return (Path(data_root) if data_root is not None else get_settings().data_dir) / "learned.yaml"
 
 
-def _backups() -> Path:
-    return get_settings().state_dir / "backups"
+def _backups(state_root: Path | None = None) -> Path:
+    return (Path(state_root) if state_root is not None else get_settings().state_dir) / "backups"
 
 
-def load() -> list[dict]:
-    p = path()
+def load(data_root: Path | None = None) -> list[dict]:
+    p = path(data_root) if data_root is not None else path()
     data = yaml.safe_load(p.read_text()) if p.exists() else None
     return [e for e in (data or []) if isinstance(e, dict) and e.get("question")]
 
 
 @contextmanager
-def _locked():
-    lock = path().with_suffix(".lock")
+def _locked(data_root: Path | None = None):
+    lock = (path(data_root) if data_root is not None else path()).with_suffix(".lock")
     with open(lock, "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
@@ -56,17 +59,37 @@ def _locked():
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def _write(entries: list[dict]) -> None:
+def _write(entries: list[dict], *, data_root: Path | None = None, state_root: Path | None = None) -> None:
     """Back up, write, and check the result still parses (else put the backup back)."""
-    p = path()
+    p = path(data_root) if data_root is not None else path()
+    backups = _backups(state_root) if state_root is not None else _backups()
     backup = None
     if p.exists():
-        _backups().mkdir(parents=True, exist_ok=True)
-        backup = _backups() / f"learned-{now():%Y%m%d-%H%M%S-%f}.yaml"
+        backups.mkdir(parents=True, exist_ok=True)
+        backup = backups / f"learned-{now():%Y%m%d-%H%M%S-%f}.yaml"
         shutil.copy2(p, backup)
-        for old in sorted(_backups().glob("learned-*.yaml"))[:-20]:
+        for old in sorted(backups.glob("learned-*.yaml"))[:-20]:
             old.unlink(missing_ok=True)
-    p.write_text(HEAD + "\n" + yaml.safe_dump(entries, sort_keys=False, allow_unicode=True, width=120))
+    content = HEAD + "\n" + yaml.safe_dump(entries, sort_keys=False, allow_unicode=True, width=120)
+    if data_root is not None:
+        # Coordinator promotion must survive a crash without tearing shared YAML.
+        yaml.safe_load(content)
+        descriptor, temporary = tempfile.mkstemp(dir=p.parent, prefix='.learned-')
+        try:
+            with os.fdopen(descriptor, 'w') as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, p)
+            directory = os.open(p.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+    else:
+        p.write_text(content)
     try:
         yaml.safe_load(p.read_text())
     except yaml.YAMLError:
@@ -87,23 +110,50 @@ def reusable(entry: dict, question: str = '') -> bool:
         [question, entry['question'], *(entry.get('seen') or [])])
 
 
-def add(question: str, options: list[str], answer: str, company: str, portal: str, rule: str = "", *, policy_context: str = "") -> dict:
-    """Keep the candidate's reply. A rule replaces an earlier rule for the same question; a plain answer replaces the
-    same company's earlier answer. Aggregate qualification literals remain current-application replies and are not stored."""
+def apply_event(entries: list[dict], arguments: dict, *, learned_on: str | None = None) -> tuple[list[dict], dict]:
+    """Apply the same candidate-answer semantics privately or during promotion.
+
+    The date is captured once by the original write so replay does not invent a
+    new learning date. Application-only attestations never enter persistent data.
+    """
+    question, options, answer, company, portal = (arguments[key] for key in
+        ('question', 'options', 'answer', 'company', 'portal'))
+    rule, policy_context = arguments.get('rule', ''), arguments.get('policy_context', '')
+    day = learned_on or now().strftime('%Y-%m-%d')
     if rule:
         item = {"question": question, "seen": [question], "answer": "", "instructions": rule, "company": "any",
-                "learned_from": f"{company} ({portal}), {now():%Y-%m-%d}"}
+                "learned_from": f"{company} ({portal}), {day}"}
     else:
         item = {"question": question, "seen": [question], "answer": answer, "options": options[:30] or None,
-                "company": company, "portal": portal, "date": now().strftime("%Y-%m-%d")}
+                "company": company, "portal": portal, "date": day}
         if policy_context:
             item['policy_context'] = policy_context
-        if application_only(question) or _clean(question) in {'type','number'}:
-            return {**item, 'scope': 'current_application', 'stored': False}
+        if application_only(question) or _clean(question) in {'type', 'number'}:
+            return list(entries), {**item, 'scope': 'current_application', 'stored': False}
+    return [e for e in entries if not (e['question'] == question and e.get('company') == item['company'])] + [item], item
+
+
+def add(question: str, options: list[str], answer: str, company: str, portal: str, rule: str = "", *, policy_context: str = "") -> dict:
+    """Keep a candidate reply; managed writes also emit a receipt-bound delta."""
+    arguments = dict(question=question, options=options, answer=answer, company=company,
+                     portal=portal, rule=rule, policy_context=policy_context)
+    from jobagent.execution.learning import authentication_material
+    if authentication_material(arguments):
+        # Authentication can continue with the caller's answer, but neither
+        # private learning YAML nor receipt events may retain the credential.
+        return {'question': question, 'scope': 'authentication', 'stored': False}
+    day = now().strftime('%Y-%m-%d')
+    _, item = apply_event([], arguments, learned_on=day)
+    if item.get('stored') is False:
+        return item
     with _locked():
-        entries = [e for e in load() if not (e["question"] == question and e.get("company") == item["company"])]
-        entries.append(item)
+        entries, item = apply_event(load(), arguments, learned_on=day)
         _write(entries)
+    from jobagent.execution.context import current
+    scope = current()
+    if scope is not None:
+        from jobagent.execution.learning import record_event
+        record_event(scope, arguments, learned_on=day)
     return item
 
 

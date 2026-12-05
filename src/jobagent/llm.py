@@ -34,8 +34,24 @@ def build_openai_client(factory, **kwargs):
     Returns:
         The constructed client; its subsequent requests do not hold this lock.
     """
+    from jobagent.execution.model_transport import managed_client
+    timeout = kwargs.get('timeout') or get_settings().llm_timeout_s
+    client = managed_client(float(timeout))
+    if client is not None:
+        kwargs['http_client'] = client
     with _CLIENT_INIT_LOCK:
-        return factory(**kwargs)
+        try:
+            return factory(**kwargs)
+        except BaseException:
+            if client is not None:
+                client.close()
+            raise
+
+
+def _managed() -> bool:
+    """Whether provider calls belong to a budgeted managed worker."""
+    from jobagent.execution.context import current
+    return current() is not None
 
 
 def _primary(role: Role, s: Settings, temperature: float | None = None, timeout: float | None = None,
@@ -81,7 +97,8 @@ def _fallback(role: Role, s: Settings, temperature: float | None = None) -> Base
 def chat(role: Role = "planner", settings: Settings | None = None) -> Runnable:
     """Chat model for a role, with automatic fallback to Ollama."""
     s = settings or get_settings()
-    return _primary(role, s).with_fallbacks([_fallback(role, s)], exceptions_to_handle=_transient_errors())
+    primary = _primary(role, s)
+    return primary if _managed() else primary.with_fallbacks([_fallback(role, s)], exceptions_to_handle=_transient_errors())
 
 
 def structured(schema: type[BaseModel], role: Role = "planner", settings: Settings | None = None,
@@ -94,7 +111,10 @@ def structured(schema: type[BaseModel], role: Role = "planner", settings: Settin
     """
     s = settings or get_settings()
     # Extraction/classification must be repeatable: temperature 0.
-    return _primary(role, s, 0, timeout, max_tokens).with_structured_output(schema, method=method).with_fallbacks(
+    primary = _primary(role, s, 0, timeout, max_tokens).with_structured_output(schema, method=method)
+    if _managed():
+        return primary
+    return primary.with_fallbacks(
         [_fallback(role, s, 0).with_structured_output(schema, method=method)], exceptions_to_handle=_transient_errors()
     )
 
@@ -234,10 +254,22 @@ def _bounded(fn, seconds: float):
         raise StructuredError(f"{len(_ABANDONED)} earlier calls are still running after their budgets ran out; not starting "
                               "another until some finish", "budget")
     ctx, box = contextvars.copy_context(), {}
+    from jobagent.execution.model_transport import CallBudget, budget_context
+    budget = CallBudget(time.monotonic() + max(seconds, 0.0)) if _managed() else None
+
+    def invoke():
+        """Bind cancellation inside the actual SDK thread before calling it."""
+        if budget is None:
+            return fn()
+        # Context is installed inside the actual SDK thread. A queued call whose
+        # parent timed out must never dispatch later when a permit becomes free.
+        with budget_context(budget):
+            budget.check()
+            return fn()
 
     def work():
         try:
-            box["value"] = ctx.run(fn)
+            box["value"] = ctx.run(invoke)
         except BaseException as e:           # handed to the caller, which classifies it
             box["error"] = e
 
@@ -245,6 +277,8 @@ def _bounded(fn, seconds: float):
     worker.start()
     worker.join(max(seconds, 0.0))
     if worker.is_alive():
+        if budget is not None:
+            budget.cancelled.set()
         _ABANDONED.append(worker)
         raise TimeoutError(f"the call outlasted the remaining {max(seconds, 0):.1f}s of its budget")
     if "error" in box:
@@ -387,6 +421,8 @@ class FallbackEmbeddings(Embeddings):
         try:
             return self.primary.embed_documents(texts)
         except Exception:
+            if self.fallback is None:
+                raise
             self.used_fallback = True
             print("[llm] Voyager embeddings unavailable; falling back to local Ollama", file=sys.stderr, flush=True)
             return self.fallback.embed_documents(texts)
@@ -395,6 +431,8 @@ class FallbackEmbeddings(Embeddings):
         try:
             return self.primary.embed_query(text)
         except Exception:
+            if self.fallback is None:
+                raise
             self.used_fallback = True
             print("[llm] Voyager embeddings unavailable; falling back to local Ollama", file=sys.stderr, flush=True)
             return self.fallback.embed_query(text)
@@ -410,7 +448,8 @@ def embeddings(settings: Settings | None = None) -> FallbackEmbeddings:
         # Voyager models aren't tiktoken-tokenized OpenAI models; send raw strings.
         check_embedding_ctx_length=False,
     )
-    return FallbackEmbeddings(primary, OllamaEmbeddings(model=s.fallback_embed, base_url=s.ollama_base_url))
+    return FallbackEmbeddings(primary, None if _managed() else
+                              OllamaEmbeddings(model=s.fallback_embed, base_url=s.ollama_base_url))
 
 
 def endpoint_status(settings: Settings | None = None, timeout: float = 6.0) -> dict:

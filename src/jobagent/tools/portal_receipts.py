@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import parse_qsl, urlsplit
 
 from jobagent.tools import verification as V
@@ -101,13 +101,14 @@ class Receipt:
     """The one unproven-but-actually-submitted code. Local to a run; never serialised."""
 
     def __init__(self, *, uid: str, message_id: str, uidvalidity: str, folder: str, recipient: str, origin: str, started: float,
-                 ttl_s: float = TTL_S, clock=time.monotonic):
+                 ttl_s: float = TTL_S, clock=time.monotonic, action_id: int | None = None):
         self.uid, self.message_id, self.uidvalidity, self.folder = uid, message_id, uidvalidity, folder
         self.recipient, self.origin, self.started, self.ttl_s, self.clock = recipient.lower(), origin, started, ttl_s, clock
         self.hops = 0
         self.reason = ""                  # why it is no longer eligible ('' while live)
         self.proven = False
         self.spent = False
+        self.action_id = action_id
 
     def expired(self) -> bool:
         return self.clock() - self.started > self.ttl_s
@@ -163,7 +164,7 @@ def new_receipt(mail, submission: Submission, recipient: str, *, folder: str = "
     if recipient.lower() not in {str(r).lower() for r in (mail.recipients or ())}:
         return None
     return Receipt(uid=str(mail.uid), message_id=mail.message_id, uidvalidity=str(mail.uidvalidity), folder=folder, recipient=recipient,
-                   origin=origin, started=submission.started, ttl_s=ttl_s, clock=clock)
+                   origin=origin, started=submission.started, ttl_s=ttl_s, clock=clock, action_id=getattr(mail, 'action_id', None))
 
 
 # --- looking at the page --------------------------------------------------------------------------------------------------------
@@ -415,7 +416,7 @@ def authorise_consume(inbox, receipt: Receipt) -> object | None:
     FRESH header read of the stored UID that still has the same Message-ID, the same non-empty UIDVALIDITY and the receipt's recipient.
     Any error, mismatch or missing message means None; the mailbox is never searched and no other message is ever substituted. A receipt
     authorises one consume."""
-    if not (receipt.proven and receipt.live()):
+    if not (receipt.proven and receipt.live()) or type(receipt.action_id) is not int or receipt.action_id <= 0:
         return None
     try:
         fresh = inbox.fetch_headers(receipt.uid, receipt.folder)
@@ -428,4 +429,4 @@ def authorise_consume(inbox, receipt: Receipt) -> object | None:
     if receipt.recipient not in {str(r).lower() for r in (fresh.recipients or ())}:
         return None
     receipt.spent = True
-    return fresh
+    return replace(fresh, action_id=receipt.action_id)

@@ -14,6 +14,7 @@ Platforms: Workday (per-employer tenants, e.g. adobe.wd5.myworkdayjobs.com). Oth
 import re
 import secrets
 import string
+from functools import wraps
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import urlparse
@@ -433,6 +434,32 @@ def ensure_with_agent(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, ema
     return res
 
 
+def _authentication_admission(fn):
+    """Serialize same-mailbox authentication while allowing independent form filling."""
+    @wraps(fn)
+    def wrapped(page, url, vault, inbox, hitl, email, *args, **kwargs):
+        """Invoke authentication under this managed candidate's mailbox lease.
+
+        Args:
+            page: Current portal page.
+            url: Requested portal address.
+            vault: Shared credential store.
+            inbox: Candidate inbox used for verification.
+            hitl: Human challenge handler.
+            email: Account identity whose authentication is serialized.
+            *args: Remaining original authentication arguments.
+            **kwargs: Original authentication options.
+        """
+        from contextlib import nullcontext
+        from jobagent.execution.context import current
+        scope = current()
+        resource = scope.resource('authentication:' + email.casefold()) if scope else nullcontext()
+        with resource:
+            return fn(page, url, vault, inbox, hitl, email, *args, **kwargs)
+    return wrapped
+
+
+@_authentication_admission
 def ensure_account(page: Page, url: str, vault: Vault, inbox, hitl: Hitl, email: str, log=print,
                    fresh: bool = False, already_open: bool = False, register_only: bool = False,
                    account_url: str | None = None) -> PortalLogin:

@@ -738,6 +738,13 @@ def _pay_text(pay: PayRange) -> str:
 
 def save(jd: JobDescription, url: str,jd_text: str = "", source: dict | None = None) -> tuple[str, Path]:
     s = get_settings()
+    from jobagent.execution.context import current
+    scope = current()
+    if scope is not None:
+        # Resolve before touching artifacts or accepting an extracted redirect.
+        # The managed task already owns its stable canonical posting row.
+        with db.connect() as owned:
+            db.ensure_job(owned, {**jd.model_dump(), 'source_url': url}, '')
     job_id = job_id_for(url, jd)
     out = s.outputs_dir / _slug(jd.company) / job_id
     out.mkdir(parents=True, exist_ok=True)
@@ -762,13 +769,22 @@ def save(jd: JobDescription, url: str,jd_text: str = "", source: dict | None = N
         from jobagent.tools import company_queue as C
         from jobagent.tools.jobqueue import employer_key
         cid = C.identity(conn, jd.company) if employer_key(jd.company or '') != 'unknown' else None
-        conn.execute(
+        if scope is not None:
+            scope.assert_job(conn, db.ensure_job(conn, {**jd.model_dump(), 'source_url': url}, ''))
+            if cid is not None:
+                scope.assert_company(conn, cid)
+            conn.execute("""UPDATE jobs SET job_id=?,company=?,title=?,location=?,portal=?,jd_json=?,jd_text=?,
+                company_id=?,company_work_started=1,updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+                WHERE id=?""", (job_id,jd.company,jd.title,'; '.join(jd.locations),jd.portal,
+                jd.model_dump_json(),jd_text,cid,scope.job_id))
+        else:
+            conn.execute(
             "INSERT INTO jobs (url, job_id, company, title, location, portal, jd_json, jd_text, status, company_id, company_work_started) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'scraped', ?, 1) ON CONFLICT(url) DO UPDATE SET job_id=excluded.job_id, company_id=excluded.company_id, company_work_started=1, "
             "company=excluded.company, title=excluded.title, location=excluded.location, portal=excluded.portal, "
             "jd_json=excluded.jd_json, jd_text=excluded.jd_text, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
             (url, job_id, jd.company, jd.title, "; ".join(jd.locations), jd.portal, jd.model_dump_json(), jd_text, cid),
-        )
+            )
     return job_id, out
 
 

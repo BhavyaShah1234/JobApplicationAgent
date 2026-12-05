@@ -89,6 +89,15 @@ def connect(settings) -> sqlite3.Connection:
 
 @contextlib.contextmanager
 def actor(state_dir: Path, kind: str, wait_s: float = 2.0):
+    """Hold execution admission and the existing single-runner queue lease."""
+    from jobagent.execution.admission import lease
+    with lease(state_dir):
+        with _actor(state_dir, kind, wait_s):
+            yield
+
+
+@contextlib.contextmanager
+def _actor(state_dir: Path, kind: str, wait_s: float = 2.0):
     """Hold the state folder's single runner lock while working.
 
     Args:
@@ -236,6 +245,8 @@ def requeue_refusal(conn, row, earlier: Earlier) -> str:
     """Why the `jobs` row may not be put back in the queue by hand, or "" when it may. `requeue` and the dashboard's "Run again"
     button both ask this."""
     from jobagent.tools import company_queue as C
+    if C._managed_active(conn, [row]):
+        return 'managed work still owns this posting; reconcile or finish that execution first'
     company = C.resolve_company(conn, row['company'] or '')
     if company and company['status'] == 'removed':
         return 'company removed globally; restore it explicitly'

@@ -214,6 +214,15 @@ PDF_STARTUP_POLICY = 1
 
 
 def compile_pdf(tex: str, out_dir: Path, name: str = "resume") -> tuple[int, str]:
+    """Compile with one global compiler permit in a managed execution."""
+    from contextlib import nullcontext
+    from jobagent.execution.context import current
+    scope = current()
+    with scope.resource('latex') if scope is not None else nullcontext():
+        return _compile_pdf(tex, out_dir, name)
+
+
+def _compile_pdf(tex: str, out_dir: Path, name: str = "resume") -> tuple[int, str]:
     """Write <name>.tex to out_dir, compile it in a temp dir, copy <name>.pdf back. Returns (pages, error); a page
     whose vertical spacing TeX had to squeeze counts as one page more."""
     out_dir.mkdir(parents=True, exist_ok=True)

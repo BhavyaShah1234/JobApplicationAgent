@@ -51,6 +51,14 @@ def record(conn, job_dir: Path, jd: dict, via_attempt: bool = False, **fields) -
     would rewrite its state (and the timestamps and notes that go with it) is ignored. Only the attempt code, having
     proved that nothing went out (no Submit button, or the site refused the form), passes via_attempt=True to move an
     attempt in progress to failed."""
+    from jobagent.execution.context import current, ManagedContextError
+    scope = current()
+    if scope is not None:
+        db.ensure_job(conn, jd, db.job_key(job_dir))
+        if via_attempt or fields.get('state', 'filled') not in {'filled', 'closed', 'blocked', 'already_applied'}:
+            raise ManagedContextError('Managed filling cannot publish submission state')
+        scope.stage_application_record({'job_dir': str(job_dir), 'jd': jd, 'fields': fields})
+        return
     key = db.job_key(job_dir)
     cur = conn.execute("SELECT state FROM applications WHERE job_dir = ?", (key,)).fetchone()
     if cur and cur["state"] in SENT:

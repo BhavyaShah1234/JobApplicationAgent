@@ -89,7 +89,8 @@ class Hitl:
             presence.record_deferral(context, 'Chrome connection approval', state_dir)
             raise CandidateAway('the candidate is away: Chrome connection approval is deferred')
         prompt = 'Click Allow on Chrome’s connection request in the dedicated application window. No typed answer is needed.'
-        context = {**metadata(), 'human_action': 'chrome_connection_approval'}
+        from jobagent.execution.context import request_metadata
+        context = {**metadata(), **request_metadata(), 'human_action': 'chrome_connection_approval'}
         if view_url == 'http://127.0.0.1:6083/vnc.html':
             context['browser_url'] = view_url
         req = Request(id=uuid.uuid4().hex[:8], prompt=prompt, context=context, pid_namespace=process_namespace())
@@ -115,7 +116,8 @@ class Hitl:
         """Block until the user answers (or `done_when()` turns true). Returns the answer ("" if auto-resolved)."""
         from jobagent.progress import metadata
         from jobagent.tools import presence
-        context = metadata()
+        from jobagent.execution.context import request_metadata
+        context = {**metadata(), **request_metadata()}
         state_dir = self.pending.parent.parent
         form = _FormRequest.of(prompt, context, secret or terminal_only)
         if form is not None:
@@ -144,6 +146,9 @@ class Hitl:
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
         try:
             while True:
+                if context.get('managed') is True:
+                    from jobagent.execution.context import current
+                    current().assert_live()
                 answer_file = self.answers / f"{req.id}.json"
                 if answer_file.exists():
                     value = json.loads(answer_file.read_text())["value"]
@@ -172,6 +177,11 @@ class Hitl:
                 req = Request(**json.loads(p.read_text()))
             except (json.JSONDecodeError, TypeError, FileNotFoundError):
                 continue  # being written or removed right now; seen on the next poll
+            from jobagent.execution.context import pending_owner_active
+            if not pending_owner_active(self.pending.parent.parent, req.context):
+                p.unlink(missing_ok=True)
+                (self.answers / f'{req.id}.json').unlink(missing_ok=True)
+                continue
             if req.pid_namespace and req.pid_namespace != process_namespace():
                 reqs.append(req)  # the filesystem queue can be answered across PID namespaces
                 continue
@@ -263,4 +273,7 @@ def _write_atomic(path: Path, text: str) -> None:
 def open_hitl(notify: Callable[[str], None] = print) -> Hitl:
     from jobagent.config import get_settings
 
-    return Hitl(get_settings().state_dir / "hitl", notify)
+    from jobagent.execution.context import current
+    scope = current()
+    root = scope.state_root if scope is not None else get_settings().state_dir
+    return Hitl(root / "hitl", notify)

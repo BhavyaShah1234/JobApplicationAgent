@@ -141,4 +141,7 @@ def open_vault() -> Vault:
     from jobagent.config import get_settings
 
     s = get_settings()
-    return Vault(s.vault_path, s.vault_key.get_secret_value())
+    from jobagent.execution.context import current
+    scope = current()
+    path = scope.state_root / 'vault.enc' if scope is not None else s.vault_path
+    return Vault(path, s.vault_key.get_secret_value())

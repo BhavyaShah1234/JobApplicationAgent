@@ -163,6 +163,14 @@ class RunLog:
                    "cmd": self.step, "job": self.job, "level": level, "step": step, "msg": text, **metadata()}
             if extra:
                 rec.update({k: v for k, v in extra.items() if v not in (None, "")})          # e.g. a progress record names its own job
+            from jobagent.execution.context import current
+            managed = current()
+            if managed is not None:
+                rec.update(execution_id=managed.execution_id, task_id=managed.task_id,
+                           attempt_id=managed.attempt_id, group_id=managed.group_id)
+                if rec.get('job_dir'):
+                    from jobagent.db import job_key
+                    rec['job_dir'] = job_key(rec['job_dir'])
             self._jsonl.write(json.dumps(rec, default=str) + "\n")
             self._file.flush()
             self._jsonl.flush()
@@ -284,8 +292,10 @@ def _esc(text: str) -> str:
 def runlog(step: str, job: str = "", **kw) -> RunLog:
     """The `log` callable for a command: `log = runlog("tailor", job_id)`. Writes to state/logs (see the module doc)."""
     from jobagent.config import get_settings
+    from jobagent.execution.context import current
+    managed = current()
     try:
-        directory = get_settings().state_dir / "logs"
+        directory = (managed.state_root if managed is not None else get_settings().state_dir) / "logs"
     except Exception:
         directory = None
     return RunLog(step, job, directory=kw.pop("directory", directory), **kw)
@@ -335,8 +345,10 @@ def default() -> RunLog:
         return cur
     if _default is None:
         from jobagent.config import get_settings
+        from jobagent.execution.context import current
+        managed = current()
         try:
-            directory = get_settings().state_dir / "logs"
+            directory = (managed.state_root if managed is not None else get_settings().state_dir) / "logs"
         except Exception:
             directory = None
         _default = RunLog("llm", console=Console(file=sys.stderr, highlight=False, soft_wrap=True), directory=directory)
