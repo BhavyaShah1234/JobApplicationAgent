@@ -154,7 +154,13 @@ def cli_world(tmp_path, monkeypatch):
     (data/'templates').mkdir(parents=True)
     (data/'templates/resume.tex').write_text('current template')
     (state/'companies').mkdir(parents=True)
-    (state/'companies/acme.md').write_text('Acme company facts')
+    from datetime import UTC,datetime
+    from jobagent.tools import research
+    profile=research.CompanyProfile(name='Acme',website='https://acme.example',
+        what_they_do=[research.Claim(text='Builds reliable developer tools',sources=[1])],
+        sources={1:{'kind':'official','url':'https://acme.example/about'}},researched_at=datetime.now(UTC).isoformat())
+    (state/'companies/acme.json').write_text(profile.model_dump_json())
+    (state/'companies/acme.md').write_text(research.render_md(profile))
     job.mkdir()
     (job/'jd.json').write_text('{"title":"Engineer","company":"Acme","source_url":"https://example.com/job"}')
     monkeypatch.setenv('DATA_DIR', str(data)); monkeypatch.setenv('STATE_DIR', str(state))
@@ -453,13 +459,20 @@ def test_fallback_generation_defers_entire_requested_panel_until_the_final_resum
     (state / 'companies').mkdir(parents=True)
     job.mkdir()
     (data / 'templates/resume.tex').write_text('Template')
-    (state / 'companies/acme.md').write_text('Company research')
+    from datetime import UTC,datetime
+    from jobagent.tools import research
+    profile=research.CompanyProfile(name='Acme',website='https://acme.example',
+        what_they_do=[research.Claim(text='Builds reliable developer tools',sources=[1])],
+        sources={1:{'kind':'official','url':'https://acme.example/about'}},researched_at=datetime.now(UTC).isoformat())
+    (state/'companies/acme.json').write_text(profile.model_dump_json())
+    (state/'companies/acme.md').write_text(research.render_md(profile))
     (job / 'jd.json').write_text(JobDescription(title='Engineer', company='Acme').model_dump_json())
     (job / 'resume.pdf').write_bytes(b'Validated graph output')
     f = filled()
     best = {'f': f, 'scores': {}, 'hard': []}
     monkeypatch.setattr(M, 'get_settings', lambda: SimpleNamespace(data_dir=data, state_dir=state,
         model_document_reviewer='fixture',model_repo_card='fixture',model_writer='fixture',model_vision='fixture'))
+    monkeypatch.setattr(research,'get_settings',lambda:SimpleNamespace(data_dir=data,state_dir=state))
     monkeypatch.setattr(D, 'validate_template', lambda _: None)
     monkeypatch.setattr(T, 'parse', lambda _: SimpleNamespace(tex='', roles=[], skills=[]))
     monkeypatch.setattr(M.SG, 'for_tailor', lambda *args: {})

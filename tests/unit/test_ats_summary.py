@@ -118,11 +118,18 @@ def test_multi_agent_final_average_drops_a_stale_limited_score(job, monkeypatch,
     from jobagent.steps import multi_agent as multi
 
     (job / "companies").mkdir()
-    (job / "companies/acme.md").write_text("Company research")
+    from datetime import UTC,datetime
+    from jobagent.tools import research
+    profile=research.CompanyProfile(name='Acme',website='https://acme.example',
+        what_they_do=[research.Claim(text='Builds reliable developer tools',sources=[1])],
+        sources={1:{'kind':'official','url':'https://acme.example/about'}},researched_at=datetime.now(UTC).isoformat())
+    (job/'companies/acme.json').write_text(profile.model_dump_json())
+    (job/'companies/acme.md').write_text(research.render_md(profile))
     (job / "templates").mkdir()
     (job / "templates/resume.tex").write_text("template")
     monkeypatch.setattr(multi, "get_settings", lambda: SimpleNamespace(data_dir=job, state_dir=job,
         model_document_reviewer='fixture', model_repo_card='', model_writer='fixture', model_vision='fixture'))
+    monkeypatch.setattr(research,'get_settings',lambda:SimpleNamespace(data_dir=job,state_dir=job))
     # This graph stub exercises score aggregation, not TeX compilation. Real
     # template preflight failures are covered in test_template_preflight.py.
     from jobagent.tools import documents

@@ -1915,9 +1915,13 @@ def _run_job(job_dir: Path, slug: str, models: dict, sites=SITES, log=print, *, 
     from jobagent.tools import documents
     documents.begin(job_dir)       # fail closed: an in-progress record replaces the manifest before anything is generated
     jd = JobDescription.model_validate_json((job_dir / "jd.json").read_text())
+    from jobagent.tools import research
+    from jobagent.tools.job_context import SourceGuard
+    company_guard = SourceGuard([s.state_dir/'companies'/f'{slug}{ext}' for ext in ('.json', '.md')])
+    company_text = research.validated_cached_markdown(jd.company, expected_slug=slug)
     template_text = (s.data_dir / "templates" / "resume.tex").read_text()
     documents.validate_template(template_text)
-    ctx = {"job_dir": job_dir, "jd": jd, "company": (s.state_dir / "companies" / f"{slug}.md").read_text(),
+    ctx = {"job_dir": job_dir, "jd": jd, "company": company_text,
            "r": T.parse(template_text),
            "jd_text": (job_dir / "jd.txt").read_text() if (job_dir / "jd.txt").exists() else "",
            "models": models, "log": log, "sites": () if strategy == "incremental" or _final_only else sites}
@@ -1965,6 +1969,7 @@ def _run_job(job_dir: Path, slug: str, models: dict, sites=SITES, log=print, *, 
             log("Section repairs exhausted; making one fresh draft with the exact remaining findings")
     (job_dir / "generation-attempts.json").write_text(json.dumps(attempts, indent=2))
     best = final.get("best") or final.get("local_best")
+    company_guard.check()
     if not final.get("best") and best:
         log("Restoring the earlier locally validated version; later edits did not improve it")
     if best:
@@ -1992,7 +1997,8 @@ def _run_job(job_dir: Path, slug: str, models: dict, sites=SITES, log=print, *, 
     hard = best.get("hard", []) if best else final.get("hard", [])
     source_inputs_changed = False
     if strategy == 'incremental':
-        current = job_context.snapshot(job_dir,company=(s.state_dir/'companies'/f'{slug}.md').read_text(),
+        current = job_context.snapshot(job_dir,company=research.validated_cached_markdown(
+            jd.company, expected_slug=slug, require_fresh=False),
             candidate=applicant.load(),template=(s.data_dir/'templates'/'resume.tex').read_text(),claims=T.declared_claims())
         inputs = ('company','candidate','template','claims_policy','jd.json','jd.txt','skill_suggestions.json')
         if any(current['sources'][name]!=ctx['source_snapshot']['sources'][name] for name in inputs):
@@ -2014,6 +2020,7 @@ def _run_job(job_dir: Path, slug: str, models: dict, sites=SITES, log=print, *, 
         write_private(job_dir/'incremental-metrics-v1.json', {'version':1,'stages':ctx['cache'].events,
             'elapsed_s':elapsed,'external_ats_s':ats_wait,'generation_s':max(0,elapsed-ats_wait),
             'ats_rounds':len(panel_history)})
+    company_guard.check()
     return {"document_strategy": strategy, "source_inputs_changed": source_inputs_changed,
             "visual_review": final.get('visual_review', {}),
             "average": avg, "scores": summary["scores"],

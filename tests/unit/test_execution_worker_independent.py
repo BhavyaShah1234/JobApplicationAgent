@@ -12,7 +12,6 @@ from uuid import uuid4
 
 import pytest
 
-from jobagent.config import Settings
 from jobagent.execution import context, store, worker
 from jobagent.tools import pipeline as P, queue_ingest
 
@@ -34,11 +33,16 @@ def world(tmp_path, monkeypatch):
         INSERT INTO jobs(id,url,company,company_id,job_id,title,status) VALUES
         (1,'https://careers.example.test/jobs/R1','Independent Employer',1,'R1','Engineer','queued');""")
     runtime = tmp_path / 'state' / 'runtime' / 'independent'
-    settings = Settings(_env_file=None, state_dir=runtime / 'state',
-                        data_dir=runtime / 'data', outputs_dir=runtime / 'outputs',
-                        skills_use_graph=False, document_strategy='current')
-    for directory in (settings.state_dir, settings.data_dir, settings.outputs_dir):
-        directory.mkdir(parents=True)
+    # The actual group sets these variables before starting a fresh worker.
+    # Replacing just config.get_settings leaves modules that already imported
+    # the original cached function reading a different (canonical) directory.
+    for name in ('state', 'data', 'outputs', 'config'):
+        (runtime / name).mkdir(parents=True)
+        monkeypatch.setenv(name.upper() + '_DIR', str(runtime / name))
+    monkeypatch.setenv('SKILLS_USE_GRAPH', 'false')
+    monkeypatch.setenv('DOCUMENT_STRATEGY', 'current')
+    original_get_settings.cache_clear()
+    settings = original_get_settings()
     scope = SimpleNamespace(kind='prepare', job_id=1, company_id=1,
                             private_outputs=settings.outputs_dir, runtime_root=runtime,
                             state_root=tmp_path / 'state', execution_id=str(uuid4()),
@@ -47,7 +51,6 @@ def world(tmp_path, monkeypatch):
                             require_company_reservation=lambda conn=None: None,
                             assert_job=lambda database, ident: ident == 1)
     monkeypatch.setattr(context, 'current', lambda: scope)
-    monkeypatch.setattr(config, 'get_settings', lambda: settings)
     monkeypatch.setattr(log, 'progress', lambda *args, **kwargs: None)
     monkeypatch.setattr(P.Pipeline, '_skill_graph', lambda *args: None)
     monkeypatch.setattr(P.Pipeline, '_eligibility', lambda *args: None)
@@ -65,10 +68,15 @@ def world(tmp_path, monkeypatch):
             }))
             (directory / 'jd.txt').write_text('A fixture software engineering posting.')
         elif stage == 'research':
+            from datetime import UTC, datetime
+            from jobagent.tools import research
             folder = settings.state_dir / 'companies'
             folder.mkdir(exist_ok=True)
-            (folder / 'independent-employer.json').write_text('{"name":"Independent Employer"}')
-            (folder / 'independent-employer.md').write_text('Fixture company research.')
+            profile=research.CompanyProfile(name='Independent Employer',website='https://independentemployer.example',
+                what_they_do=[research.Claim(text='Builds reliable developer tools',sources=[1])],
+                sources={1:{'kind':'official','url':'https://independentemployer.example/about'}},researched_at=datetime.now(UTC).isoformat())
+            (folder / 'independent-employer.json').write_text(profile.model_dump_json())
+            (folder / 'independent-employer.md').write_text(research.render_md(profile))
         elif stage == 'apply':
             folder = directory / 'application'
             folder.mkdir(exist_ok=True)

@@ -550,6 +550,11 @@ def tailor_cmd(
         raise typer.Exit(1) from busy
     ctx.call_on_close(lock.close)
     _note_company_work(d)
+    from jobagent.tools import research
+    research_company = json.loads((d / 'jd.json').read_text()).get('company') or ''
+    # Disk-only validation also precedes workflow reuse; running the normal
+    # research stage is the explicit recovery path, never a hidden model call.
+    research.validated_cached_markdown(research_company, expected_slug=company)
     if bundle.recover(d):
         log("tailor: completed a resume publish that an earlier run was interrupted in")
     from jobagent.tools import workflow as W
@@ -559,7 +564,8 @@ def tailor_cmd(
     from jobagent.tools.cover_letter import template_path
     source_guard = SourceGuard([d/name for name in ('jd.json','jd.txt')] +
         [s.data_dir/'templates'/'resume.tex', template_path(), s.data_dir/'master_profile.yaml',
-         s.data_dir/'applicant.yaml', s.state_dir/'companies'/f'{company}.md'])
+         s.data_dir/'applicant.yaml', s.state_dir/'companies'/f'{company}.md',
+         s.state_dir/'companies'/f'{company}.json'])
     def check_sources():
         """Invalidate the packet, retaining owner edits, if sources changed between stages."""
         if source_guard:
@@ -571,6 +577,7 @@ def tailor_cmd(
     jd_sha, txt_sha = W.sha_file(d / "jd.json"), W.sha_file(d / "jd.txt")
     template_sha = W.sha_file(s.data_dir / "templates" / "resume.tex")
     profile_sha = W.sha_file(s.state_dir / "companies" / f"{company}.md")
+    profile_json_sha = W.sha_file(s.state_dir / "companies" / f"{company}.json")
     order = ["resume", "cover_letter"]
     if force:
         wf.forget_from("resume", order)
@@ -612,7 +619,8 @@ def tailor_cmd(
         progress(log, "documents", "running", "Resume")
         rj, how = wf.run("resume", lambda: M.run_job(d, company, {k: model for k in M.DEFAULT_MODELS}, sites, log=log,
                          document_strategy=strategy, ats_refine=ats_refine),
-                         inputs={"jd": jd_sha, "jd_text": txt_sha, "template": template_sha, "profile": profile_sha, "model": model,
+                         inputs={"jd": jd_sha, "jd_text": txt_sha, "template": template_sha, "profile": profile_sha,
+                                 "profile_json": profile_json_sha, "research_identity_version": research.RESEARCH_IDENTITY_VERSION, "model": model,
                                  "sites": list(sites), "document_strategy":strategy,"ats_refine":ats_refine,
                                  "ats_providers":{name:M.ats_sites.provider_version(name) for name in sites},
                                  "generation_version":job_context.model_version(), "document_models": document_models,
@@ -634,7 +642,8 @@ def tailor_cmd(
             # Do not spend another model call when the source changed during generation.
             progress(log, "documents", "running", "Cover letter", detail=f"resume done: average {rj['average']}")
             cl, how = wf.run("cover_letter", lambda: cover_letter(d, company, log=log, **({"incremental":True} if letter_strategy=="incremental" else {})),
-                             inputs={"resume_tex": W.sha_file(d / "resume.tex"), "resume_pdf": W.sha_file(d / "resume.pdf"), "profile": profile_sha, "model": model,
+                             inputs={"resume_tex": W.sha_file(d / "resume.tex"), "resume_pdf": W.sha_file(d / "resume.pdf"), "profile": profile_sha,
+                                     "profile_json": profile_json_sha, "research_identity_version": research.RESEARCH_IDENTITY_VERSION, "model": model,
                                      "jd":jd_sha,"letter_template":W.sha_file(letter_template_path()),
                                      "document_strategy":letter_strategy, "requested_document_strategy":strategy,
                                      "generation_version":job_context.model_version(), "document_models": document_models,

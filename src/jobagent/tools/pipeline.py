@@ -226,12 +226,26 @@ class Pipeline:
             source.pop(derived, None)
         source_sha = W.fingerprint(source)
         profiles = [str((self.settings.state_dir / "companies" / (slug + ext)).resolve()) for ext in (".json", ".md")]
+        def research_problem(result):
+            """Validate actual cached bytes, including after a nominally successful refresh."""
+            if result.get('code'):
+                return 'research failed'
+            try:
+                research.validated_cached_markdown(company, expected_slug=slug)
+            except ValueError as exc:
+                return str(exc)
+            return None
+        unsafe_profile = research_problem({'code': 0}) is not None
         result, _ = current.run("research", lambda: {"code": self.invoke("research", companies=[company], workers=1, posting=str(d / "jd.json"))},
-                                inputs={"company": company, "jd": source_sha}, outputs=profiles,
-                                force=force, log=self.log, check=lambda r: "research failed" if r["code"] else None)
-        if result["code"]:
-            P("research", "failed", detail="research failed")
-            return PipelineResult("failed", str(d), result["code"], "research failed")
+                                inputs={"company": company, "jd": source_sha,
+                                        "research_identity_version": research.RESEARCH_IDENTITY_VERSION}, outputs=profiles,
+                                force=force or unsafe_profile, log=self.log, check=research_problem)
+        # Workflow.run does not call check() on its reuse branch. Recheck here
+        # as well, so neither old workflow entries nor an invalid refresh can
+        # pass company text to locations or the document/application models.
+        if problem := research_problem(result):
+            P("research", "failed", detail=problem[:200])
+            return PipelineResult("failed", str(d), result["code"] or 1, problem)
         # Resolve derived metadata BEFORE the writer fingerprints jd.json. Otherwise
         # apply.context() adds it afterwards and a retry needlessly rebuilds valid PDFs.
         posting_outputs = [str(d / "jd.json")] + ([str(d / "jd.md")] if (d / "jd.md").exists() else [])

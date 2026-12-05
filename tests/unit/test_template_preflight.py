@@ -29,11 +29,18 @@ def test_both_writers_check_the_exact_source_before_parsing_or_calling_models(tm
     data,state,job=tmp_path/'data',tmp_path/'state',tmp_path/'job'
     (data/'templates').mkdir(parents=True);(state/'companies').mkdir(parents=True);job.mkdir()
     (data/'templates/resume.tex').write_text(SOURCE)
-    (state/'companies/acme.md').write_text('Example company profile')
+    from datetime import UTC,datetime
+    from jobagent.tools import research
+    profile=research.CompanyProfile(name='Acme',website='https://acme.example',
+        what_they_do=[research.Claim(text='Builds reliable developer tools',sources=[1])],
+        sources={1:{'kind':'official','url':'https://acme.example/about'}},researched_at=datetime.now(UTC).isoformat())
+    (state/'companies/acme.json').write_text(profile.model_dump_json())
+    (state/'companies/acme.md').write_text(research.render_md(profile))
     (job/'jd.json').write_text(JobDescription(title='Engineer',company='Acme').model_dump_json())
     settings=SimpleNamespace(data_dir=data,state_dir=state)
     monkeypatch.setattr(multi_agent,'get_settings',lambda:settings)
     monkeypatch.setattr(single_agent,'get_settings',lambda:settings)
+    monkeypatch.setattr(research,'get_settings',lambda:settings)
     monkeypatch.setattr(tailor,'parse',lambda _:pytest.fail('Broken source reached parsing/writing'))
     for run in [lambda:multi_agent.run_job(job,'acme',{},()),lambda:single_agent.main(str(job),'acme',ats=False)]:
         with pytest.raises(ValueError,match='does not compile'):

@@ -129,6 +129,14 @@ def tailor_world(monkeypatch, tmp_path):
     (data / "templates/resume.tex").write_text("fixture template v1")
     monkeypatch.setenv("DATA_DIR", str(data))
     get_settings.cache_clear()
+    from datetime import UTC, datetime
+    from jobagent.tools import research
+    company_dir=tmp_path/'companies';company_dir.mkdir()
+    profile=research.CompanyProfile(name='Acme',website='https://acme.example',
+        what_they_do=[research.Claim(text='Builds reliable developer tools',sources=[1])],
+        sources={1:{'kind':'official','url':'https://acme.example/about'}},researched_at=datetime.now(UTC).isoformat())
+    (company_dir/'acme.json').write_text(profile.model_dump_json())
+    (company_dir/'acme.md').write_text(research.render_md(profile))
     calls = {"resume": 0, "cover": 0, "crash_cover": False}
 
     def run_job(d, slug, models, sites, log=print, **kwargs):
@@ -219,9 +227,14 @@ def test_pipeline_resolves_locations_before_real_tailor_fingerprints_and_reuses_
             with c:
                 c.execute("INSERT INTO jobs(url,company,job_id,status) VALUES(?,'Acme','1','scraped')", (url,))
         elif stage == "research":
+            from datetime import UTC, datetime
+            from jobagent.tools import research
             p = s.state_dir / "companies"; p.mkdir(exist_ok=True)
-            (p / "acme.json").write_text('{"name":"Acme"}')
-            (p / "acme.md").write_text("Acme profile")
+            profile=research.CompanyProfile(name='Acme',website='https://acme.example',
+                what_they_do=[research.Claim(text='Builds reliable developer tools',sources=[1])],
+                sources={1:{'kind':'official','url':'https://acme.example/about'}},researched_at=datetime.now(UTC).isoformat())
+            (p / "acme.json").write_text(profile.model_dump_json())
+            (p / "acme.md").write_text(research.render_md(profile))
         elif stage == "tailor":
             assert kw["no_ats"] is True
             assert "locations_resolved" in json.loads((job / "jd.json").read_text())

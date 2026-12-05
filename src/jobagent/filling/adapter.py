@@ -176,7 +176,8 @@ def fill_page(page,ctx,files,model,log,record,page_no,env,known=None,errors=()):
                settings.data_dir/'master_profile.yaml',settings.data_dir/'asu_contacts.csv',
                settings.data_dir/'company_aliases.yaml',job/'jd.json',job/'jd.txt',job/'resume.tex',
                job/'resume.pdf',job/'cover_letter.pdf',job/'application'/'answers.md',
-               settings.state_dir/'companies'/f"{env.get('company','')}.md"]
+               settings.state_dir/'companies'/f"{env.get('company','')}.md",
+               settings.state_dir/'companies'/f"{env.get('company','')}.json"]
         file_hashes={str(p):hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None for p in paths}
         today=now().date().isoformat()
         stamp=digest({'date':today,'files':file_hashes})

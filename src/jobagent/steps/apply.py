@@ -293,6 +293,13 @@ def context(job_dir: Path, company: str, docs_dir: Path | None = None) -> dict:
         resume = subprocess.run(["pdftotext", "-layout", str(docs / "resume.pdf"), "-"], capture_output=True,
                                 text=True).stdout
     jd = json.loads((job_dir / "jd.json").read_text()) if (job_dir / "jd.json").exists() else {}
+    from jobagent.tools import research
+    comp = get_settings().state_dir / 'companies' / f'{company}.md'
+    # Company context is optional for a direct apply, but a present stale or
+    # mismatched pair cannot become a source of answers or a hiring message.
+    company_text = (research.validated_cached_markdown(jd.get('company') or company, expected_slug=company,
+                                                     require_fresh=False)
+                    if comp.exists() or comp.with_suffix('.json').exists() else '')
     from jobagent.tools import places
     if jd and ("locations_resolved" not in jd or jd.get("locations_resolver_version", 0) < places.RESOLVER_VERSION):
         # "Corporate Headquarters" -> the city it means (once per job and parser version)
@@ -301,7 +308,6 @@ def context(job_dir: Path, company: str, docs_dir: Path | None = None) -> dict:
             jd = json.loads((job_dir / "jd.json").read_text())
         except Exception:
             pass
-    comp = get_settings().state_dir / 'companies' / f'{company}.md'
     tex = (docs / "resume.tex").read_text() if (docs / "resume.tex").exists() else ""
     data = applicant.with_resume(applicant.load(), applicant.resume_experience(tex))
     forms.set_approved_aliases(applicant.identity_aliases(data))        # the only forms of a school / employer treated as the same one (F29)
@@ -311,7 +317,7 @@ def context(job_dir: Path, company: str, docs_dir: Path | None = None) -> dict:
         "RESUME": resume[:6000],
         "JD": jd_for_planning(*posting_text(job_dir)),
         "_jd_text": posting_text(job_dir)[0],
-        "COMPANY": (comp.read_text() if comp.exists() else "")[:3000],
+        "COMPANY": company_text[:3000],
         # Borrowed PDFs are upload fixtures, not a letter for this employer/role.
         "COVER_LETTER": cover_letter_text(docs) if docs.resolve() == job_dir.resolve() else "",
         # the candidate's own answers for THIS application (application/answers.md, written or edited by them)

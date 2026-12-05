@@ -115,11 +115,12 @@ def cover_letter(job_dir: str | Path, company_slug: str, log=print, *, increment
     s = get_settings()
     job_dir = Path(job_dir) if Path(job_dir).is_absolute() else Path("/app") / job_dir
     from jobagent.tools.job_context import SourceGuard
+    from jobagent.tools import research
     guard = SourceGuard([job_dir/name for name in ('resume.tex','resume.pdf','filled.json','projects.json','jd.json','jd.txt')] +
-        [s.state_dir/'companies'/f'{company_slug}.md', CL.template_path(),
+        [s.state_dir/'companies'/f'{company_slug}.md', s.state_dir/'companies'/f'{company_slug}.json', CL.template_path(),
          s.data_dir/'templates'/'resume.tex', s.data_dir/'master_profile.yaml', s.data_dir/'applicant.yaml'])
     jd = JobDescription.model_validate_json((job_dir / "jd.json").read_text())
-    company = (s.state_dir / "companies" / f"{company_slug}.md").read_text()
+    company = research.validated_cached_markdown(jd.company, expected_slug=company_slug)
     writer = llm.writer(8000)
     cl = CL.write(job_dir, jd, company, writer, log=log, **({'incremental':True} if incremental else {}))
     try:
@@ -143,7 +144,10 @@ def main(job_dir: str, company_slug: str, rediscover: bool = True, ats: bool = T
     s = get_settings()
     job_dir = Path(job_dir) if Path(job_dir).is_absolute() else Path("/app") / job_dir
     jd = JobDescription.model_validate_json((job_dir / "jd.json").read_text())
-    company = (s.state_dir / "companies" / f"{company_slug}.md").read_text()
+    from jobagent.tools import research
+    from jobagent.tools.job_context import SourceGuard
+    company_guard = SourceGuard([s.state_dir/'companies'/f'{company_slug}{ext}' for ext in ('.json', '.md')])
+    company = research.validated_cached_markdown(jd.company, expected_slug=company_slug)
     template_text = (s.data_dir / "templates" / "resume.tex").read_text()
     documents.validate_template(template_text)
     r = T.parse(template_text)
@@ -322,6 +326,7 @@ def main(job_dir: str, company_slug: str, rediscover: bool = True, ats: bool = T
     final_layout = layout.check(job_dir / "resume.pdf").issues  # the page as it finally reads (after the ATS loop)
     log(f"layout: {len(final_layout)} issue(s)" + "".join(f"\n  - {i}" for i in final_layout))
     if not letter:  # e.g. the model experiment: the resume and its ATS scores only
+        company_guard.check()
         return {"job_dir": job_dir, "pages": pages, "uncovered": uncovered, "coverage_limited": T.feasibility(r, jd, max_bullets),
                 "template_sha256": documents.template_fingerprint(template_text),
                 "problems": problems + warn,
@@ -333,6 +338,7 @@ def main(job_dir: str, company_slug: str, rediscover: bool = True, ats: bool = T
         [x for line in f.skills for x in line.render()] + \
         ([x for e in proj.entries for x in (e.title, e.paragraph, e.short)] if proj else []) + \
         [p.text for p in cl["letter"].paragraphs]
+    company_guard.check()
     return {"job_dir": job_dir, "pages": pages, "uncovered": uncovered, "coverage_limited": T.feasibility(r, jd, max_bullets),
             "template_sha256": documents.template_fingerprint(template_text),
             "missing_skills": missing,

@@ -178,12 +178,19 @@ def stub_run_job(monkeypatch, tmp_path, final):
     state, data = tmp_path / "state", tmp_path / "data"
     (state / "companies").mkdir(parents=True)
     (data / "templates").mkdir(parents=True)
-    (state / "companies" / "acme.md").write_text("Acme")
+    from datetime import UTC,datetime
+    from jobagent.tools import research
+    profile=research.CompanyProfile(name='Acme',website='https://acme.example',
+        what_they_do=[research.Claim(text='Builds reliable developer tools',sources=[1])],
+        sources={1:{'kind':'official','url':'https://acme.example/about'}},researched_at=datetime.now(UTC).isoformat())
+    (state/'companies/acme.json').write_text(profile.model_dump_json())
+    (state/'companies/acme.md').write_text(research.render_md(profile))
     (data / "templates" / "resume.tex").write_text("x")
     d = job(tmp_path)
     (d / "jd.json").write_text(JobDescription(title="Engineer", company="Acme").model_dump_json())
     monkeypatch.setattr(M, "get_settings", lambda: SimpleNamespace(state_dir=state, data_dir=data,
         model_document_reviewer='fixture',model_repo_card='fixture',model_writer='fixture',model_vision='fixture'))
+    monkeypatch.setattr(research,'get_settings',lambda:SimpleNamespace(data_dir=data,state_dir=state))
     monkeypatch.setattr(M.T, "parse", lambda s: object())
     monkeypatch.setattr(D, "validate_template", lambda text: None)  # these graph/lifecycle fixtures are not real TeX
     monkeypatch.setattr(M, "build_graph", lambda: SimpleNamespace(invoke=lambda *a, **k: final))
@@ -263,6 +270,14 @@ def tailor_world(monkeypatch, tmp_path, run_job_result, letter=None, policy="war
     monkeypatch.setenv("STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("ATS_SHORTFALL", policy)
     get_settings.cache_clear()
+    from datetime import UTC,datetime
+    from jobagent.tools import research
+    company_dir=get_settings().state_dir/'companies';company_dir.mkdir(parents=True,exist_ok=True)
+    profile=research.CompanyProfile(name='Acme',website='https://acme.example',
+        what_they_do=[research.Claim(text='Builds reliable developer tools',sources=[1])],
+        sources={1:{'kind':'official','url':'https://acme.example/about'}},researched_at=datetime.now(UTC).isoformat())
+    (company_dir/'acme.json').write_text(profile.model_dump_json())
+    (company_dir/'acme.md').write_text(research.render_md(profile))
 
     def fake_run_job(dd, slug, models, sites, log=print, **kwargs):
         if write and run_job_result["produced"]:

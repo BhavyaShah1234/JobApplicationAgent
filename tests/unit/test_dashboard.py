@@ -377,9 +377,14 @@ def test_the_pipeline_reports_each_stage_as_it_goes(tailor_world):
             with c:
                 c.execute("INSERT INTO jobs(url,company,job_id,status) VALUES(?,'Acme','1','scraped')", (url,))
         elif stage == "research":
+            from datetime import UTC, datetime
+            from jobagent.tools import research
             p = s.state_dir / "companies"; p.mkdir(exist_ok=True)
-            (p / "acme.json").write_text('{"name":"Acme"}')
-            (p / "acme.md").write_text("Acme profile")
+            profile=research.CompanyProfile(name='Acme',website='https://acme.example',
+                what_they_do=[research.Claim(text='Builds reliable developer tools',sources=[1])],
+                sources={1:{'kind':'official','url':'https://acme.example/about'}},researched_at=datetime.now(UTC).isoformat())
+            (p / "acme.json").write_text(profile.model_dump_json())
+            (p / "acme.md").write_text(research.render_md(profile))
         elif stage == "tailor":
             return Pipeline._invoke(stage, **kw)
         elif stage == "apply":

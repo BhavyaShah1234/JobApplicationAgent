@@ -614,7 +614,13 @@ def test_legacy_keeps_better_one_page_candidate_even_if_coverage_never_completes
     data=tmp_path/'data';state=tmp_path/'state';job=tmp_path/'job'
     (data/'templates').mkdir(parents=True);(state/'companies').mkdir(parents=True);job.mkdir()
     (data/'templates/resume.tex').write_text(TEX)
-    (state/'companies/acme.md').write_text('Company evidence')
+    from datetime import UTC,datetime
+    from jobagent.tools import research
+    profile=research.CompanyProfile(name='Acme',website='https://acme.example',
+        what_they_do=[research.Claim(text='Builds reliable developer tools',sources=[1])],
+        sources={1:{'kind':'official','url':'https://acme.example/about'}},researched_at=datetime.now(UTC).isoformat())
+    (state/'companies/acme.json').write_text(profile.model_dump_json())
+    (state/'companies/acme.md').write_text(research.render_md(profile))
     jd=JobDescription(title='Data Engineer',company='Acme',responsibilities=['Build Python APIs.','Operate Kubernetes services.'])
     (job/'jd.json').write_text(jd.model_dump_json())
     monkeypatch.setattr(get_settings(),'data_dir',data);monkeypatch.setattr(get_settings(),'state_dir',state)

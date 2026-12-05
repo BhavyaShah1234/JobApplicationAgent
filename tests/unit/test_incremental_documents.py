@@ -630,11 +630,18 @@ def test_cover_letter_refuses_changed_inputs_without_discarding_owner_edits(tmp_
     from jobagent.state import JobDescription
     data=tmp_path/'data';state=tmp_path/'state';job=tmp_path/'job'
     (data/'templates').mkdir(parents=True);(state/'companies').mkdir(parents=True);job.mkdir()
-    company=state/'companies'/'fixture.md';company.write_text('Original company')
+    from datetime import UTC,datetime
+    from jobagent.tools import research
+    profile=research.CompanyProfile(name='Fixture',website='https://fixture.example',
+        what_they_do=[research.Claim(text='Builds reliable developer tools',sources=[1])],
+        sources={1:{'kind':'official','url':'https://fixture.example/about'}},researched_at=datetime.now(UTC).isoformat())
+    company=state/'companies'/'fixture.md';company.write_text(research.render_md(profile))
+    company.with_suffix('.json').write_text(profile.model_dump_json())
     (job/'jd.json').write_text(JobDescription(company='Fixture',title='Engineer').model_dump_json())
     (job/'resume.tex').write_text('Final resume')
     template=data/'templates'/'cover_letter.tex';template.write_text('Template')
     monkeypatch.setattr(S,'get_settings',lambda:SimpleNamespace(data_dir=data,state_dir=state))
+    monkeypatch.setattr(research,'get_settings',lambda:SimpleNamespace(data_dir=data,state_dir=state))
     monkeypatch.setattr(CL,'template_path',lambda:template)
     monkeypatch.setattr(S.llm,'writer',lambda *a,**kw:object())
     target=company if changed=='company' else job/changed
