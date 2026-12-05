@@ -439,7 +439,9 @@ PRODUCT_ATTRIBUTION_POLICY = (
     "This drafting permission does not establish employment by the target vendor, membership in its internal teams, "
     "implementation or ownership of that vendor product's own features or control plane, or access to proprietary internals. "
     "Those institutional claims require affirmative candidate-source support for that actual relationship/work; "
-    "otherwise describe portable systems built using or integrating with the product. Merely mentioning a vendor "
+    "an original role bullet explicitly describing that work or a vendor contract is such support. Contractors, "
+    "consultants and client engineers need not be employed directly by the vendor to perform source-supported work. "
+    "Without that support, describe portable systems built using or integrating with the product. Merely mentioning a vendor "
     "or product is not such an ownership claim. "
 )
 
