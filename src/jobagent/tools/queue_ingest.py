@@ -61,6 +61,17 @@ def connect(settings) -> sqlite3.Connection:
     """The job database of `settings`, with the request table."""
     conn = db.connect(settings.state_dir / "jobs.sqlite")
     conn.executescript(SCHEMA)
+    if 'company_id' not in {r[1] for r in conn.execute('PRAGMA table_info(queue_requests)')}:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            if 'company_id' not in {r[1] for r in conn.execute('PRAGMA table_info(queue_requests)')}:
+                conn.execute('ALTER TABLE queue_requests ADD COLUMN company_id INTEGER REFERENCES companies(id)')
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    with conn:
+        conn.execute('UPDATE queue_requests SET company_id=(SELECT c.id FROM companies c WHERE c.company_key=queue_requests.company_key) WHERE company_id IS NULL')
     return conn
 
 
@@ -183,12 +194,41 @@ def _route(line: str, files_root: Path | None):
         if not path.is_relative_to(root) or not path.is_file():
             raise ValueError("no such file in the data folder")
         line = str(path)
+    if name.lower().endswith(TABLE_SUFFIXES) and '://' not in name:
+        import hashlib
+        import tempfile
+        original = Path(line.strip("'\""))
+        with original.open('rb') as stream:
+            payload = stream.read(10 * 1024 * 1024 + 1)
+        if len(payload) > 10 * 1024 * 1024:
+            raise ValueError('table input exceeds 10 MiB')
+        with tempfile.TemporaryDirectory(prefix='jobagent-import-') as temporary:
+            snapshot = Path(temporary) / original.name
+            snapshot.write_bytes(payload)
+            parsed = multi_input.plan([str(snapshot)])
+            def source(value):
+                """Replace only the temporary import path in extracted provenance."""
+                return str(value).replace(str(snapshot), str(original))
+            parsed.sources = {key: source(value) for key, value in parsed.sources.items()}
+            for meta in parsed.url_meta.values():
+                meta['source'] = source(meta.get('source', 'input'))
+            parsed.warnings = [source(value) for value in parsed.warnings]
+            for failure in parsed.failures:
+                failure.note = source(failure.note)
+            parsed.import_audit = {'filename': original.name, 'sha256': hashlib.sha256(payload).hexdigest(),
+                                   'companies': len(parsed.companies), 'openings': len(parsed.urls),
+                                   'errors': [failure.note for failure in parsed.failures], 'warnings': parsed.warnings}
+            return parsed
     return multi_input.plan([line])
 
 
 def requeue_refusal(conn, row, earlier: Earlier) -> str:
     """Why the `jobs` row may not be put back in the queue by hand, or "" when it may. `requeue` and the dashboard's "Run again"
     button both ask this."""
+    from jobagent.tools import company_queue as C
+    company = C.resolve_company(conn, row['company'] or '')
+    if company and company['status'] == 'removed':
+        return 'company removed globally; restore it explicitly'
     why = _refusal(row["status"], application_states(conn, row))
     if not why and row["status"] not in REQUEUEABLE:
         why = f"a {row['status'].replace('_', ' ')} posting is not queued again"
@@ -243,13 +283,22 @@ def _refusal(row_status: str, states: list[str]) -> str:
 
 
 def _to_queue(conn, jid: int, note: str) -> None:
-    conn.execute("UPDATE jobs SET status = 'queued', source = 'pasted', claimed_by = NULL, lease_until = NULL, deferred_at = NULL, "
+    from jobagent.tools import company_queue as C
+    row = conn.execute('SELECT company FROM jobs WHERE id=?', (jid,)).fetchone()
+    if row is not None and Q.employer_key(row['company'] or '') != 'unknown':
+        conn.execute('UPDATE jobs SET company_id=? WHERE id=?', (C.identity(conn, row['company']), jid))
+    conn.execute("UPDATE jobs SET status = 'queued', company_cancel_requested=0, company_cancel_state=NULL, source = 'pasted', claimed_by = NULL, lease_until = NULL, deferred_at = NULL, "
                  "notes = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?", (note, jid))
 
 
 def _add_url(conn, index: _Index, url: str, company: str, retry: bool, restore: bool) -> tuple[str, int | None, str]:
     """(outcome, job id, note) for one link; the caller holds the write transaction."""
     row = index.job(url)
+    if row is not None:
+        from jobagent.tools import company_queue as C
+        owner = C.resolve_company(conn, row['company'] or '')
+        if owner is not None and owner['status'] == 'removed':
+            return 'refused', row['id'], 'company removed globally; restore it explicitly'
     removed = index.removed.get(url_key(url), [])
     if row is None:
         why = _refusal("", index.apps.get(url_key(url), [])) or index.earlier.match(url)
@@ -274,6 +323,11 @@ def _add_url(conn, index: _Index, url: str, company: str, retry: bool, restore: 
     if status == "queued":
         conn.execute("UPDATE jobs SET source = 'pasted' WHERE id = ?", (jid,))
         return "already", jid, "already waiting in the queue" + (" (it needs you; resumed when you are available)" if row["deferred_at"] else "")
+    if status == 'cancelled' and row['company_cancel_requested'] and not row['company_work_started'] and row['company_cancel_state'] in ('queued','needs_review','skipped'):
+        if why := index.earlier.match(url, own=jid) or index.earlier.match(row['url'], own=jid):
+            return 'refused', jid, why
+        _to_queue(conn,jid,'restored company; opening explicitly added again by you')
+        return 'requeued',jid,'unstarted opening queued again after explicit company restoration'
     if status in REQUEUEABLE and (why := index.earlier.match(url, own=jid) or index.earlier.match(row["url"], own=jid)):
         return "refused", jid, why
     if status in UNWORKED:
@@ -288,13 +342,14 @@ def _add_url(conn, index: _Index, url: str, company: str, retry: bool, restore: 
 
 
 def _add_company(conn, name: str, source: str) -> tuple[str, int | None, str]:
-    key = Q.employer_key(name)
-    open_ = conn.execute("SELECT id FROM queue_requests WHERE company_key = ? AND status IN ('pending', 'running')", (key,)).fetchone()
-    if open_:
-        return "already", open_["id"], "its roles are already waiting to be looked up"
-    conn.execute("DELETE FROM queue_requests WHERE company_key = ? AND status IN ('done', 'failed')", (key,))
-    cur = conn.execute("INSERT INTO queue_requests (company, company_key, source) VALUES (?, ?, ?)", (name, key, source))
-    return "added", cur.lastrowid, "waiting: its roles are looked up when the queue is processed (no postings yet)"
+    from jobagent.tools import company_queue as C
+    outcome, cid, note = C.register(conn, name, source)
+    row = conn.execute('SELECT * FROM companies WHERE id=?', (cid,)).fetchone()
+    if row['status'] == 'pending' and outcome != 'deferred_refresh':
+        C._schedule(conn, row)
+    # Public ingestion reports discovery work added; the company identity stays stable.
+    return ('added' if outcome == 'requeued' else outcome), cid, note
+
 
 
 def add(conn: sqlite3.Connection, inputs, *, retry: bool = False, restore_removed: bool = False,
@@ -323,6 +378,7 @@ def add(conn: sqlite3.Connection, inputs, *, retry: bool = False, restore_remove
         results.append({"input": given[:MAX_URL], "kind": kind, "outcome": outcome, "id": jid, "note": note[:400]})
 
     items = []                                                  # (kind, value, company, source, extra note)
+    referral_details = {}
     for line in _lines(inputs):
         if line.startswith("-") or len(line) > MAX_URL:
             report(line[:200], "input", "invalid", note="too long" if len(line) > MAX_URL else "an input cannot start with '-'")
@@ -332,6 +388,11 @@ def add(conn: sqlite3.Connection, inputs, *, retry: bool = False, restore_remove
         except Exception as exc:                                # one unreadable input never loses the others
             report(line, "input", "invalid", note=str(exc)[:200] if isinstance(exc, ValueError) else type(exc).__name__)
             continue
+        if getattr(p, 'import_audit', None):
+            audit = p.import_audit
+            with conn:
+                conn.execute("CREATE TABLE IF NOT EXISTS queue_import_audit (id INTEGER PRIMARY KEY, filename TEXT NOT NULL, content_sha256 TEXT NOT NULL, result_json TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+                conn.execute("INSERT INTO queue_import_audit(filename,content_sha256,result_json) VALUES (?,?,?)", (audit['filename'], audit['sha256'], json.dumps(audit)))
         for f in p.failures:
             report(line, "input", "invalid", note=f.note)
         if p.failures:
@@ -347,6 +408,8 @@ def add(conn: sqlite3.Connection, inputs, *, retry: bool = False, restore_remove
                           f"; referral {ref.name} is not attached by queue runs" if ref else ""))
         for name in p.companies:
             ref = p.referrals.get(name.lower())
+            if ref is not None:
+                referral_details[(Q.employer_key(name), p.sources.get(name.lower()) or 'input')] = {'contact_name': ref.name, 'contact_email': ref.email, 'referral_consent': True}
             items.append(("company", name, name, p.sources.get(name.lower()) or "input",
                           f"; referral {ref.name} is not attached by queue runs" if ref else ""))
     index = _Index(conn)
@@ -357,6 +420,16 @@ def add(conn: sqlite3.Connection, inputs, *, retry: bool = False, restore_remove
             report(value, kind, "invalid", note=bad)
             continue
         if key in seen:
+            try:
+                if kind == 'company':
+                    from jobagent.tools import company_queue as C
+                    with conn:
+                        existing = C.resolve_company(conn, value)
+                        if existing is not None:
+                            C.record_source(conn, existing['id'], source, referral_details.get((Q.employer_key(value), source)))
+            except (sqlite3.Error, ValueError) as exc:
+                report(value, kind, 'invalid', note=f'could not be saved ({type(exc).__name__}): {str(exc)[:160]}')
+                continue
             report(value, kind, "duplicate", note="given more than once; counted once")
             continue
         seen.add(key)
@@ -365,16 +438,26 @@ def add(conn: sqlite3.Connection, inputs, *, retry: bool = False, restore_remove
             conn.execute("BEGIN IMMEDIATE")                     # the check and the write are one step, also against a second adder
             try:
                 if kind == "url":
+                    from jobagent.tools import company_queue as C
+                    known = conn.execute('SELECT status FROM companies WHERE company_key=?', (Q.employer_key(company),)).fetchone() if company else None
                     index.refresh()
-                    got = _add_url(conn, index, value, company, retry, restore_removed)
+                    if known and known['status'] == 'removed':
+                        got = ('refused', None, 'company removed globally; restore it explicitly')
+                    else:
+                        got = _add_url(conn, index, value, company, retry, restore_removed)
+                        C.link_jobs(conn, job_ids=[got[1]] if got[1] is not None else [])
                 else:
                     got = _add_company(conn, value, source)
+                    details = referral_details.get((Q.employer_key(value), source))
+                    if details and got[1] is not None:
+                        from jobagent.tools import company_queue as C
+                        C.record_source(conn, got[1], source, details)
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
-        except sqlite3.Error as exc:
-            report(value, kind, "invalid", note=f"could not be saved ({type(exc).__name__}); try again")
+        except (sqlite3.Error, ValueError) as exc:
+            report(value, kind, "invalid", note=f"could not be saved ({type(exc).__name__}): {str(exc)[:160]}")
             continue
         report(value, kind, got[0], got[1], got[2] + extra)
     counts: dict[str, int] = {}
@@ -440,7 +523,7 @@ def _check_ids(ids) -> None:
 
 # --- what is waiting --------------------------------------------------------------------------------------------------------------
 
-def status(settings) -> dict:
+def status(settings, company_ids: list[int] | None = None) -> dict:
     """What is waiting and who is working, read without writing anything. A company lookup that is `done` only means its roles
     were read; its `waiting` says how many of that employer's postings are still queued.
 
@@ -458,19 +541,29 @@ def status(settings) -> dict:
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
     conn.row_factory = sqlite3.Row
     try:
+        from jobagent.tools import company_queue as C
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='companies'").fetchone() or 'paused' not in {r[1] for r in conn.execute('PRAGMA table_info(companies)')}:
+            return {**out, 'migration_required': True}
+        scope = set(C._ids(company_ids)) if company_ids is not None else None
         full = pacing.excluded(conn, settings.pacing_max_per_company, settings.pacing_window_days)
         paced: dict[str, int] = {}
         takeable = stale = 0
         by_employer: dict[str, int] = {}
-        for r in conn.execute("SELECT status, company, company_slug, deferred_at, claimed_by, lease_until FROM jobs "
+        for r in conn.execute("SELECT status, company, company_slug, company_id, company_cancel_requested, deferred_at, claimed_by, lease_until FROM jobs "
                               "WHERE status IN ('queued', 'running')"):
+            company = conn.execute('SELECT * FROM companies WHERE id=?', (r['company_id'],)).fetchone() if r['company_id'] else C.resolve_company(conn, r['company'] or r['company_slug'])
+            if scope is not None and (company is None or company['id'] not in scope):
+                continue
+            held = bool(r['company_cancel_requested'] or (company and (company['status']=='removed' or company['paused'])))
             if r["status"] == "running":
                 out["running"] += 1
-                stale += bool(Q._owner_is_dead(r["claimed_by"]) or (r["lease_until"] or "") < datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
+                stale += not held and bool(Q._owner_is_dead(r["claimed_by"]) or (r["lease_until"] or "") < datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
                 continue
             out["queued"] += 1
             out["deferred"] += bool(r["deferred_at"])
-            name = r["company_slug"] or r["company"]
+            if held:
+                continue
+            name = company['company_key'] if company else r["company_slug"] or r["company"]
             key = Q.employer_key(name) if name else ""
             by_employer[key] = by_employer.get(key, 0) + 1
             if key and key in full:
@@ -479,13 +572,25 @@ def status(settings) -> dict:
                 takeable += 1                                    # a deferred one too: a runner waits for you, then resumes it
         out["paced"] = [{"company": k, "waiting": n, "recent": full[k]} for k, n in sorted(paced.items())]
         try:
-            out["requests"] = [dict(r) for r in conn.execute(
-                "SELECT id, company, status, note, source, updated_at FROM queue_requests ORDER BY (status = 'done'), id DESC LIMIT 100")]
+            request_sql="SELECT id, company, status, note, source, updated_at FROM queue_requests"
+            if scope is not None:
+                request_sql += ' WHERE company_id IN ('+','.join('?' for _ in scope)+')'
+            out["requests"] = [dict(r) for r in conn.execute(request_sql+" ORDER BY (status = 'done'), id DESC LIMIT 100",tuple(scope or ())) ]
         except sqlite3.OperationalError:
             pass                                                 # nothing has been added yet
         for r in out["requests"]:
+            company = C.resolve_company(conn,r['company'])
+            r['held'] = bool(company and (company['status']=='removed' or company['paused']))
+            r['company_id'] = company['id'] if company else None
             r["waiting"] = by_employer.get(Q.employer_key(r["company"]), 0) if r["status"] == "done" else 0
-        waiting = sum(r["status"] == "pending" or (r["status"] == "running" and not out["actor"]["active"]) for r in out["requests"])
+        if scope is not None:
+            out['requests'] = [r for r in out['requests'] if r['company_id'] in scope]
+        waiting_sql="SELECT COUNT(*) FROM queue_requests r JOIN companies c ON c.company_key=r.company_key WHERE c.status!='removed' AND c.paused=0 AND (r.status='pending' OR (r.status='running' AND ?))"
+        waiting_args=[not out['actor']['active']]
+        if scope is not None:
+            waiting_sql += ' AND c.id IN ('+','.join('?' for _ in scope)+')'
+            waiting_args.extend(scope)
+        waiting = conn.execute(waiting_sql,waiting_args).fetchone()[0] if conn.execute("SELECT 1 FROM sqlite_master WHERE name='queue_requests'").fetchone() else 0
         out["startable"] = takeable + waiting + (0 if out["actor"]["active"] else stale)
     finally:
         conn.close()
@@ -495,7 +600,7 @@ def status(settings) -> dict:
 # --- working ----------------------------------------------------------------------------------------------------------------------
 
 def process(settings, *, through: str = "apply", limit: int = 5, browser_mode: str = "docker", options: dict | None = None,
-            log=print, pipeline=None, discover=None) -> dict:
+            log=print, pipeline=None, discover=None, company_ids: list[int] | None = None) -> dict:
     """Be the queue's one runner: look up the waiting companies, then take queued postings one at a time (at most `limit`), looking up
     companies added in the meantime before each claim. Never submits.
 
@@ -508,6 +613,7 @@ def process(settings, *, through: str = "apply", limit: int = 5, browser_mode: s
         log: Run log.
         pipeline: Replaces the shared `Pipeline` (tests).
         discover: Replaces discovery: called with `[company]`, returns discovery results (tests).
+        company_ids: Optional stable company identifiers; other companies remain untouched.
 
     Returns:
         `{"companies": [{"company", "status", "note"}], "results": [per posting], "done": n}`.
@@ -536,13 +642,38 @@ def process(settings, *, through: str = "apply", limit: int = 5, browser_mode: s
     with actor(settings.state_dir, "queue runner"):
         conn = connect(settings)
         try:
+            from jobagent.tools import company_queue as C
+            scope = C._ids(company_ids) if company_ids is not None else None
+            selected = [conn.execute('SELECT * FROM companies WHERE id=?',(cid,)).fetchone() for cid in scope] if scope is not None else None
+            if selected is not None and any(row is None for row in selected):
+                raise ValueError('no such company in the queue')
+            keys = tuple(row['company_key'] for row in selected) if selected is not None else None
             with conn:                                           # only the lock holder looks companies up, so 'running' is left over
-                conn.execute("UPDATE queue_requests SET status = 'pending', note = 'interrupted; looking it up again' WHERE status = 'running'")
+                sql="UPDATE queue_requests SET status = 'pending', note = 'interrupted; looking it up again' WHERE status = 'running'"
+                if scope is not None:
+                    sql += ' AND company_id IN ('+','.join('?' for _ in scope)+')'
+                conn.execute(sql,scope or ())
 
             def lookups() -> None:
                 """Look up every pending company, one at a time."""
-                while row := conn.execute("SELECT * FROM queue_requests WHERE status = 'pending' ORDER BY id LIMIT 1").fetchone():
-                    _mark_request(conn, row["id"], "running", "looking up its roles")
+                from jobagent.tools import company_queue as C
+                with conn:
+                    C.promote_refresh(conn,company_ids=scope)
+                lookup_sql="SELECT r.* FROM queue_requests r JOIN companies c ON c.company_key=r.company_key WHERE r.status='pending' AND c.paused=0 AND c.status!='removed'"
+                if scope is not None:
+                    lookup_sql += ' AND c.id IN ('+','.join('?' for _ in scope)+')'
+                while row := conn.execute(lookup_sql+' ORDER BY r.id LIMIT 1',scope or ()).fetchone():
+                    with conn:
+                        conn.execute('BEGIN IMMEDIATE')
+                        cid = C.identity(conn, row['company'])
+                        current_company = conn.execute('SELECT status FROM companies WHERE id=?', (cid,)).fetchone()
+                        if current_company['status'] == 'removed':
+                            conn.execute("UPDATE queue_requests SET status='cancelled' WHERE id=?", (row['id'],))
+                            continue
+                        if conn.execute('SELECT paused FROM companies WHERE id=?',(cid,)).fetchone()[0]:
+                            continue
+                        C.mark_discovery(conn, cid, 'running', 'looking up its roles')
+                        conn.execute("UPDATE queue_requests SET status='running',note='looking up its roles' WHERE id=? AND status='pending'",(row['id'],))
                     try:
                         found = discover([row["company"]])
                         failed = not found or all(getattr(r, "note", "") and not r.listings for r in found)
@@ -554,10 +685,13 @@ def process(settings, *, through: str = "apply", limit: int = 5, browser_mode: s
                         failed, note = True, f"discovery: {type(exc).__name__}: {str(exc)[:160]}"
                     state = "failed" if failed else "done"
                     _mark_request(conn, row["id"], state, note)
+                    with conn:
+                        C.link_jobs(conn, company_id=cid)
+                        C.mark_discovery(conn, cid, state, note)
                     out["companies"].append({"company": row["company"], "status": state, "note": note})
                     log(f"queue: {row['company']}: {note}")
 
-            out["done"] = run_queue(conn, through=through, limit=limit, company=None, outputs_dir=settings.outputs_dir, slug_of=_slug,
+            out["done"] = run_queue(conn, through=through, limit=limit, company=None, companies=keys, outputs_dir=settings.outputs_dir, slug_of=_slug,
                                     log=log, browser_mode=browser_mode, pipeline=pipeline, pipeline_options=options,
                                     results=out["results"], before_claim=lookups, settings=settings,
                                     connect=lambda: db.connect(settings.state_dir / "jobs.sqlite"))
@@ -568,7 +702,7 @@ def process(settings, *, through: str = "apply", limit: int = 5, browser_mode: s
 
 def _mark_request(conn, rid: int, status_: str, note: str) -> None:
     with conn:
-        conn.execute("UPDATE queue_requests SET status = ?, note = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
+        conn.execute("UPDATE queue_requests SET status = ?, note = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ? AND status != 'cancelled'",
                      (status_, note[:400], rid))
 
 

@@ -1,6 +1,7 @@
 """CLI for step 14: `jobagent discover` (company names / CSV -> queued roles) and `jobagent queue` (look, decide, run)."""
 
 import typer
+from jobagent.config import get_settings
 from jobagent.log import runlog
 from rich.table import Table
 
@@ -79,6 +80,68 @@ def register(app: typer.Typer, console) -> None:
         for r in waiting or []:
             console.print(f"company lookup {r['status']}: {r['company']} {r['note'] or ''}", highlight=False, markup=False)
 
+    @queue_app.command("companies")
+    def queue_companies(query: str = "", limit: int = 50, offset: int = 0) -> None:
+        """Search canonical companies, with their unique opening counts."""
+        from jobagent.tools import queue_ingest as I, company_queue as C
+        conn = I.connect(get_settings())
+        try:
+            table = Table(title="Company queue")
+            for name in ('id', 'company', 'discovery', 'refresh pending', 'openings', 'active', 'review'):
+                table.add_column(name)
+            for row in C.list_companies(conn, query=query, limit=limit, offset=offset):
+                table.add_row(*(str(row[k]) for k in ('id', 'company', 'status', 'refresh_pending', 'opening_count', 'active_count', 'review_count')))
+            console.print(table)
+        finally:
+            conn.close()
+
+    @queue_app.command("company-remove")
+    def queue_company_remove(ids: list[int] = typer.Argument(...), yes: bool = typer.Option(False, '--yes')) -> None:
+        """Preview and globally remove companies from work, retaining application history."""
+        from jobagent.tools import queue_ingest as I, company_queue as C
+        conn = I.connect(get_settings())
+        try:
+            console.print(C.remove(conn, ids, preview=True))
+            if not yes and not typer.confirm('Remove these companies globally? Active phases may finish; history is retained.'):
+                raise typer.Exit(1)
+            conn.execute('BEGIN IMMEDIATE')
+            try:
+                result = C.remove(conn, ids)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            console.print(result)
+        finally:
+            conn.close()
+
+    @queue_app.command("company-restore")
+    def queue_company_restore(ids: list[int] = typer.Argument(...)) -> None:
+        """Restore company discovery eligibility without retrying protected applications."""
+        from jobagent.tools import queue_ingest as I, company_queue as C
+        conn = I.connect(get_settings())
+        try:
+            with conn:
+                result = C.restore(conn, ids)
+                for cid in ids:
+                    row = conn.execute("SELECT * FROM companies WHERE id=? AND status='pending'", (cid,)).fetchone()
+                    if row is not None:
+                        C._schedule(conn, row)
+            console.print(result)
+        finally:
+            conn.close()
+
+    @queue_app.command('company-pause')
+    def queue_company_pause(ids: list[int] = typer.Argument(...), resume: bool = typer.Option(False,'--resume')) -> None:
+        """Pause new company work, or resume it; an already active opening may finish."""
+        from jobagent.tools import queue_ingest as I, company_queue as C
+        conn=I.connect(get_settings())
+        try:
+            with conn:
+                console.print(C.set_paused(conn,ids,not resume))
+        finally:
+            conn.close()
+
     @queue_app.command("add")
     def queue_add(
         inputs: list[str] = typer.Argument(None, help="Job links, company names (comma lists ok) and/or CSV/XLSX files."),
@@ -119,6 +182,7 @@ def register(app: typer.Typer, console) -> None:
         filling_strategy: str = typer.Option(None, help="original, experimental or adaptive."),
         document_strategy: str = typer.Option(None, help="current or incremental."),
         ats_refine: bool = typer.Option(False, "--ats-refine", help="Targeted incremental ATS revisions."),
+        company_id: list[int] = typer.Option(None, '--company-id', help='Process only this company id; repeat for multiple companies.'),
     ) -> None:
         """Be the one queue runner: look up waiting companies, then take queued postings one at a time, including ones added while
         it runs. Refused while another run is active. Never submits."""
@@ -131,7 +195,8 @@ def register(app: typer.Typer, console) -> None:
             options["ats_refine"] = True
         log = runlog("queue-run")
         try:
-            outcome = I.process(get_settings(), through=through, limit=limit, browser_mode=browser_mode, options=options, log=log)
+            scope = {'company_ids':company_id} if company_id else {}
+            outcome = I.process(get_settings(), through=through, limit=limit, browser_mode=browser_mode, options=options, log=log, **scope)
         except ValueError as exc:
             console.print(f"queue process: {exc}", style="red", highlight=False, markup=False)
             raise typer.Exit(1) from exc

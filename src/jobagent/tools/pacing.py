@@ -17,6 +17,15 @@ def _floor(days: int, now: datetime | None) -> str:
     return ((now or datetime.now(UTC)) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _company_key(conn, name: str, cache: dict) -> str:
+    """Resolve verified aliases read-only, leaving historical job rows untouched."""
+    if name not in cache:
+        from jobagent.tools import company_queue as C
+        row = C.resolve_company(conn, name)
+        cache[name] = row['company_key'] if row is not None else employer_key(name)
+    return cache[name]
+
+
 def recent_counts(conn, days: int, now: datetime | None = None) -> dict[str, int]:
     """{employer key: applications started or sent in the last `days` days}. The employer is the one the QUEUE knows (the job's
     company_slug) when the application is linked to a job, so a name the scraper or the submit step wrote differently still counts
@@ -24,11 +33,13 @@ def recent_counts(conn, days: int, now: datetime | None = None) -> dict[str, int
     floor = _floor(days, now)
     marks = ",".join("?" * len(COUNTED))
     out: dict[str, int] = {}
-    for r in conn.execute(f"SELECT a.company AS company, COALESCE(NULLIF(j.company_slug, ''), j.company) AS queued_as, COALESCE(a.submitted_at, a.decided_at, a.filled_at) AS at "
+    keys = {}
+    for r in conn.execute(f"SELECT a.company AS company, COALESCE((SELECT c.company_key FROM companies c WHERE c.id=j.company_id), NULLIF(j.company_slug, ''), j.company) AS queued_as, COALESCE(a.submitted_at, a.decided_at, a.filled_at) AS at "
                           f"FROM applications a LEFT JOIN jobs j ON j.id = a.job_id WHERE a.state IN ({marks})", COUNTED):
         name = r["queued_as"] or r["company"]
         if r["at"] and r["at"] >= floor and name:
-            out[employer_key(name)] = out.get(employer_key(name), 0) + 1
+            key = _company_key(conn, name, keys)
+            out[key] = out.get(key, 0) + 1
     return out
 
 
@@ -38,11 +49,13 @@ def active_counts(conn, days: int = 7, now: datetime | None = None) -> dict[str,
     floor = _floor(days, now)
     marks = ",".join("?" * len(COUNTED))
     out: dict[str, int] = {}
-    for r in conn.execute(f"SELECT COALESCE(NULLIF(j.company_slug, ''), j.company) AS s FROM jobs j WHERE j.status = 'running' AND j.claimed_by IS NOT NULL AND NOT EXISTS "
+    keys = {}
+    for r in conn.execute(f"SELECT COALESCE((SELECT c.company_key FROM companies c WHERE c.id=j.company_id), NULLIF(j.company_slug, ''), j.company) AS s FROM jobs j WHERE j.status = 'running' AND j.claimed_by IS NOT NULL AND NOT EXISTS "
                           f"(SELECT 1 FROM applications a WHERE a.job_id = j.id AND a.state IN ({marks}) "
                           f"AND COALESCE(a.submitted_at, a.decided_at, a.filled_at) >= ?)", (*COUNTED, floor)):
         if r["s"]:
-            out[employer_key(r["s"])] = out.get(employer_key(r["s"]), 0) + 1
+            key = _company_key(conn, r['s'], keys)
+            out[key] = out.get(key, 0) + 1
     return out
 
 

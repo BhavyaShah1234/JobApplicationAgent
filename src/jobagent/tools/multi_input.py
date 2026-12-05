@@ -110,10 +110,135 @@ def run_inputs(inputs: list[str], *, through: str = "apply", limit: int = 5, log
         from jobagent.config import get_settings
         from jobagent.tools import queue_ingest
         with queue_ingest.actor(get_settings().state_dir, "jobagent run"):
-            return _run_inputs(inputs, through=through, limit=limit, log=log, pipeline=pipeline, discover=discover,
-                               work_queue=work_queue, **pipeline_options)
+            return _run_durable_inputs(inputs, through=through, limit=limit, log=log, discover=discover,
+                                       **pipeline_options)
     return _run_inputs(inputs, through=through, limit=limit, log=log, pipeline=pipeline, discover=discover, work_queue=work_queue,
                        **pipeline_options)
+
+
+def _run_durable_inputs(inputs, *, through, limit, log, discover=None, **pipeline_options) -> list[Row]:
+    """Persist normal CLI inputs once, then work only their canonical companies.
+
+    Args:
+        inputs: URLs, company names and table paths, parsed by durable ingestion.
+        through: Requested terminal stage; company batches never submit.
+        limit: Maximum company-queue postings to work.
+        log: Run logger.
+        discover: Optional discovery stand-in; normal calls use the real provider.
+        **pipeline_options: Existing options forwarded to the shared pipeline.
+
+    Returns:
+        Per-input, discovery and posting outcomes. The caller holds the actor lock.
+    """
+    from jobagent import db
+    from jobagent.config import get_settings
+    from jobagent.tools import company_queue as C, queue_ingest as I, jobqueue as Q
+    from jobagent.tools.pipeline import Pipeline
+    from jobagent.tools.queue_runner import run_queue
+    from jobagent.tools.scrape import _slug
+
+    if through not in ('scrape', 'tailor', 'apply', 'submit') or type(limit) is not int or limit < 1:
+        raise ValueError('invalid terminal stage or posting limit')
+    settings = get_settings()
+    conn = I.connect(settings)
+    rows = []
+    try:
+        try:
+            imported = I.add(conn, inputs)
+        except ValueError as exc:
+            return [Row(', '.join(inputs), 'input', 'failed', str(exc)[:200], 1)]
+        companies = set()
+        direct_urls = []
+        seen_urls = set()
+        for item in imported['results']:
+            outcome, kind, identifier = item['outcome'], item['kind'], item.get('id')
+            if kind == 'company' and identifier is not None:
+                company = conn.execute('SELECT * FROM companies WHERE id=?', (identifier,)).fetchone()
+                if company is not None and company['status'] != 'removed' and outcome != 'refused':
+                    companies.add(identifier)
+            if kind == 'url' and outcome not in ('invalid', 'duplicate'):
+                key = canonical_url(item['input'])
+                # Direct URLs retain their explicit pipeline/approval path. Queue
+                # import refusal of a filled draft must not disable `run URL --through submit`.
+                allowed = outcome != 'refused' or (through == 'submit' and identifier is not None)
+                if allowed and key not in seen_urls:
+                    direct_urls.append((item['input'], identifier))
+                    seen_urls.add(key)
+                    continue
+            bad = outcome in ('invalid', 'refused', 'needs_retry')
+            rows.append(Row(item['input'], kind, 'failed' if bad else outcome, item.get('note', ''), 1 if bad else 0))
+
+        pipeline = Pipeline(conn=conn, settings=settings, log=log)
+        for url, identifier in direct_urls:
+            try:
+                with conn:
+                    posting = db.job_for_urls(conn, url)
+                    if posting is not None:
+                        C.link_jobs(conn, job_ids=[posting['id']])
+                    if posting is not None:
+                        company = conn.execute('SELECT status FROM companies WHERE id=?', (posting['company_id'],)).fetchone()
+                        if company is not None and company['status'] == 'removed':
+                            rows.append(Row(url, 'url', 'cancelled', 'company removed globally; restore it explicitly', 1))
+                            continue
+                        conn.execute('UPDATE jobs SET company_work_started=1 WHERE id=?', (posting['id'],))
+                result = pipeline.run(url, through=through, **pipeline_options)
+                rows.append(Row(url, 'url', result.state, result.note or '', result.code or 0))
+            except Exception as exc:
+                rows.append(Row(url, 'url', 'failed', f'{type(exc).__name__}: {str(exc)[:160]}', 1))
+
+        if not companies:
+            return rows or [Row(', '.join(inputs), 'none', 'failed', 'no usable input', 1)]
+        if discover is None:
+            from jobagent.tools import discovery
+            discover = lambda names: discovery.discover_many(names, log=log, only_us=True, judge='model')
+        keys = tuple(sorted(conn.execute('SELECT company_key FROM companies WHERE id=?', (cid,)).fetchone()[0] for cid in companies))
+
+        def lookups():
+            """Only explicit inputs may consume pending discovery or refresh work."""
+            with conn:
+                C.promote_refresh(conn, company_ids=sorted(companies))
+            placeholders = ','.join('?' for _ in companies)
+            requests = conn.execute(f"SELECT r.* FROM queue_requests r JOIN companies c ON c.company_key=r.company_key WHERE c.id IN ({placeholders}) AND c.status!='removed' AND c.paused=0 AND r.status='pending' ORDER BY r.id", tuple(sorted(companies))).fetchall()
+            for request in requests:
+                with conn:
+                    conn.execute('BEGIN IMMEDIATE')
+                    current = conn.execute('SELECT * FROM companies WHERE company_key=?', (request['company_key'],)).fetchone()
+                    if current['status'] == 'removed' or current['paused']:
+                        continue
+                    C.mark_discovery(conn, current['id'], 'running')
+                    conn.execute("UPDATE queue_requests SET status='running' WHERE id=?", (request['id'],))
+                try:
+                    found = discover([current['company']])
+                    failed = not found or all(getattr(r, 'note', '') and not r.listings for r in found)
+                    note = '; '.join(str(getattr(r, 'note', '') or f"{r.listings} listings")[:200] for r in found) or 'discovery returned nothing'
+                except Exception as exc:
+                    failed, note = True, f'{type(exc).__name__}: {str(exc)[:160]}'
+                state = 'failed' if failed else 'done'
+                with conn:
+                    conn.execute("UPDATE queue_requests SET status=?,note=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status!='cancelled'", (state, note, request['id']))
+                    C.link_jobs(conn, company_id=current['id'])
+                    C.mark_discovery(conn, current['id'], state, note)
+                rows.append(Row(current['company'], 'company', 'failed' if failed else 'discovered', note, 1 if failed else 0))
+
+        options = {key: value for key, value in pipeline_options.items() if key not in URL_ONLY}
+        queue_through = 'apply' if through == 'submit' else through
+        if through == 'submit':
+            log('run: company jobs stop at review; batch submission is not enabled')
+        results = []
+        try:
+            done = run_queue(conn, through=queue_through, limit=limit, company=None, companies=keys,
+                             outputs_dir=settings.outputs_dir, slug_of=_slug, pipeline=pipeline, log=log,
+                             pipeline_options=options, results=results, before_claim=lookups, settings=settings,
+                             browser_mode=options.get('browser_mode', 'docker'),
+                             connect=lambda: db.connect(settings.state_dir / 'jobs.sqlite'))
+            rows.extend(Row(r['url'], 'job', r['state'], f"{r['company']}: {r['note']}"[:140], r['code']) for r in results)
+            short = any(r['code'] or r['state'] in STOPPED for r in results)
+            rows.append(Row('(queue)', 'queue', 'partial' if short else 'worked', f'{done} of {len(results)} jobs reached {queue_through}', 1 if short else 0))
+        except Exception as exc:
+            rows.append(Row('(queue)', 'queue', 'failed', f'{type(exc).__name__}: {str(exc)[:160]}', 1))
+        return rows
+    finally:
+        conn.close()
 
 
 def _run_inputs(inputs, *, through, limit, log, pipeline, discover, work_queue, **pipeline_options) -> list[Row]:

@@ -166,6 +166,25 @@ def test_the_batch_limit_leaves_the_rest_waiting_for_the_next_start(board):
     assert set(board.jobs().values()) == {"scraped"}
 
 
+def test_company_scoped_dashboard_start_runs_the_scoped_native_cli(board):
+    board.gate.touch()
+    assert board.post('/api/queue/add',{'inputs':['Scope First','Scope Other']})[0]==200
+    conn=I.connect(board.settings)
+    try:
+        cid=conn.execute("SELECT id FROM companies WHERE company='Scope First'").fetchone()[0]
+    finally:conn.close()
+    status,body=board.post('/api/queue/start',{'through':'scrape','company_ids':[cid]})
+    assert status==200,body
+    args,child=board.children[0]
+    assert args[-2:]==['--company-id',str(cid)]
+    assert child.wait(timeout=120)==0
+    assert board.jobs()=={'https://jobs.example.test/found/scope-first':'scraped'}
+    conn=I.connect(board.settings)
+    try:
+        assert conn.execute("SELECT status FROM queue_requests WHERE company='Scope Other'").fetchone()[0]=='pending'
+    finally:conn.close()
+
+
 @pytest.mark.parametrize("body", [{"through": "submit"}, {"limit": 0}, {"limit": 21}, {"limit": "3"}, {"browser_mode": "x"}, {"force": "yes"}])
 def test_starting_the_queue_refuses_submission_and_bad_options(board, body):
     board.post("/api/queue/add", {"inputs": [u(1)]})

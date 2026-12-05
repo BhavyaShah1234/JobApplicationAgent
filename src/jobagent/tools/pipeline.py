@@ -13,6 +13,10 @@ import time
 from jobagent.tools import workflow as W
 
 
+class CompanyWorkCancelled(RuntimeError):
+    """Global company removal prevents another pipeline stage from starting."""
+
+
 @dataclass
 class PipelineResult:
     state: str
@@ -120,6 +124,8 @@ class Pipeline:
         with bundle.job_lock(root, "pipeline"), execution(new=True, url=url):
             try:
                 return self._run(url, through, browser_mode, allow_desktop_submit, force, root, no_ats, filling_strategy, ignore_eligibility, document_strategy, ats_refine)
+            except CompanyWorkCancelled as exc:
+                return PipelineResult('cancelled', code=1, note=str(exc))
             except BaseException as exc:
                 from jobagent.progress import metadata
                 from jobagent.log import progress
@@ -135,6 +141,17 @@ class Pipeline:
         meta = {"job": "", "title": "", "company": ""}
 
         def P(stage, status="running", **kw):                      # where this job is, for the dashboard (run log only)
+            if status == 'running':
+                from jobagent.tools import company_queue as C
+                posting = self._posting(url)
+                if posting is not None:
+                    with self.conn:
+                        C.link_jobs(self.conn, job_ids=[posting['id']])
+                    stopped = self.conn.execute("SELECT j.company_cancel_requested,c.status FROM jobs j LEFT JOIN companies c ON c.id=j.company_id WHERE j.id=?", (posting['id'],)).fetchone()
+                    if stopped and (stopped[0] or stopped[1] == 'removed'):
+                        raise CompanyWorkCancelled('company removed globally; stopped at stage boundary')
+                    with self.conn:
+                        self.conn.execute('UPDATE jobs SET company_work_started=1 WHERE id=?', (posting['id'],))
             from jobagent.progress import update
             update(stage=stage, plan=plan, url=url, **meta)
             progress(self.log, stage, status, plan=plan, url=url, **meta, **kw)

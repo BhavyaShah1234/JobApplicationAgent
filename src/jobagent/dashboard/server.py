@@ -178,18 +178,23 @@ def start_run(settings, inputs, through: str, limit: int, popen=subprocess.Popen
     return {"pid": pid, 'run_id': run_id, "command": " ".join(cmd), "note": "watch it under Jobs and Runs; it stops at the review screen"}
 
 
-def start_queue(settings, through: str, limit: int, popen=subprocess.Popen, *, browser_mode='auto', no_ats=False, force=False) -> dict:
+def start_queue(settings, through: str, limit: int, popen=subprocess.Popen, *, browser_mode='auto', no_ats=False, force=False, company_ids=None) -> dict:
     """`jobagent queue process` as a detached process: the one runner for whatever is waiting. ValueError when one is already
     active, nothing can be taken now, or an option is not allowed."""
     from jobagent.tools import queue_ingest
     _options(through, limit, browser_mode, no_ats, force)
     _refuse_if_active(settings)
-    state = queue_ingest.status(settings)
+    if company_ids is not None:
+        from jobagent.tools import company_queue as C
+        company_ids = C._ids(company_ids)
+    state = queue_ingest.status(settings,company_ids=company_ids) if company_ids is not None else queue_ingest.status(settings)
     if not state['startable']:
         why = ('every queued posting is held back by per-company pacing' if state['paced'] else 'nothing is waiting in the queue')
         raise ValueError(f'nothing to start: {why}')
     args = ["queue", "process", "--through", through, "--limit", str(limit), '--browser-mode', browser_mode]
     args += (['--no-ats'] if no_ats else []) + (['--force'] if force else [])
+    for cid in company_ids or []:
+        args += ['--company-id',str(cid)]
     pid, run_id, cmd = _launch(settings, args, 'the queue runner (it never submits)', popen)
     return {"pid": pid, 'run_id': run_id, "command": " ".join(cmd),
             "note": f"working up to {limit} posting(s); it stops at the review screen"}
@@ -270,6 +275,11 @@ class Handler(BaseHTTPRequestHandler):
             if not ASSET.match(name) or not f.is_file():
                 return self._json({"error": "not found"}, 404)
             return self._send(200, f.read_bytes(), CONTENT_TYPES.get(f.suffix, "application/octet-stream"), {"Cache-Control": "private, max-age=3600"})
+        if url.path in ("/api/queue/companies", "/api/queue/openings"):
+            try:
+                return self._json(data.queue_page(s, url.path.rsplit("/", 1)[-1], q))
+            except ValueError as exc:
+                return self._json({"error": str(exc)}, 400)
         if url.path == "/api/vnc":
             return self._json(vnc_status(self.server.novnc_url))
         if url.path == "/api/config":
@@ -323,6 +333,32 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("give available: true or false")
                 from jobagent.tools import presence
                 return self._json(presence.set_available(body["available"], by="dashboard", state_dir=s.state_dir))
+            if path in ("/api/queue/companies/preview", "/api/queue/companies/remove", "/api/queue/companies/restore", "/api/queue/companies/pause"):
+                from jobagent.tools import queue_ingest as I, company_queue as C
+                conn = I.connect(s)
+                try:
+                    if path.endswith('preview'):
+                        result = C.remove(conn, body.get('ids'), preview=True)
+                    else:
+                        conn.execute('BEGIN IMMEDIATE')
+                        try:
+                            if path.endswith('pause'):
+                                result = C.set_paused(conn,body.get('ids'),body.get('paused'))
+                            elif path.endswith('restore'):
+                                result = C.restore(conn, body.get('ids'))
+                                for cid in body['ids']:
+                                    company = conn.execute("SELECT * FROM companies WHERE id=? AND status='pending'", (cid,)).fetchone()
+                                    if company is not None:
+                                        C._schedule(conn, company)
+                            else:
+                                result = C.remove(conn, body.get('ids'))
+                            conn.commit()
+                        except BaseException:
+                            conn.rollback()
+                            raise
+                    return self._json(result)
+                finally:
+                    conn.close()
             if path == "/api/queue/add":
                 from jobagent.tools import queue_ingest as I
                 retry, restore = body.get("retry", False), body.get("restore_removed", False)
@@ -337,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/queue/start":
                 with self.server.lock:
                     return self._json(start_queue(s, str(body.get("through", "apply")), body.get("limit", 5), self.server.popen,
-                        browser_mode=body.get('browser_mode', 'auto'), no_ats=body.get('no_ats', False), force=body.get('force', False)))
+                        browser_mode=body.get('browser_mode', 'auto'), no_ats=body.get('no_ats', False), force=body.get('force', False), company_ids=body.get('company_ids')))
             if path in ("/api/queue/requeue", "/api/queue/requests/delete"):
                 from jobagent.tools import queue_ingest as I
                 conn = I.connect(s)

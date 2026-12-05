@@ -302,6 +302,60 @@ def _stop_if_unavailable(job_dir, step: str) -> None:
         raise typer.Exit(EXIT_UNAVAILABLE)
 
 
+def _note_company_work(directory):
+    """Bind a standalone document/application command to durable company history.
+
+    Args:
+        directory: Existing job directory containing its source JD.
+
+    Raises:
+        typer.Exit: The source company was globally removed from processing.
+    """
+    import json
+    from jobagent import db
+    from jobagent.tools import company_queue as C
+    path = directory / 'jd.json'
+    if not path.is_file():
+        return
+    jd = json.loads(path.read_text())
+    name = jd.get('company')
+    if not isinstance(name, str) or not name.strip():
+        return
+    from jobagent.tools.jobqueue import employer_key
+    if employer_key(name) == 'unknown':
+        return
+    from urllib.parse import urlsplit
+    jd = dict(jd)
+    urls = []
+    for key in ('source_url', 'apply_url', 'url'):
+        value = jd.pop(key, None)
+        if not isinstance(value, str):
+            continue
+        try:
+            parsed = urlsplit(value)
+            if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
+                continue
+            parsed.port
+        except ValueError:
+            continue
+        jd[key] = value
+        urls.append(value)
+    if not urls:
+        return
+    conn = db.connect()
+    try:
+        with conn:
+            cid = C.identity(conn, name)
+            company = conn.execute('SELECT status FROM companies WHERE id=?', (cid,)).fetchone()
+            if company['status'] == 'removed':
+                console.print('Company removed globally; restore it before starting new work.', highlight=False)
+                raise typer.Exit(1)
+            jid = db.ensure_job(conn, jd, str(directory))
+            conn.execute('UPDATE jobs SET company_id=?,company_work_started=1 WHERE id=?', (cid, jid))
+    finally:
+        conn.close()
+
+
 def _lock_job(ctx: typer.Context, job_dir, what: str):
     """F15/F25: take the job's build lock for the length of this command and open its workflow record. Returns (path, workflow)."""
     from pathlib import Path
@@ -319,6 +373,7 @@ def _lock_job(ctx: typer.Context, job_dir, what: str):
         console.print(f"[red]{what}: {busy}[/]", highlight=False)
         raise typer.Exit(1) from busy
     ctx.call_on_close(stack.close)
+    _note_company_work(d)
     return d, W.Workflow(d)
 
 
@@ -480,6 +535,7 @@ def tailor_cmd(
         console.print(f"[red]tailor: {busy}[/]", highlight=False)
         raise typer.Exit(1) from busy
     ctx.call_on_close(lock.close)
+    _note_company_work(d)
     if bundle.recover(d):
         log("tailor: completed a resume publish that an earlier run was interrupted in")
     from jobagent.tools import workflow as W

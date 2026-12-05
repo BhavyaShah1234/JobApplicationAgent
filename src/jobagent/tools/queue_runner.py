@@ -117,6 +117,9 @@ def _hold_at_claim(conn, row) -> tuple[str, str] | None:
     """Checks made on a claimed job BEFORE any step reads, writes or fills, whatever put it in the queue: (queue state, note) when
     it must not be worked, else None. Its own application was (or may have been) sent, or is filled and waiting for review (a job
     deferred while the candidate was away is resumed); or its address may be an earlier filled or sent posting under another row."""
+    current = conn.execute("SELECT j.company_cancel_requested,c.status AS company_status FROM jobs j LEFT JOIN companies c ON c.id=j.company_id WHERE j.id=?", (row['id'],)).fetchone()
+    if current and (current['company_cancel_requested'] or current['company_status'] == 'removed'):
+        return 'cancelled', 'company removed globally; no further stage started'
     own = [r[0] for r in conn.execute("SELECT state FROM applications WHERE job_id = ? OR url = ?", (row["id"], row["url"]))]
     if sent := next((x for x in own if x in SENT_STATES), ""):
         return "already_applied", f"its application is {sent.replace('_', ' ')}; not worked again"
@@ -138,18 +141,30 @@ def _hold_after_reading(conn, url: str, s) -> tuple[str, str, str] | None:
     name = (row["company"] or "").strip()
     if not name or Q.employer_key(name) == "unknown":
         return "needs_review", "", "the employer could not be read from this posting, so pacing cannot be applied; check the link"
+    from jobagent.tools import company_queue as C
     with conn:
+        cid = C.identity(conn, name)
+        conn.execute('UPDATE jobs SET company_id=? WHERE id=?', (cid, row['id']))
+        company_state = conn.execute('SELECT status FROM companies WHERE id=?', (cid,)).fetchone()[0]
+        if company_state == 'removed' or row['company_cancel_requested']:
+            return 'cancelled', name, 'company removed globally; stopped after reading the posting'
         if row["source"] == "pasted":
             conn.execute("UPDATE jobs SET company_slug = ? WHERE id = ?", (Q.employer_key(name), row["id"]))
         else:
             conn.execute("UPDATE jobs SET company_slug = ? WHERE id = ? AND COALESCE(company_slug, '') = ''", (Q.employer_key(name), row["id"]))
-    key = Q.employer_key(name)
+    from jobagent.tools import company_queue as C
+    company_row = C.resolve_company(conn, name)
+    key = company_row['company_key'] if company_row is not None else Q.employer_key(name)
     requisitions = _requisitions(row)
     if requisitions:
         for other in conn.execute("SELECT j.company AS company, j.company_slug AS company_slug, j.job_id AS job_id, j.req_id AS req_id, "
                                   "j.jd_json AS jd_json, j.status AS status, a.state AS state FROM jobs j "
                                   "LEFT JOIN applications a ON a.job_id = j.id WHERE j.id != ?", (row["id"],)):
-            if key not in {Q.employer_key(v) for v in (other["company"], other["company_slug"]) if v}:
+            other_company = C.resolve_company(conn, other['company']) if other['company'] else None
+            other_keys = {Q.employer_key(v) for v in (other['company'], other['company_slug']) if v}
+            if other_company is not None:
+                other_keys.add(other_company['company_key'])
+            if key not in other_keys:
                 continue
             if not requisitions & _requisitions(other):
                 continue

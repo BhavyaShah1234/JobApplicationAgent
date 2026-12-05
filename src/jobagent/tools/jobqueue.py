@@ -98,22 +98,55 @@ def combine(location: Decision | None, match: Match) -> tuple[str, str]:
 
 def enqueue(conn: sqlite3.Connection, item: Listing, match: Match, location: Decision | None = None,
             source: str = "discovery") -> str:
+    """Atomically deduplicate and publish a discovery result unless its company is removed.
+
+    Args:
+        conn: Writable queue database; caller transactions remain owned by the caller.
+        item: Source listing.
+        match: Role match decision.
+        location: Optional location decision.
+        source: Discovery provenance label.
+
+    Returns:
+        The resulting queue status or duplicate/unchanged outcome.
+    """
+    own = not conn.in_transaction
+    conn.execute('BEGIN IMMEDIATE' if own else 'SAVEPOINT enqueue_company')
+    try:
+        result = _enqueue_locked(conn, item, match, location, source)
+        conn.commit() if own else conn.execute('RELEASE enqueue_company')
+        return result
+    except BaseException:
+        if own:
+            conn.rollback()
+        else:
+            conn.execute('ROLLBACK TO enqueue_company')
+            conn.execute('RELEASE enqueue_company')
+        raise
+
+
+def _enqueue_locked(conn: sqlite3.Connection, item: Listing, match: Match, location: Decision | None = None,
+            source: str = "discovery") -> str:
     """Write the listing and return what happened: queued | needs_review | skipped | duplicate | unchanged."""
     url, company_slug = canonical_url(item.url), slug(item.company)
     status, why = combine(location, match)
-    if item.req_id:
+    from jobagent.tools import company_queue as C
+    cid = C.identity(conn, item.company) if employer_key(item.company or '') != 'unknown' else None
+    if cid and conn.execute("SELECT status FROM companies WHERE id=?", (cid,)).fetchone()[0] == 'removed':
+        return 'unchanged'
+    if item.req_id and cid:
         # a skipped twin (say, the same requisition in a non-US office) must not hide this posting
-        twin = conn.execute("SELECT url FROM jobs WHERE company_slug = ? AND req_id = ? AND url != ? "
-                            "AND status != 'skipped'", (company_slug, item.req_id, url)).fetchone()
-        if twin:
+        twin = next((row for row in C._jobs(conn, cid) if row['req_id'] == item.req_id and row['url'] != url and row['status'] != 'skipped'), None)
+        if twin is not None:
             return "duplicate"
     if conn.execute("SELECT 1 FROM jobs WHERE source = 'pasted' AND (url IN (?, ?) OR url IN (SELECT alias FROM url_aliases WHERE canonical = ?))",
                     (url, item.url, url)).fetchone():
         return "unchanged"                                  # the candidate gave this link: discovery's filters do not apply to it
     if conn.execute("SELECT 1 FROM queue_removed WHERE url = ?", (url,)).fetchone():
         return "unchanged"                                  # the candidate deleted this posting in the dashboard
-    row = conn.execute("SELECT id, status FROM jobs WHERE url = ?", (url,)).fetchone()
-    if row and row["status"] not in OPEN:
+    row = conn.execute("SELECT id, status, company_work_started, company_cancel_requested FROM jobs WHERE url = ?", (url,)).fetchone()
+    restored_unworked = row and row['status'] == 'cancelled' and row['company_cancel_requested'] and not row['company_work_started']
+    if row and row["status"] not in OPEN and not restored_unworked:
         return "unchanged"
     from jobagent.tools.earlier_postings import SENT_STATES, Earlier      # it imports this module
     if row and conn.execute(f"SELECT 1 FROM applications WHERE (job_id = ? OR url = ?) AND state IN ({','.join('?' * (len(SENT_STATES) + 1))})",
@@ -124,19 +157,17 @@ def enqueue(conn: sqlite3.Connection, item: Listing, match: Match, location: Dec
         held = earlier.match_job(row["id"], url) if row else earlier.match(url)
         if held:                                            # possibly the same posting: yours to decide, not a confirmed duplicate
             status, why = "needs_review", held.removesuffix("; not queued")
-    with conn:
-        conn.execute(
-            "INSERT INTO jobs (url, company, title, location, portal, status, notes, company_slug, req_id, posted_at, "
-            "role_id, match_stage, match_score, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT(url) DO UPDATE SET company=excluded.company, title=excluded.title, "
-            "location=excluded.location, portal=COALESCE(NULLIF(excluded.portal,''), portal), status=excluded.status, "
-            "notes=excluded.notes, req_id=excluded.req_id, posted_at=excluded.posted_at, role_id=excluded.role_id, "
-            "match_stage=excluded.match_stage, match_score=excluded.match_score, "
-            "updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')",
-            (url, item.company, item.title, "; ".join(item.locations), item.portal, status, why, company_slug,
-             item.req_id or None, item.posted or None, match.role_id or None, match.stage, match.score, source))
+    conn.execute(
+        "INSERT INTO jobs (url, company, title, location, portal, status, notes, company_slug, req_id, posted_at, "
+        "role_id, match_stage, match_score, source, company_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(url) DO UPDATE SET company=excluded.company, company_id=excluded.company_id, company_slug=excluded.company_slug, company_cancel_requested=0, company_cancel_state=NULL, title=excluded.title, "
+        "location=excluded.location, portal=COALESCE(NULLIF(excluded.portal,''), portal), status=excluded.status, "
+        "notes=excluded.notes, req_id=excluded.req_id, posted_at=excluded.posted_at, role_id=excluded.role_id, "
+        "match_stage=excluded.match_stage, match_score=excluded.match_score, "
+        "updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')",
+        (url, item.company, item.title, "; ".join(item.locations), item.portal, status, why, company_slug,
+         item.req_id or None, item.posted or None, match.role_id or None, match.stage, match.score, source, cid))
     return status
-
 
 def pending(conn: sqlite3.Connection, status: str = "queued", company: str | None = None,
             limit: int | None = None) -> list[sqlite3.Row]:
@@ -185,32 +216,48 @@ def claim(conn: sqlite3.Connection, worker: str, company: str | None = None, lea
     Jobs deferred while the candidate was away are taken last, and not at all when `include_deferred` is False (still away)."""
     now = now or datetime.now(UTC)
     if conn.in_transaction:
-        conn.commit()                                      # BEGIN IMMEDIATE cannot nest inside the caller's open transaction
-    conn.create_function("employer_key", 1, lambda s: employer_key(s or ""), deterministic=True)
-    sql, args = _filtered("SELECT id FROM jobs WHERE status = 'queued'", company, exclude, companies)
-    if not include_deferred:
-        sql += " AND deferred_at IS NULL"
-    conn.execute("BEGIN IMMEDIATE")                       # takes the write lock before reading: the choice cannot go stale
+        conn.commit()
+    conn.execute('BEGIN IMMEDIATE')
     try:
+        company, exclude, companies = _canonical_scope(conn, company, exclude, companies)
+        sql, args = _filtered('SELECT id FROM jobs WHERE ' + _claim_eligibility(), company, exclude, companies)
+        if not include_deferred:
+            sql += ' AND deferred_at IS NULL'
         if pace:
             from jobagent.tools import pacing
             full = tuple(pacing.excluded(conn, pace[0], pace[1], now, active=True))
             if full:
-                sql += f" AND employer_key(COALESCE(NULLIF(company_slug, ''), company, '')) NOT IN ({','.join('?' * len(full))})"
+                sql += f" AND employer_key(COALESCE((SELECT c.company_key FROM companies c WHERE c.id=jobs.company_id),NULLIF(company_slug,''),company,'')) NOT IN ({','.join('?' * len(full))})"
                 args += list(full)
-        sql += " ORDER BY " + QUEUE_ORDER + " LIMIT 1"
+        sql += ' ORDER BY ' + QUEUE_ORDER + ' LIMIT 1'
         row = conn.execute(sql, args).fetchone()
         if row is None:
-            conn.execute("COMMIT")
+            conn.commit()
             return None
-        conn.execute("UPDATE jobs SET status = 'running', claimed_by = ?, lease_until = ?, updated_at = ? WHERE id = ? AND status = 'queued'",
-                     (worker, _iso(now + timedelta(seconds=lease_s)), _iso(now), row["id"]))
-        got = conn.execute("SELECT * FROM jobs WHERE id = ?", (row["id"],)).fetchone()
-        conn.execute("COMMIT")
+        from jobagent.tools import company_queue as C
+        C.link_jobs(conn, job_ids=[row['id']])
+        conn.execute("UPDATE jobs SET status='running',company_work_started=1,claimed_by=?,lease_until=?,updated_at=? WHERE id=? AND status='queued'", (worker, _iso(now + timedelta(seconds=lease_s)), _iso(now), row['id']))
+        got = conn.execute('SELECT * FROM jobs WHERE id=?', (row['id'],)).fetchone()
+        conn.commit()
         return got
     except BaseException:
-        conn.execute("ROLLBACK")
+        conn.rollback()
         raise
+
+
+def _canonical_scope(conn, company, exclude, companies):
+    """Resolve company scopes read-only inside the same snapshot as a claim."""
+    from jobagent.tools import company_queue as C
+    cache = {}
+    def key(value):
+        """Use a verified identity when present, otherwise retain the existing pacing key."""
+        value = value or ''
+        if value not in cache:
+            row = C.resolve_company(conn, value)
+            cache[value] = row['company_key'] if row is not None else employer_key(value)
+        return cache[value]
+    conn.create_function('employer_key', 1, key)
+    return key(company) if company else None, tuple(key(value) for value in exclude), tuple(key(value) for value in companies) if companies is not None else None
 
 
 def _filtered(sql: str, company, exclude, companies) -> tuple[str, list]:
@@ -218,23 +265,28 @@ def _filtered(sql: str, company, exclude, companies) -> tuple[str, list]:
     `claimable_deferred`, so both see exactly the same jobs)."""
     args: list = []
     if company:
-        sql += " AND employer_key(COALESCE(NULLIF(company_slug, ''), company, '')) = ?"
+        sql += " AND employer_key(COALESCE((SELECT c.company_key FROM companies c WHERE c.id=jobs.company_id), NULLIF(company_slug, ''), company, '')) = ?"
         args.append(employer_key(company))
     if exclude:                                        # companies at their pacing limit (tools/pacing.py)
-        sql += f" AND employer_key(COALESCE(NULLIF(company_slug, ''), company, '')) NOT IN ({','.join('?' * len(exclude))})"
+        sql += f" AND employer_key(COALESCE((SELECT c.company_key FROM companies c WHERE c.id=jobs.company_id), NULLIF(company_slug, ''), company, '')) NOT IN ({','.join('?' * len(exclude))})"
         args += [employer_key(x) for x in exclude]
     if companies is not None:
-        sql += f" AND employer_key(COALESCE(NULLIF(company_slug, ''), company, '')) IN ({','.join('?' * len(companies)) or 'NULL'})"
+        sql += f" AND employer_key(COALESCE((SELECT c.company_key FROM companies c WHERE c.id=jobs.company_id), NULLIF(company_slug, ''), company, '')) IN ({','.join('?' * len(companies)) or 'NULL'})"
         args += [employer_key(x) for x in companies]
     return sql, args
+
+
+def _claim_eligibility():
+    """Share cancellation and canonical-company suppression across queue readers."""
+    return "status='queued' AND company_cancel_requested=0 AND NOT EXISTS (SELECT 1 FROM companies c WHERE (c.status='removed' OR c.paused=1) AND (c.id=jobs.company_id OR (jobs.company_id IS NULL AND c.company_key=employer_key(COALESCE(NULLIF(jobs.company,''),jobs.company_slug,'')))))"
 
 
 def claimable_deferred(conn: sqlite3.Connection, company: str | None = None, exclude: tuple[str, ...] | list[str] = (),
                        companies: tuple[str, ...] | None = None) -> int:
     """How many deferred jobs THIS runner could take once the candidate is back: same company filter, pacing exclusions and
     company list as its claims (another company's deferred job, or one paced out, is not a reason for it to wait)."""
-    conn.create_function("employer_key", 1, lambda s: employer_key(s or ""), deterministic=True)
-    sql, args = _filtered("SELECT COUNT(*) FROM jobs WHERE status = 'queued' AND deferred_at IS NOT NULL", company, exclude, companies)
+    company, exclude, companies = _canonical_scope(conn, company, exclude, companies)
+    sql, args = _filtered('SELECT COUNT(*) FROM jobs WHERE ' + _claim_eligibility() + ' AND deferred_at IS NOT NULL', company, exclude, companies)
     return conn.execute(sql, args).fetchone()[0]
 
 

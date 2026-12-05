@@ -759,12 +759,15 @@ def save(jd: JobDescription, url: str,jd_text: str = "", source: dict | None = N
     (out / "jd.md").write_text("\n".join(md))
     conn = db.connect()
     with conn:
+        from jobagent.tools import company_queue as C
+        from jobagent.tools.jobqueue import employer_key
+        cid = C.identity(conn, jd.company) if employer_key(jd.company or '') != 'unknown' else None
         conn.execute(
-            "INSERT INTO jobs (url, job_id, company, title, location, portal, jd_json, jd_text, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'scraped') ON CONFLICT(url) DO UPDATE SET job_id=excluded.job_id, "
+            "INSERT INTO jobs (url, job_id, company, title, location, portal, jd_json, jd_text, status, company_id, company_work_started) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'scraped', ?, 1) ON CONFLICT(url) DO UPDATE SET job_id=excluded.job_id, company_id=excluded.company_id, company_work_started=1, "
             "company=excluded.company, title=excluded.title, location=excluded.location, portal=excluded.portal, "
             "jd_json=excluded.jd_json, jd_text=excluded.jd_text, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
-            (url, job_id, jd.company, jd.title, "; ".join(jd.locations), jd.portal, jd.model_dump_json(), jd_text),
+            (url, job_id, jd.company, jd.title, "; ".join(jd.locations), jd.portal, jd.model_dump_json(), jd_text, cid),
         )
     return job_id, out
 

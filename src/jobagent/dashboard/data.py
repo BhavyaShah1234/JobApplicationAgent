@@ -624,3 +624,74 @@ def analytics(settings, days: int = 45) -> dict:
     finally:
         conn.close()
     return out
+
+
+def queue_page(settings, kind: str, params: dict) -> dict:
+    """Search a complete queue level using bounded server-side pagination.
+
+    Args:
+        settings: Dashboard state location.
+        kind: ``companies`` or ``openings``.
+        params: Parsed URL query parameters, each containing a list of strings.
+
+    Returns:
+        Items, filtered total, offset and limit. An unmigrated database is explicit.
+
+    Raises:
+        ValueError: Pagination, company selection or search text is invalid.
+    """
+    def number(key, default, minimum, maximum):
+        """Read a bounded integer query parameter without interpreting SQL text."""
+        value = params.get(key, [str(default)])[0]
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{key} must be an integer") from None
+        if not minimum <= n <= maximum:
+            raise ValueError(f"{key} must be between {minimum} and {maximum}")
+        return n
+
+    limit, offset = number('limit', 50, 1, 100), number('offset', 0, 0, 2_147_483_647)
+    query = params.get('q', [''])[0]
+    if len(query) > 200:
+        raise ValueError('search is at most 200 characters')
+    envelope = {'items': [], 'total': 0, 'offset': offset, 'limit': limit}
+    conn = ro_conn(settings)
+    if conn is None:
+        return envelope
+    try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='companies'").fetchone():
+            return {**envelope, 'migration_required': True}
+        if kind == 'companies':
+            from jobagent.tools import company_queue as C
+            rows = C.list_companies(conn, query=query, limit=limit, offset=offset)
+            total = C.company_count(conn, query=query)
+        elif kind == 'openings':
+            where, values = ["instr(lower(COALESCE(j.company,'') || ' ' || COALESCE(j.title,'') || ' ' || j.url || ' ' || COALESCE(j.req_id,'') || ' ' || COALESCE(j.role_id,'') || ' ' || j.status), lower(?)) > 0"], [query]
+            if params.get('company_id', [''])[0]:
+                cid = number('company_id', 0, 1, 2_147_483_647)
+                from jobagent.tools import company_queue as C
+                def resolved_id(value):
+                    """Resolve late legacy rows read-only; ambiguous identities stay unassigned."""
+                    try:
+                        row = C.resolve_company(conn, value or '')
+                        return row['id'] if row is not None else None
+                    except ValueError:
+                        return None
+                conn.create_function('queue_company_identity', 1, resolved_id)
+                where.append('(j.company_id = ? OR (j.company_id IS NULL AND queue_company_identity(j.company) = ?))')
+                values.extend((cid, cid))
+            status = params.get('status', ['all'])[0]
+            if status != 'all':
+                if len(status) > 40:
+                    raise ValueError('invalid status')
+                where.append('j.status = ?'); values.append(status)
+            clause = ' AND '.join(where)
+            total = conn.execute('SELECT COUNT(*) FROM jobs j WHERE ' + clause, values).fetchone()[0]
+            rows = [dict(r) for r in conn.execute('SELECT j.id,j.url,j.company,j.company_id,j.title,j.status,j.location,j.notes,j.role_id,j.match_score,j.source,j.updated_at,j.deferred_at,j.req_id,j.claimed_by, EXISTS(SELECT 1 FROM applications a WHERE a.job_id=j.id OR a.url=j.url) AS has_application FROM jobs j WHERE ' + clause + ' ORDER BY j.updated_at DESC, j.id DESC LIMIT ? OFFSET ?', (*values, limit, offset))]
+            _mark_requeueable(conn, rows)
+        else:
+            raise ValueError('unknown queue level')
+        return {**envelope, 'items': rows, 'total': total}
+    finally:
+        conn.close()

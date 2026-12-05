@@ -400,6 +400,8 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
             conn.commit()
         canonicalize_job_keys(conn)
         migrate_relationships(conn)
+        from jobagent.tools.company_queue import ensure_schema
+        ensure_schema(conn)
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
     except BaseException:
