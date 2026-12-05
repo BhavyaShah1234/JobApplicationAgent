@@ -423,10 +423,10 @@ def test_choose_cannot_print_a_sentence_of_another_repository(monkeypatch):
     assert e.paragraph == P.source_sentences(card())[0] and "control" not in e.paragraph.lower()
 
 
-def test_choose_with_invalid_selections_asks_again_a_bounded_number_of_times_then_uses_faithful_text(monkeypatch):
+def test_choose_with_invalid_selections_uses_available_faithful_text_without_reasking(monkeypatch):
     logged = []
     chosen, sent = choose_with(monkeypatch, [[sel(DEVIL, [9]), sel(VISION, [1, 2])]] * 3, log=logged.append)
-    assert len(sent) == 3 and any("unusable source sentence selection" in m for m in logged)
+    assert len(sent) == 1 and any("using its own whole sentences" in m for m in logged)
     e = next(e for e in chosen.entries if e.repo.casefold() == DEVIL)
     assert P.bound_text(e.paragraph, card()) == e.paragraph and len(chosen.entries) >= P.MIN_PROJECTS
 
@@ -442,7 +442,7 @@ def test_choose_skips_a_project_whose_card_has_no_complete_sentences_and_tries_a
 def test_choose_fails_clearly_when_fewer_than_the_minimum_projects_have_source_sentences(monkeypatch):
     cards = [{**c, "url": "u", "summary": "fragment", "results": []} for c in P.saved_evidence(PACKET).values()]
     cards[0] = {**cards[0], "summary": P.source_sentences(card(DEVIL))[0], "full_name": "BhavyaShah1234/DevilsInventHackathon"}
-    with pytest.raises(RuntimeError, match="complete source sentences"):
+    with pytest.raises(RuntimeError, match="only 1 candidate project.*usable source descriptions; at least 2 needed"):
         choose_with(monkeypatch, [[sel(DEVIL, [1])]] * 3, cards=cards)
 
 

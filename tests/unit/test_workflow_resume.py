@@ -177,7 +177,7 @@ def test_incremental_validator_model_change_revalidates_both_document_stages(tai
     assert first.exit_code==0,first.exception
     assert runner.invoke(main.app,command).exit_code==0
     assert (calls['resume'],calls['cover'])==(1,1)
-    monkeypatch.setenv('MODEL_PLANNER','another-independent-reviewer');get_settings.cache_clear()
+    monkeypatch.setenv('MODEL_DOCUMENT_REVIEWER','another-independent-reviewer');get_settings.cache_clear()
     changed=runner.invoke(main.app,command)
     assert changed.exit_code==0,changed.exception
     assert (calls['resume'],calls['cover'])==(2,2)
