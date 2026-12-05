@@ -5,6 +5,10 @@ export function mockFetch(routes) {
   const fn = vi.fn(async (path, init = {}) => {
     const pathname = String(path).split("?")[0];
     let hit = routes[pathname];
+    if (hit === undefined && pathname === "/api/executions/capabilities") hit = {
+      default_mode: "single", available: false, modes: {}, backends: {}, limits: {}, reason: "Managed execution is not enabled.",
+    };
+    if (hit === undefined && pathname === "/api/executions") hit = { items: [] };
     // Older component fixtures describe the flat queue. Adapt those fixtures to the
     // paginated endpoint; explicit new endpoint fixtures always take precedence.
     if (hit === undefined && pathname === "/api/queue/openings" && Array.isArray(routes["/api/queue"])) {

@@ -109,6 +109,9 @@ def _refuse_if_active(settings) -> None:
     """One application actor: a child this server started that is still alive, or anyone holding the state folder's runner lock
     (which survives a dashboard restart and covers runs started in a terminal)."""
     from jobagent.tools import queue_ingest
+    from jobagent.execution.admission import lease
+    with lease(settings.state_dir):
+        pass
     child = _ACTIVE_RUNS.get(str(settings.state_dir.resolve()))
     if (child is not None and child.poll() is None) or queue_ingest.actor_status(settings.state_dir)['active']:
         raise ValueError('a run is already active; follow it under Jobs or answer its Questions first. You can still add to the queue')
@@ -280,6 +283,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(data.queue_page(s, url.path.rsplit("/", 1)[-1], q))
             except ValueError as exc:
                 return self._json({"error": str(exc)}, 400)
+        if url.path == '/api/executions' or url.path.startswith('/api/executions/'):
+            from jobagent.execution import service
+            try:
+                if url.path == '/api/executions/capabilities':
+                    return self._json(service.capabilities(s))
+                if url.path == '/api/executions':
+                    if set(q) - {'request_id'} or len(q.get('request_id', [])) > 1:
+                        raise ValueError('Only one request_id filter is supported')
+                    return self._json(service.list_executions(s, (q.get('request_id') or [None])[0]))
+                suffix = url.path[len('/api/executions/'):]
+                if '/' not in suffix:
+                    return self._json(service.execution_detail(s, suffix))
+                return self._json({'error': 'not found'}, 404)
+            except ValueError as exc:
+                return self._json({'error': str(exc)}, 400)
+            except LookupError:
+                return self._json({'error': 'no such execution'}, 404)
         if url.path == "/api/vnc":
             return self._json(vnc_status(self.server.novnc_url))
         if url.path == "/api/config":
@@ -319,6 +339,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": str(exc)}, 400)
         s, path = self.server.settings, urlparse(self.path).path
         try:
+            if path == '/api/executions' or path.startswith('/api/executions/'):
+                from jobagent.execution import service, store
+                try:
+                    if path == '/api/executions':
+                        execution, created = service.create(s, body)
+                        return self._json({'execution': execution}, 202 if created else 200)
+                    suffix = path[len('/api/executions/'):]
+                    if suffix.endswith('/commands') and suffix.count('/') == 1:
+                        return self._json(service.command(s, suffix[:-len('/commands')], body))
+                    return self._json({'error': 'not found'}, 404)
+                except store.Conflict as exc:
+                    return self._json({'error': str(exc)}, 409)
+                except ValueError as exc:
+                    return self._json({'error': str(exc)}, 400)
+                except LookupError:
+                    return self._json({'error': 'no such execution'}, 404)
             if path == "/api/hitl/answer":
                 return self._json(self._answer(s, body))
             if path == "/api/saved-questions/answer":

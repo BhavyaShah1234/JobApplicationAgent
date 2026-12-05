@@ -204,11 +204,16 @@ def hitl_pending(settings) -> list[dict]:
             continue
         terminal = r.secret or r.terminal_only or submission_prompt(r.prompt)
         context = r.context if isinstance(r.context, dict) else {}
+        from jobagent.execution.context import pending_owner_active
+        if context.get('managed') is True and not pending_owner_active(settings.state_dir, context):
+            continue
+        from jobagent.execution.browser_endpoint import verified_browser_url
+        browser_url = verified_browser_url(settings.state_dir, context) if context.get('managed') is True else ''
         action_only = context.get('human_action') == 'chrome_connection_approval' and not r.secret and not r.vault_target
         rows.append({'id': r.id, 'prompt': r.prompt, 'secret': bool(r.secret),
                      'action_only': action_only,
-                     'browser_url': context.get('browser_url', '') if action_only and
-                         context.get('browser_url') == 'http://127.0.0.1:6083/vnc.html' else '',
+                     'browser_url': browser_url or (context.get('browser_url', '') if action_only and context.get('managed') is not True and
+                         context.get('browser_url') == 'http://127.0.0.1:6083/vnc.html' else ''),
                      'terminal_only': terminal, 'context': r.context,
                      'default': None if r.secret else r.default, 'created': r.created,
                      'terminal_command': host_command(['jobagent', 'hitl', 'answer', r.id], interactive=r.secret)

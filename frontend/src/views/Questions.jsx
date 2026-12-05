@@ -6,11 +6,25 @@ import Cmd from "../components/Cmd.jsx";
 import Empty from "../components/Empty.jsx";
 import FetchError from "../components/FetchError.jsx";
 
+function safeBrowserUrl(value) {
+  if (typeof value !== "string" || !/^http:\/\/127\.0\.0\.1:\d+\/vnc\.html(?:\?|$)/.test(value)) return "";
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password ||
+        Number(url.port) < 1024 || Number(url.port) > 65535 || url.pathname !== "/vnc.html" || url.hash) return "";
+    const query = [...url.searchParams];
+    if (query.length && (query.length !== 2 || url.searchParams.get("autoconnect") !== "1" ||
+        url.searchParams.get("resize") !== "scale" || query.some(([key]) => !["autoconnect", "resize"].includes(key)))) return "";
+    return url.href;
+  } catch { return ""; }
+}
+
 function Question({ q, readOnly, onDone }) {
   const [text, setText] = useState("");             // lives in this component: a refresh of the data never touches it
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const terminal = q.secret || q.terminal_only || readOnly;
+  const browserUrl = safeBrowserUrl(q.browser_url);
   async function send() {
     if (busy) return;
     setBusy(true);
@@ -27,11 +41,10 @@ function Question({ q, readOnly, onDone }) {
         <b>Question {q.id}</b> <span className="mut">{ago(q.created)}</span>
       </div>
       <p>{q.prompt}</p>
+      {browserUrl && <p><a href={browserUrl} target="_blank" rel="noreferrer">Open application browser</a></p>}
       {q.action_only ? (
         <div>
           <p>Complete this action in Chrome. The agent continues automatically after Chrome approves the connection.</p>
-          {q.browser_url === "http://127.0.0.1:6083/vnc.html" &&
-            <a href={q.browser_url} target="_blank" rel="noreferrer">Open application browser</a>}
         </div>
       ) : terminal ? (
         <div>

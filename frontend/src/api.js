@@ -23,5 +23,5 @@ export async function post(path, body) {
   } catch {
     /* an empty or non-JSON body */
   }
-  return { ok: r.ok, body: data };
+  return { ok: r.ok, status: r.status, body: data };
 }

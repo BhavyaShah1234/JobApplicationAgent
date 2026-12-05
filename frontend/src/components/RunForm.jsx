@@ -9,7 +9,7 @@ const NO_CONTACT = "Could not contact the dashboard. Check the queue and Runs be
 
 // The queue: save many job links and companies (also while a run is working), then start the one runner for whatever is waiting. Nothing here can
 // submit. `onChanged` is called after anything that changes the queue.
-export default function RunForm({ onChanged, onStarted, selectedCompany, onClearCompany }) {
+export default function RunForm({ onChanged, onStarted, selectedCompany, onClearCompany, executionController }) {
   const [inputs, setInputs] = useState("");
   const [through, setThrough] = useState("apply");
   const [limit, setLimit] = useState(5);
@@ -22,10 +22,17 @@ export default function RunForm({ onChanged, onStarted, selectedCompany, onClear
   const [results, setResults] = useState([]);
   const { data: state, reload } = usePoll("/api/queue/status", 4000);
   const active = !!state?.actor?.active;
+  const managed = executionController && executionController.mode !== "single";
+  const canProcess = !executionController || (managed ? executionController.canStart : !executionController.active && !executionController.pending && !executionController.busy);
   const lines = inputs.split("\n").map((s) => s.trim()).filter(Boolean);
   const changed = () => { reload(); onChanged?.(); };
 
   async function startRunner() {
+    if (!canProcess) return { text: "Execution controls are not ready. Resolve pending requests or drain active work first.", ok: false };
+    if (managed) return executionController.start({
+      through, limit: Number(limit), scope: selectedCompany ? { company_ids: [selectedCompany.id] } : { all_queued: true },
+      options: { no_ats: noAts, force },
+    });
     const r = await post("/api/queue/start", { through, limit: Number(limit), browser_mode: "auto", no_ats: noAts, force, ...(selectedCompany ? { company_ids: [selectedCompany.id] } : {}) });
     if (r.ok) onStarted?.();
     return r.ok ? { text: `Started the queue (pid ${r.body.pid}): ${r.body.note}.`, ok: true } : { text: r.body.error || "Could not start.", ok: false };
@@ -87,8 +94,8 @@ export default function RunForm({ onChanged, onStarted, selectedCompany, onClear
       {check("Rebuild documents and refresh earlier stages", force, setForce)}
       <div className="tools">
         <button type="button" className="act sec" onClick={() => add(false)} disabled={busy || !lines.length}>Add to queue</button>
-        <button type="button" className="act" onClick={() => add(true)} disabled={busy || !lines.length}>Add and process</button>
-        <button type="button" className="act" onClick={() => act(startRunner)} disabled={busy || active || !state?.startable}>Start waiting queue{selectedCompany ? ` for ${selectedCompany.company}` : ""}</button>
+        <button type="button" className="act" onClick={() => add(true)} disabled={busy || !lines.length || !canProcess}>Add and process</button>
+        <button type="button" className="act" onClick={() => act(startRunner)} disabled={busy || active || !state?.startable || !canProcess}>Start waiting queue{selectedCompany ? ` for ${selectedCompany.company}` : ""}</button>
       </div>
       <p className={msg.ok ? "ok" : "bad"} role="status">{msg.text}</p>
       {results.length > 0 && (

@@ -87,3 +87,35 @@ test("Chrome approval notices offer only a browser action, never a text answer",
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.queryByRole("button", {name:"Send answer"})).toBeNull();
 });
+
+const WORKER_BROWSER = "http://127.0.0.1:43127/vnc.html?autoconnect=1&resize=scale";
+
+test("ordinary managed CAPTCHA questions link their worker browser while preserving the answer form", async () => {
+  mockFetch({ "/api/hitl": [{ ...Q, prompt: "Complete the visible CAPTCHA", browser_url: WORKER_BROWSER }] });
+  render(<Questions config={{ read_only: false }} />);
+  expect(await screen.findByRole("link", { name: "Open application browser" })).toHaveAttribute("href", WORKER_BROWSER);
+  expect(screen.getByRole("button", { name: "Send answer" })).toBeInTheDocument();
+});
+
+test("read-only questions can inspect a verified worker browser without exposing answer controls", async () => {
+  mockFetch({ "/api/hitl": [{ ...Q, browser_url: WORKER_BROWSER }] });
+  render(<Questions config={{ read_only: true }} />);
+  expect(await screen.findByRole("link", { name: "Open application browser" })).toHaveAttribute("href", WORKER_BROWSER);
+  expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
+});
+
+test.each([
+  "https://evil.example/vnc.html",
+  "javascript:alert(1)",
+  "http://127.0.0.1.evil.example:43127/vnc.html",
+  "http://127.0.0.1:43127@evil.example/vnc.html",
+  "http://127.0.0.1:43127/admin",
+  "http://127.0.0.1:80/vnc.html",
+  "http://127.0.0.1:43127/vnc.html?host=evil.example",
+  "http://127.0.0.1:43127/vnc.html?autoconnect=1&autoconnect=1",
+])("unsafe browser links are hidden: %s", async (browser_url) => {
+  mockFetch({ "/api/hitl": [{ ...Q, browser_url }] });
+  render(<Questions config={{ read_only: false }} />);
+  await screen.findByPlaceholderText("your answer");
+  expect(screen.queryByRole("link", { name: "Open application browser" })).toBeNull();
+});

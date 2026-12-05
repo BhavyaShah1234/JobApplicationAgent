@@ -7,6 +7,7 @@ import DataTable from "../components/DataTable.jsx";
 import FetchError from "../components/FetchError.jsx";
 import RunForm from "../components/RunForm.jsx";
 import CompanyQueue from "../components/CompanyQueue.jsx";
+import ExecutionControls, { useExecutionController } from "../components/ExecutionControls.jsx";
 
 // The statuses a posting can be deleted from: nobody is working on it and nothing was sent. The server enforces this too.
 const DELETABLE = new Set(["queued", "needs_review", "skipped", "failed", "blocked"]);
@@ -154,10 +155,12 @@ export default function Queue({ config = {}, onOpenJobs }) {
   const [refresh, setRefresh] = useState(0);
   const [started, setStarted] = useState(false);
   const reload = () => setRefresh((n) => n + 1);
+  const executionController = useExecutionController({ readOnly: !!config.read_only, onChanged: reload });
   return <div>
+    <ExecutionControls controller={executionController} readOnly={!!config.read_only} />
     {config.read_only ? <p className="mut">Read-only view: manage the queue from a terminal.</p> : <details className="box" open>
       <summary><strong>Add to the queue / process it</strong></summary>
-      <RunForm selectedCompany={company} onClearCompany={() => setCompany(null)} onChanged={reload} onStarted={() => { setStarted(true); reload(); }} />
+      <RunForm executionController={executionController} selectedCompany={company} onClearCompany={() => setCompany(null)} onChanged={reload} onStarted={() => { setStarted(true); reload(); }} />
       {started && <p className="ok">The runner was started in the background. <button type="button" className="act sm sec" onClick={() => onOpenJobs?.()}>Watch it in Jobs</button></p>}
     </details>}
     <div className="tools" aria-label="Queue level">
