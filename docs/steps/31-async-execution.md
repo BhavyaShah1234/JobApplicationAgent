@@ -90,9 +90,85 @@ that total. The 67 observed model calls comprised 65 HTTP 200 completions and tw
 cancelled calls. This is functional concurrency evidence, not a controlled
 four-mode comparison. MongoDB required document repairs and its visual reviewer
 timed out; new work claims and numerical estimates are not owner-approved by this
-unsubmitted test. Multi-phase/Hybrid acceptance and the planned benchmarks remain
+unsubmitted test. Independent content inspection identified two statements about
+developing Atlas's own features/control-plane architecture under other employers,
+plus a clipped `time-to-dep.` ending. The owner's generic-duty/tool/estimate
+drafting permission still applies; merely mentioning Atlas or lacking an original
+metric is not itself an error. The protected product-ownership concerns remain
+unresolved, so this is an application-mechanics pass, not clean document-quality
+acceptance. Multi-phase/Hybrid acceptance and the planned benchmarks remain
 pending. Evidence: `execution-managed-smoke/full-pair-final-metrics.json` under
 the private verification root.
+
+A separate **Hybrid/process, two-group** functional cohort subsequently accepted
+all six preparation/document/application phases for the same two postings.
+Independent inspection verified all four predecessor handoffs, immutable manifest
+identities, unchanged uploaded resume bytes, both degrees/GPA and all 23 required
+fields. Both groups stopped and released their reservations; zero submissions.
+Actual dashboard Pause held downstream work until existing documents finished,
+Resume started filling, and Drain completed both admitted chains. The raw **723 s**
+includes these three interventions and is excluded from the formal comparison.
+The final PDFs were manually viewed; final-version Voyager visual approval and
+ATS scores are not claimed. An initial missing-header suspicion was withdrawn
+after individual rendering and PDF coordinates confirmed the full header; no
+header defect or fix was established. Evidence:
+`execution-managed-smoke/hybrid-independent-audit/audit.json` and the classified
+`mode-benchmark-design/hybrid-functional-classified-metrics.json`. The
+ten-posting/four-mode registered live comparison has not begun.
+
+Measurement reports now distinguish mechanical receipt completion from formal
+benchmark qualification. A registered ten-posting cohort, exact frozen-input
+binding and independent policy-aware audits are required for primary benchmark
+performance; feasibility/control observations retain raw timings and failures
+without being promoted to that comparison.
+
+The next one-group Multi-phase cohort **failed with zero reviews**: Zoox's
+resume exhausted both draft budgets, and MongoDB's cover letter was falsely
+rejected for equivalent numeric spellings. Both preparations were accepted and
+their service overlapped the first generator. Two live company imports also
+exercised the shared preparation slot: Samsara completed 292 listings and queued
+one match; Coram's public ATS request timed out and remained failed. The fixed
+two-opening limit prevented an extra application. All groups stopped; zero
+submissions. These failures remain evidence rather than favorable resampling.
+
+Follow-up source review reproduced and corrected:
+
+- **Managed bare-URL pacing:** provisional identity work previously used a shared
+  unknown-employer bucket and could bypass a full quota after resolving the
+  actual company. Durable reservations now capture the frozen policy and verified
+  company atomically; resolved metadata survives deferral, while downstream and
+  remote preflight require that reservation. Known continuations are not charged
+  twice. The default legacy queue already has its own post-scrape check and is
+  unchanged. Older uncaptured admissions require stopping/reconciling the old
+  execution and starting a new one; missing policy is never interpreted as off.
+- **Duplicate repair routing:** actual findings said `repeat each other`, which
+  did not select the existing duty-aware repair path. Routing now recognizes the
+  producer's wording, preserving all duplicate/coverage checks.
+- **Cover-letter quantities:** `2w`, `10K+ daily users` and `500K+ records` now
+  match their expanded spellings under the same employer. Exact decimal values,
+  units and cadence remain bound; genuine tool-name suffixes are preserved.
+  The retained real MongoDB packet changes from three false consistency errors
+  to zero with identical PDF bytes, without editing its failed execution record.
+
+The pacing/store gate passed **85 checks**, combined managed/caller/router checks
+passed **503**, and expanded numeric/letter checks passed **168**. Earlier failing
+reproductions and fixture corrections are retained. Source fixes are committed
+as `67c40fc`, `2aeda3e` and `e1e1e0d`. The complete frozen current-source fast
+scope passed **4,840 tests in 177.39 s** (183.39 s wall), with networking disabled
+and all 887 input files unchanged. An earlier snapshot accidentally omitted the
+`docker/` helpers: its four missing-file failures are retained as harness
+counterevidence, not product regressions. The separate existing docstring audit
+still has **two failures and one pass**, with 599 undocumented public names
+against a baseline of 506; that baseline is unchanged.
+
+The private `e1e1e0d` image built in **31.57 s** and matches all **204 runtime
+files** in the commit. It passed **651 installed-image execution/document checks
+in 19.43 s**, without a host application-code overlay or network access. This
+is a scoped installed gate, not a full-suite pass. The matching native release
+is provisioned; affected live retests and full container application validation
+remain separate gates. A
+synthetic runtime replay harness is prepared but unexecuted; it is explicitly
+not a live model/portal benchmark.
 
 ### Live prerequisite counterevidence (5 December)
 
