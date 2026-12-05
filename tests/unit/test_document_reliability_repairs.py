@@ -317,3 +317,32 @@ def test_unused_tool_mapping_cannot_erase_a_real_standalone_skill():
     line=T.SkillLine(category='Libraries',terms=['OpenCV'],
         tools_for=[T.ToolsFor(term='Image Processing',tools=['OpenCV'])])
     assert line.render()==['OpenCV']
+
+
+@pytest.mark.parametrize('accusation,quote,valid',[
+    ('Claims a custom face-swap pipeline.','custom face-swap pipeline',False),
+    ('A hidden short description invents a web frontend.','a web frontend',False),
+    ('The printed description needs a source check.','Built Python image filters.',True)])
+def test_default_review_cannot_accuse_source_context_or_an_unused_variant(tmp_path,monkeypatch,accusation,quote,valid):
+    from jobagent.tools import document_review
+    ctx=context(tmp_path);f=current()
+    (tmp_path/'projects.json').write_text(json.dumps({'kept':1,'short':[], 'ranked':[{
+        'repo':'me/vision','title':'Vision Project','stack':['Python'],
+        'paragraph':'Built Python image filters.','short':'Implemented a web frontend.'}]}))
+    ctx['cards']={'me/vision':{'full_name':'me/vision','summary':'Source includes a custom face-swap pipeline.'}}
+    monkeypatch.setattr(T,'facts_block',lambda:'Owner policy')
+    monkeypatch.setattr(M.llm,'writer',lambda *a,**kw:object())
+    def provider(model,schema,messages,**kwargs):
+        assert 'DISPLAYED CLAIMS' in messages[-1].content
+        return schema.model_validate({'findings':[{'agent':'projects','severity':'error',
+                                                  'issue':accusation,'claim_quote':quote}]})
+    monkeypatch.setattr(M.llm,'structured_invoke',provider)
+    judged=[]
+    monkeypatch.setattr(document_review,'adjudicate',lambda ctx,f,findings:judged.extend(findings) or findings)
+    if valid:
+        out=M.content_review(ctx,f)
+        assert out and judged[0].claim_quote==quote
+    else:
+        with pytest.raises(ValidationError,match='actual displayed claim'):
+            M.content_review(ctx,f)
+        assert judged==[]

@@ -259,6 +259,8 @@ class Finding(BaseModel):
     agent: Literal["experience", "projects", "skills", "summary"]
     issue: str = Field(max_length=400, description="What is wrong and what to do, citing the text")
     severity: Literal["error", "suggestion"] = Field(description="Error only for an actual correctness problem; a preference for a narrower category is a suggestion")
+    claim_quote: str = Field(default='', max_length=600,
+        description='For an error, copy the exact defective claim from CURRENT RESUME or DISPLAYED PROJECTS. Never quote SOURCE context or an unused project variant.')
 
 
 class Review(BaseModel):
@@ -337,6 +339,11 @@ REVIEW_PROMPT += ("\nOwner-template role titles, employers and dates are immutab
                  "Concurrent or overlapping source roles alone are not a generated-content contradiction. "
                  "Do not ask the writer to change those headers or repeat them inside bullets. "
                  "New duration/date claims within generated bullets still require their actual sources.")
+REVIEW_PROMPT += ("\nEvery error MUST include claim_quote copied exactly from DISPLAYED CLAIMS in that section. "
+                 "Repository source text, template context and unused variants are evidence, not candidate claims. "
+                 "Never accuse the printed description of a feature that appears only in that evidence. "
+                 "Use the full faulty sentence or category, not an unrelated generic word. "
+                 "Recheck whether an alleged claim is displayed before reporting it.")
 
 ROUTER_PROMPT = """You are the ATS validator of a resume team. Online ATS checkers scored the resume; their MISSING
 keywords and ADVICE are below. Turn them into tasks for the agents that own each part of the resume:
@@ -1324,6 +1331,23 @@ def hard_issues(ctx: dict, f: T.Filled) -> list[str]:
     return out
 
 
+def _displayed_review_claims(ctx: dict, f: T.Filled) -> dict:
+    """Only the text eligible to be accused by the default content reviewer."""
+    path = ctx['job_dir'] / 'projects.json'
+    projects = _displayed_projects(json.loads(path.read_text())) if path.exists() else []
+    headers = [text for role in ctx['r'].roles for text in (role.title, role.company, role.dates)]
+    return {'summary': [f.summary],
+            'experience': headers + [b.text for role in f.roles for b in role.bullets],
+            'skills': [f"{line.category}: {', '.join(line.render())}" for line in f.skills if line.render()],
+            'projects': [text for project in projects for text in
+                         [project['title'], project['text'], *(project.get('stack') or [])] if text]}
+
+
+def _review_quote(text: str) -> str:
+    """Normalize quote typography without changing the quoted proposition."""
+    return ' '.join(text.replace('’', "'").split()).casefold()
+
+
 def content_review(ctx: dict, f: T.Filled) -> list:
     """The validator agent's read of the whole resume against the posting (judgement code can't make)."""
     if ctx.get('incremental'):
@@ -1333,10 +1357,21 @@ def content_review(ctx: dict, f: T.Filled) -> list:
     job = {"title": ctx["jd"].title, "responsibilities": ctx["jd"].responsibilities,
            "basic": ctx["jd"].basic_qualifications, "preferred": ctx["jd"].preferred_qualifications,
            "skills": ctx["jd"].technical_skills}
+    targets = _displayed_review_claims(ctx, f)
+    def quoted_claims(result):
+        for finding in result.findings:
+            if finding.severity == 'error' and (not finding.claim_quote.strip() or not any(
+                    _review_quote(finding.claim_quote) in _review_quote(text) for text in targets[finding.agent])):
+                raise ValueError('An error must quote its actual displayed claim in claim_quote. '
+                                 'Do not accuse repository evidence, template context or an unused variant; '
+                                 'reread DISPLAYED CLAIMS and report only a claim actually made there.')
     msgs = [SystemMessage(with_today(REVIEW_PROMPT)),
-            HumanMessage(f"POSTING: {json.dumps(job)}\n\n" + _context(ctx, f, proj.read_text() if proj.exists() else None, visible_only=True))]
+            HumanMessage(f"POSTING: {json.dumps(job)}\n\n" + _context(ctx, f, proj.read_text() if proj.exists() else None, visible_only=True)
+                         + '\n\nDISPLAYED CLAIMS (the only permissible source of claim_quote):\n' + json.dumps(targets))]
     try:
-        out = llm.structured_invoke(llm.writer(4000, timeout=120, model=ctx["models"]["router"]), Review, msgs,
+        from jobagent.tools.incremental_documents import _bound_schema
+        out = llm.structured_invoke(llm.writer(4000, timeout=120, model=ctx["models"]["router"]),
+                                    _bound_schema(Review, quoted_claims), msgs,
                                     log=ctx["log"], deadline_s=180)
         ctx["log"](f"  content review: {len(out.findings)} finding(s)")
         from jobagent.tools.document_review import adjudicate

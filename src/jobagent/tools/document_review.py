@@ -142,6 +142,10 @@ def adjudicate(ctx, filled, findings):
                                         for name in claims if name.startswith('role-header:')},
              'finding_figures': [{'finding': i, **inventory} for i, inventory in enumerate(inventories)],
              'rule': 'Each bullet inherits its employer, title and dates from its role heading.'}
+    facts['displayed_project_source_binding'] = {
+        f'project:{i}': {'source_id': f'repo:{i}',
+                       'description_is_own_source': M.P.bound_text(project['text'], sources[f'repo:{i}']) is not None}
+        for i, project in enumerate(projects)}
     verdict = create_model('BoundDocumentVerdict', __base__=ReviewVerdict,
         finding=(Annotated[int, Field(strict=True, ge=0, lt=len(errors))], ...),
         claim_id=(Literal[tuple(claims)], ...), source_id=(Literal[tuple(sources)], ...))
@@ -162,6 +166,16 @@ def adjudicate(ctx, filled, findings):
             finding = errors[decision.finding]
             if decision.claim_id not in sections or sections[decision.claim_id] != finding.agent:
                 raise ValueError('A verdict cannot move the finding to another displayed section')
+            if finding.claim_quote:
+                target = claims[decision.claim_id]
+                if decision.claim_id.startswith('project:'):
+                    texts = [target['title'], target['text'], *(target.get('stack') or [])]
+                elif decision.claim_id.startswith('role-header:'):
+                    texts = list(target.values())
+                else:
+                    texts = M._displayed_review_claims(ctx, filled)[finding.agent]
+                if not any(M._review_quote(finding.claim_quote) in M._review_quote(text) for text in texts):
+                    raise ValueError('A verdict must stay bound to the exact displayed claim quoted by its finding')
             if decision.status == 'rejected' and finding.agent in ('experience', 'skills') and decision.source_id == 'company':
                 raise ValueError('Company facts cannot establish what the candidate did or knows: cite the role, skills or owner_policy source, or use uncertain')
             if decision.claim_id.startswith('project:'):
@@ -184,6 +198,9 @@ def adjudicate(ctx, filled, findings):
     messages = [SystemMessage(with_today(
         'Independently adjudicate EACH proposed resume error. A first critic is fallible. '
         'Select exact supplied claim_id and source_id; never retype quotes or invent evidence. '
+        'Each finding claim_quote is the actual accused visible text; do not move a source-only feature into that claim. '
+        'code_verified.displayed_project_source_binding states when a description copies its own source sentences. '
+        'That is positive evidence of what that source states, without proving more than its qualifiers allow. '
         'Use confirmed only for a genuine correctness defect; rejected for demonstrably wrong criticism or '
         'a stylistic preference; uncertain when the supplied evidence cannot settle it. Do not approve by default. '
         'The supplied code_verified facts are authoritative for title prefix and whether categories are empty. '
