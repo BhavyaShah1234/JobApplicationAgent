@@ -263,6 +263,8 @@ def _section_item_category(category: str | None, heading: str, text: str) -> str
     Motivational items and explicit company-values sections keep their label.
     """
     heading = heading.casefold().replace('\u2019', "'")
+    if category in ('responsibilities', 'basic_qualifications', 'preferred_qualifications') and jdtext.success_milestone(text):
+        return 'values'
     if category != 'values' or not re.search(
             r"\b(?:who you are|about you|we(?:'re| are) looking for|what we look for)\b", heading):
         return category
@@ -604,6 +606,11 @@ def ground_lists(jd: JobDescription, secs: list, labels: dict[int, str], jd_text
         items = [_BULLET.sub("", t).strip() for t in getattr(jd, cat)]
         setattr(jd, cat, [t for t in dict.fromkeys(items) if t])
     for cat in ("basic_qualifications", "preferred_qualifications", "responsibilities"):
+        # a list the model supplied may still hold the posting's success measures
+        for t in [t for t in getattr(jd, cat) if jdtext.success_milestone(t)]:
+            setattr(jd, cat, [other for other in getattr(jd, cat) if other != t])
+            jd.values = list(dict.fromkeys([*jd.values, t]))
+            removed.append(f"{cat}: success measure moved to values {t[:60]!r}")
         kept = [t for t in getattr(jd, cat) if not _BOILERPLATE.search(t) and
                 not (cat!='responsibilities' and jdtext.non_experience_category(t)=='benefits')]
         removed += [f"{cat}: boilerplate {t[:60]!r}" for t in getattr(jd, cat) if t not in kept]

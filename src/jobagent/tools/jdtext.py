@@ -92,6 +92,31 @@ class Section:
         return self.bullets or self.paragraphs
 
 
+# "In 3 months, you'll have shipped ...": an outcome expected of whoever is hired, counted from joining.
+_HORIZON = (r"(?:(?:in|within|by|after)\s+(?:(?:the|your)\s+)?(?:first\s+)?(?:\d{1,3}|one|two|three|six|nine|twelve|eighteen)"
+            r"[\s-]+(?:days?|weeks?|months?|years?)"
+            r"|(?:in|within|after|by(?:\s+the\s+end\s+of)?)\s+your\s+first\s+(?:week|month|quarter|year)"
+            r"|by\s+(?:the\s+end\s+of\s+)?(?:day|week|month|year)\s+\d{1,3})")
+_MILESTONE = re.compile(
+    rf"^\W*{_HORIZON}\b[^.!?]{{0,40}}?\byou(?:'ll| will| should)\s+(?:also\s+)?have\s+(?!to\b)(?:\w+ly\s+)?"
+    r"(?:\w{2,}(?:ed|en)|built|led|made|become|begun|run|met|set|grown)\b")
+
+
+def success_milestone(text: str) -> bool:
+    """Whether a posting item is a success measure for the future hire rather than a duty or requirement.
+
+    Only the time-from-joining plus "you'll have <done>" form counts. Duties that merely mention a period, and
+    measures written any other way, are left where they are.
+
+    Args:
+        text: One original posting item.
+
+    Returns:
+        True for such a measure; it stays in the posting text but is nothing the candidate can have done.
+    """
+    return _MILESTONE.search(' '.join(text.casefold().replace('\u2019', "'").split())) is not None
+
+
 def non_experience_category(text: str) -> str | None:
     """Identify explicit recruiting or motivational prose without dropping hard requirements.
 
@@ -105,6 +130,8 @@ def non_experience_category(text: str) -> str | None:
         The appropriate non-experience category, or None to retain the original.
     """
     low = ' '.join(text.casefold().replace('’', "'").split())
+    if success_milestone(text):
+        return 'values'
     # Employer compensation notices can mention experience as a pay factor;
     # that does not make the notice an applicant qualification.
     if re.match(r'(?:(?:the|our) )?(?:base )?(?:salary|pay|compensation) range (?:for|is|of)\b',low):
