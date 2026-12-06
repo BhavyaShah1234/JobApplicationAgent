@@ -901,17 +901,16 @@ def fill_checks(r: Resume, jd: JobDescription, f: Filled, slots: int | None = No
     norm = lambda s: re.sub(r"[\s\-‑/]+", " ", s.lower().replace("®", "")).strip()
     missing = [k for k in jd.technical_skills if norm(k) not in norm(text)]
     NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"                  # 1,000 is one number
-    known = {x.replace(",", "") for x in re.findall(NUM, to_plain(r.tex) + " " + " ".join(jd.responsibilities + jd.technical_skills +
-                                                                                       jd.preferred_qualifications))}
     warn = []
     from jobagent.tools import number_claims as NC
     for e in f.roles:
         # The owner's own result counts only in the role it came from: a "20%" written for another employer or a project is not proof of a
-        # newly generated "20%" here. Plain counts and technology versions keep the template-and-posting digit match above.
+        # newly generated "20%" here. The posting and other employers' digits
+        # never establish this role's own quantity. Version/standard identifiers
+        # are excluded by their local syntax, rather than by global digit matches.
         roles, index = getattr(r, "roles", None) or [], getattr(e, "role", None)
         own = getattr(roles[index], "bullets", None) if isinstance(index, int) and 0 <= index < len(roles) else None
-        mine = (NC.metric_tokens(to_plain(" ".join(own))) if own is not None
-                else NC.metric_tokens(to_plain(getattr(r, "tex", "") or "")))      # no role to bind to: the template as a whole
+        mine = NC.metric_tokens(to_plain(" ".join(own))) if own is not None else set()
         for b in e.bullets:
             plain = PLACEHOLDER.sub("", b.text)
             spans = NC.metric_spans(plain)
@@ -934,8 +933,13 @@ def fill_checks(r: Resume, jd: JobDescription, f: Filled, slots: int | None = No
                 b.estimated = kept
             tagged = {NC._norm(x) for x in b.estimated} | {tok for x in b.estimated for tok in NC.metric_spans(x)}   # word figures: 'Tripled' is the figure 'tripl'
             in_metric = {NC.digits(t) for t in spans}
-            for n in (x.replace(",", "") for x in re.findall(NUM, plain)):
-                if n in known or n in tagged or n in in_metric or n in bare:   # a figure with a unit is judged below, by its own spelling
+            number_text = NAMED_VERSION_NUMBER.sub('', plain)
+            number_text = re.sub(r'\b\d+(?:\.\d+){2,}\b', '', number_text)
+            # Unknown counted nouns still need review. Do not infer a business
+            # result from digits embedded in a tool name (YOLOv8, EC2, S3, p95).
+            own_verbatim = own is not None and any(to_plain(x).strip() == plain.strip() for x in own)
+            for n in (m[0].replace(',', '') for m in re.finditer(rf'(?<![\w.])(?:{NUM})(?!\w|[.,]\d)', number_text)):
+                if own_verbatim or n in tagged or n in in_metric or n in bare:   # figures with units are judged below, by their own spelling
                     continue
                 b.estimated = b.estimated + [n]                          # an estimate the model didn't list: list it for review
                 tagged.add(n)
@@ -1058,9 +1062,10 @@ RESULT = re.compile(r"\d|(?i:\b(cut|cutting|reduc\w*|improv\w*|enhanc\w*|increas
                     r"unblock\w*|resolv\w*|shipp\w*|launch\w*)\b)")
 # Numbers that name a version or standard are not an accomplishment: "Python 3.11", "WCAG 2.1 AA", "ISO 27001", "HTTP/2", "SOC 2". A dotted number followed by a unit
 # ("3.5%", "1.5 TB") is a figure and is kept.
-VERSION_NUMBER = re.compile(r"(?i)\b(?:version\s*|v)\d[\d.]*|\b(?:python|java|node(?:\.js)?|react|angular|vue|spring|django|ios|android|ubuntu|windows|iso(?:/iec)?|iec|wcag|soc|"
-                            r"section|rfc|tls|http|ipv|cuda|c\+\+|pci|nist|gdpr|hipaa|k8s|s3|ec2)[ /-]?\d[\d.]*(?:\s?(?:aaa|aa|a)\b)?|"
-                            r"\b\d+(?:\.\d+)+\b(?!\s?(?:%|x\b|ms\b|percent|tb|gb|mb|pb|k\b|m\b|b\b))")
+_NAMED_VERSION = (r"\b(?:version\s*|v)\d[\d.]*|\b(?:python|java|node(?:\.js)?|react|angular|vue|spring|django|ios|android|ubuntu|windows|iso(?:/iec)?|iec|wcag|soc|"
+                  r"section|rfc|tls|http|ipv|cuda|c\+\+|ros|gpt|llama|pci|nist|gdpr|hipaa|k8s|s3|ec2)[ /-]?\d[\d.]*(?:\s?(?:aaa|aa|a)\b)?")
+NAMED_VERSION_NUMBER = re.compile(_NAMED_VERSION, re.I)
+VERSION_NUMBER = re.compile(_NAMED_VERSION + r"|\b\d+(?:\.\d+)+\b(?!\s?(?:%|x\b|ms\b|percent|tb|gb|mb|pb|k\b|m\b|b\b))", re.I)
 
 
 def metric_mix(f: "Filled") -> dict[str, int]:
@@ -1264,6 +1269,9 @@ def quality(r: Resume, jd: JobDescription, f: Filled) -> list[str]:
                     out.append(f"{where} claims the target employer's own \"{name}\" as this role's work; the posting names it as "
                                "the employer's and this role's source never does: describe the transferable work without that name")
             if not is_verbatim(r, e.role, b):    # a verbatim template original is the owner's own recorded result: never judged or flipped here
+                from jobagent.tools import role_duration
+                own_dates = getattr(r.roles[e.role], 'dates', '') if 0 <= e.role < len(r.roles) else ''
+                out += [f'{where} {why}' for why in role_duration.contradictions(b.text, own_dates)]
                 for why in MD.contradictions(b.text):
                     out.append(f"{where} has a metric-direction contradiction: {why}. Rewrite the bullet so the result moves the right way "
                                "(an estimate is not an excuse); do not just swap one word")

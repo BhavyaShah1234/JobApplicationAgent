@@ -33,7 +33,7 @@ WORD_PERCENT = re.compile(rf"(?i)\b((?:{'|'.join(_TENS)})(?:[- ](?:{'|'.join(_ON
 _COUNTED = ("endpoints?|services?|microservices?|users?|customers?|clients?|records?|events?|requests?|queries|transactions?|tests?|test cases?|pipelines?|dashboards?|"
             "models?|engineers?|developers?|technicians?|teams?|repositories|repos?|jobs?|tickets?|datasets?|stations?|systems?|applications?|apps?|integrations?|workflows?|"
             "APIs?|sensors?|devices?|machines?|documents?|images?|files?|rows|messages|alerts?|incidents?|releases?|features?|modules?|components?|environments?|clusters?|"
-            "nodes?|containers?|problems?|defects?|bugs?|errors?|failures?|outages?|seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|secs?|mins?|hrs?|wks?|s|h|(?-i:w)")
+            "nodes?|containers?|problems?|issues?|updates?|samples?|reports?|defects?|bugs?|errors?|failures?|outages?|seconds?|minutes?|hours?|days?|weeks?|months?|GB|TB|MB|PB|secs?|mins?|hrs?|wks?|s|h|(?-i:w)")
 _COUNT_END = r"(?![\w\-\u2010\u2011])"
 _COUNT_MODIFIER = r"[A-Za-z][\w/\-\u2010\u2011]*"
 # Absolute quality/availability outcomes are quantities even when written as
@@ -49,11 +49,12 @@ ZERO_OUTCOME = re.compile(
     r"\s+(?P<frequency>daily|hourly|weekly|monthly|yearly|annually)\b)?")
 _QUALITY_NOUN = re.compile(r"(?i)^(?:defects?|bugs?|errors?|failures?|outages?|incidents?|downtime)$")
 _NONZERO_BEFORE = re.compile(r"(?i)\bnon[\s\-\u2010-\u2015\u2212]+$")
-_SIZE_OR_TIME = re.compile(r"(?i)^(?:seconds?|minutes?|hours?|days?|weeks?|GB|TB|MB|PB|s|secs?|mins?|hrs?|h|(?-i:w)|wks?)$")
+_SIZE_OR_TIME = re.compile(r"(?i)^(?:seconds?|minutes?|hours?|days?|weeks?|months?|GB|TB|MB|PB|s|secs?|mins?|hrs?|h|(?-i:w)|wks?)$")
 # Compact durations written without a space: "1.5s", "40s", "10min", "2hrs". "1990s"/"in the 90s" are decades, not durations. Milliseconds ("40ms") are METRIC's.
 COMPACT_TIME = re.compile(rf"(?<![\w.$])({_NUM})(s|secs?|mins?|hrs?|h|(?-i:w)|wks?|weeks?)\b", re.I)
+COMPACT_SIZE = re.compile(rf"(?<![\w.$])({_NUM})(GB|TB|MB|PB)\b", re.I)
 _DECADE_BEFORE = re.compile(r"(?i)(?:\b(?:the|early|late|mid)\s+|['\u2019])$")
-_VERSIONED_BEFORE = re.compile(r"(?i)(?:version|v|python|java|node|react|angular|vue|spring|django|ios|android|ubuntu|windows|iso|iec|wcag|soc|section|rfc|top|tls|http|ipv)\s*$")
+_VERSIONED_BEFORE = re.compile(r"(?i)(?:version|v|python|java|node|react|angular|vue|spring|django|ios|android|ubuntu|windows|iso|iec|wcag|soc|section|rfc|top|tls|http|ipv|cuda|c\+\+|ros|gpt|llama)[ /-]*$")
 QUANTITY = re.compile(
     rf"(?<![\w.$])(?P<number>{_NUM}\s?[kKmMbB]?\+?(?:\s(?:hundred|thousand|million))?|(?:{'|'.join(sorted(set(_ONES[1:] + _TENS), key=len, reverse=True))})(?:[- ](?:{'|'.join(_ONES[:9])}))?(?:\s(?:hundred|thousand|million))?)"
     rf"\s+(?P<modifiers>(?:(?!(?:{_COUNTED}){_COUNT_END}){_COUNT_MODIFIER}\s+){{0,2}})(?P<nouns>(?:{_COUNTED}){_COUNT_END}(?:\s+(?:{_COUNTED}){_COUNT_END})*)"
@@ -156,6 +157,10 @@ def _quantity_matches(text: str):
         if _VERSIONED_BEFORE.search(before) or (unit.lower() == "s" and "." not in number and (len(number.replace(",", "")) >= 4 or _DECADE_BEFORE.search(before))):
             continue
         yield m.start(), m.end(), re.sub(r"[,]", "", number) + _stem(unit), m.group(0).strip()
+    for m in COMPACT_SIZE.finditer(text or ""):
+        if _VERSIONED_BEFORE.search(text[max(0, m.start() - 14):m.start()]):
+            continue
+        yield m.start(), m.end(), m[1].replace(',', '') + _stem(m[2]), m[0]
     for m in ZERO_OUTCOME.finditer(text or ""):
         if _NONZERO_BEFORE.search(text[max(0, m.start() - 12):m.start()]):
             continue
