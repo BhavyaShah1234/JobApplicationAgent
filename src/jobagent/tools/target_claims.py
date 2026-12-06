@@ -1,4 +1,7 @@
-"""One narrow check on text that states the candidate's own work.
+"""Two narrow checks on text that states the candidate's own work.
+
+Building the features or internals of the employer's own product (`features for MongoDB Atlas`) is not something the
+candidate has done unless the candidate's source says so; using, or integrating with, that product is ordinary work.
 
 A team, group or organisation that the posting introduces as the employer's own (and the initials the posting itself
 uses for it) is not something the candidate has worked on or in, unless the candidate's own source for that text says
@@ -91,12 +94,69 @@ def _unclaimed(name: str, text: str, source: str) -> bool:
     return not (_named(name, source) or _expanded(name, source))
 
 
-def unsupported(text: str, jd, source: str) -> list[str]:
-    """Names of the employer's own organisation that `text` uses and the candidate's `source` for it does not support."""
+_MAKE = (r"(?i:build(?:s|ing)?|built|design(?:s|ed|ing)?|develop(?:s|ed|ing)?|ship(?:s|ped|ping)?|implement(?:s|ed|ing)?|"
+         r"architect(?:s|ed|ing)?|own(?:s|ed|ing)?|maintain(?:s|ed|ing)?|creat(?:e|es|ed|ing)|deliver(?:s|ed|ing)?|"
+         r"engineer(?:ed|ing)|enhanc(?:e|es|ed|ing)|add(?:s|ed|ing)?|lead(?:s|ing)?|led)")
+_PARTS = r"(?:[Ff]eatures?|[Ff]unctionality|[Cc]apabilit(?:y|ies)|[Cc]ontrol[ -]plane|[Ii]nternals)"
+# between the verb and the product: a word that turns the product into a tool or a counterpart ends the claim
+_GAP = r"(?:(?!\b(?:using|uses?|used|with|on|via|through|leveraging|against|to|into|integrat\w*|I)\b)[^.;!?])"
+_NOT_THE_PRODUCT = r"(?![\w-])(?!\s+(?:users?|customers?|clients?|integrations?|apps?|applications?|deployments?|projects?)\b)"
+_ASPIRATION = re.compile(
+    r"(?i)(?:\b(?:eager|excited|keen|hop\w+|want\w*|aim\w*|aspir\w+|seeking|look(?:ing)?(?:\s+forward)?|ready|committed|"
+    r"opportunity|chance|passionate|interested|drawn|apply\w*)\b(?:\s+[a-z]+){0,3}?\s+(?:to|about|in)\b[^,]{0,40}"
+    r"|\b(?:will|would|could|can)(?:\s+help)?\s*)$")
+def _someone_else(before: str, company: str) -> bool:
+    """The words just before the verb give it another subject: `that your team`, `how MongoDB`, `their engineers`."""
+    return re.search(rf"\b(?:[Tt]hat|[Hh]ow|[Ww]here|[Yy]our|[Tt]heir|{re.escape(company)}(?:'s)?)"
+                     r"(?:\s+(?!(?:and|but|to|I)\b)[A-Za-z][\w-]*){0,3}\s+$", before) is not None
+
+
+_SPEAKER = re.compile(r"\bI\b|\b[Mm]y\s+(?:[a-z]+\s+)?(?:experience|background|work|record)\b")
+
+
+def _product_claims(text: str, jd) -> list[tuple[str, str, int]]:
+    """`(claimed thing, sentence, where the claim starts)` for work stated as making the employer's own product."""
+    company = (getattr(jd, 'company', None) or '').strip()
+    if not company:
+        return []
+    # the company name with the capitalised product words after it, taken whole (`MongoDB Atlas`, never just `MongoDB`)
+    name = rf"(?<![\w-])(?>{re.escape(company)}(?:\s+[A-Z][A-Za-z0-9]*){{0,3}})"
+    forms = (rf"\b{_MAKE}\b{_GAP}{{0,60}}?\b{_PARTS}\s+(?:for|of)\s+(?:the\s+)?(?P<name>{name}){_NOT_THE_PRODUCT}",
+             rf"\b{_MAKE}\b{_GAP}{{0,60}}?(?P<name>{name})(?:'s)?\s+(?:[a-z-]+\s+)?(?:features?|control[ -]plane|internals)\b")
+    found = []
+    for sentence in re.split(r'(?<=[.!?])\s+', text):
+        for form in forms:
+            for match in re.finditer(form, sentence):
+                before = sentence[:match.start()]
+                if not _ASPIRATION.search(before) and not _someone_else(before, company):
+                    found.append((f"{match['name']} features", sentence, match.start()))
+    return found
+
+
+def _unsupported_products(claims, jd, source: str) -> list[tuple[str, str, int]]:
+    """The claims the candidate's source does not carry: it states making that same product, a contract with the company,
+    or a position held there. Work on one product says nothing about another; naming only the company covers any."""
+    company = re.escape((getattr(jd, 'company', None) or '').strip())
+    if not claims or re.search(rf"\b(?:[Cc]ontract\w*|[Cc]onsult\w*)\s+(?:for|at|to|with)\s+{company}(?![\w-])|"
+                               rf"\b(?:Engineer|Developer|Intern|Scientist)\s*(?:,|at|@)?\s+{company}(?![\w-])", source):
+        return []
+    made = {thing.casefold() for thing, _, _ in _product_claims(source, jd)}
+    whole = f"{(getattr(jd, 'company', None) or '').strip()} features".casefold()
+    return [claim for claim in claims if claim[0].casefold() not in made and not (made and claim[0].casefold() == whole)]
+
+
+def _team_names(text: str, jd, source: str) -> list[str]:
     teams, initials = _organisations(jd)
     # a source that names the whole team also supports the initials that stand for it
     supported = {short for short, full in initials.items() if any(_named(team, source) for team in full)}
     return sorted(name for name in teams | set(initials) if name not in supported and _unclaimed(name, text, source))
+
+
+def unsupported(text: str, jd, source: str) -> list[str]:
+    """The employer's own organisation names, and own-product features, that `text` claims and the candidate's `source`
+    for it does not support."""
+    products = sorted({thing for thing, _, _ in _unsupported_products(_product_claims(text, jd), jd, source)})
+    return _team_names(text, jd, source) + products
 
 
 def letter_issues(paragraph: str, jd, owner_source: str) -> list[str]:
@@ -106,10 +166,14 @@ def letter_issues(paragraph: str, jd, owner_source: str) -> list[str]:
     company = re.escape(getattr(jd, 'company', None) or '')
     theirs = r'\b(?:[Yy]our|[Tt]heir' + (rf'|{company}\'s' if company else '') + r')\s+'
     names = sorted((name[:-5] if name.endswith(' team') else name for name in identities(jd)), key=len, reverse=True)
+    found += [f'claims the candidate made the target employer\'s own "{thing}", which the owner\'s resume never states; '
+                  'describe building with or integrating the product instead'
+              for thing, sentence, start in _unsupported_products(_product_claims(paragraph, jd), jd, owner_source)
+              if _SPEAKER.search(sentence[:start])]
     for sentence in re.split(r'(?<=[.!?])\s+', paragraph):
         if not _OWN_WORK.search(sentence):
             continue
         rest = re.sub(theirs + '(?:' + '|'.join(map(re.escape, names)) + r')(?!\w)', 'the reader', sentence) if names else sentence
         found += [f'claims the target employer\'s own "{name}" as the candidate\'s work, which the owner\'s resume never '
-                  'does; describe the transferable work without that name' for name in unsupported(rest, jd, owner_source)]
+                  'does; describe the transferable work without that name' for name in _team_names(rest, jd, owner_source)]
     return found
