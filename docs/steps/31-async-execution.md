@@ -18,7 +18,7 @@ are recorded below.
 Multi-container, Multi-phase and Hybrid are **not released or accepted for production**.
 Do not infer readiness from the diagram or planned flags below.
 
-### Latest checkpoint: 5 December, after the first registered live cohort
+### Latest checkpoint: 6 December UTC / 5 December Phoenix
 
 This checkpoint supersedes older pending statements in the chronological record
 below. The renewed private Voyager key works; production credentials are unchanged.
@@ -178,6 +178,49 @@ retained. A fresh installed candidate, native source check and new preregistrati
 still precede live retesting. Existing accepted artifacts are preserved, not
 silently rewritten; old manifests do not acquire new content checks merely when
 code is deployed, so regenerate old packets before using them.
+
+The next `081dbeb` candidate passed **314 installed checks**, matched 207 runtime
+files and completed a fresh formal Hybrid arm through one Zoox review (7/7 required
+fields, 16/17 overall; one optional blank). Six preparations and four document
+pairs completed. Independent review of the accepted MongoDB PDF then found future
+3/6/12-month success measures copied as achievements, including two durations
+longer than the original roles; a vendor-product implementation claim in the
+summary/letter; and unlisted quantities. Pause stopped admission, then normal
+Cancel interrupted Intel’s remaining document task. Its failed ledger state says
+“Enclosing runtime stopped before acceptance”; this is operator interruption, not
+a clean completed generation. Both groups stopped with zero reservations, all 276
+permits released, and zero submissions. Other mode arms never started. Evidence:
+`mode-benchmark-design/formal-live-081dbeb-01/hybrid-quality-interruption.json`
+and `independent-live-081-hybrid-01/mongodb/` under the verification root.
+
+Corrections preserve raw JD text while setting explicit future-hire milestones
+aside from required experience coverage, reject narrow vendor-product implementation
+claims without owner evidence, and check explicit completion times against generous
+inclusive-month role bounds. Relative-clause/forecast horizons, unknown dates and
+verbatim originals are excluded from that duration check. Quantity reconciliation
+uses same-role evidence, counted nouns/units and explicit tool-version syntax;
+coincidental JD/other-role digits cannot excuse a generated outcome. It lists draft
+estimates for review rather than certifying them as facts. Existing accepted packets
+are immutable and must be regenerated, not silently upgraded by deployment.
+
+The combined source freeze passed **5,254 fast tests in 185.62 s** (193.09 s wall),
+with 3,832 browser/simulation cases deselected and all 908 hashes unchanged; the
+wall time is not called quiet because Claude’s short focused tests may overlap.
+The affected browser scope passed 90 in 10.55 s (16.49 s wall). Independent review then
+caught terminal-number/decimal omissions and overly broad duration inference;
+eight regressions reproduce on the first fix, and final focused scope passes
+**333 tests in 3.25 s**. The complete installed tier for the final follow-up remains
+pending. These scopes are not the full browser/simulation release suite.
+
+The current image was a code-only layer on a verified unchanged dependency/base
+image after retained Debian-mirror full-build stalls. A clean full Dockerfile
+rebuild is still required before production release. The four-mode live comparison
+is a deployment-layout baseline: legacy Single has different HTTP-concurrency,
+tmpfs/shared-memory and instrumentation limits, fixed ordering, and remote accounts
+or drafts cannot be reset. An observed 268-second Zoox apply wait also reflects the
+shared scheduler’s five-minute age priority: old prepare tasks can outrank a newly
+ready downstream task. This delay is bounded, not an unbounded starvation proof;
+it stays in measurements and was not tuned during the campaign.
 
 Forty clean current-candidate live attempts and independent final review remain
 pending. Production is unchanged; the three additional modes stay unreleased.

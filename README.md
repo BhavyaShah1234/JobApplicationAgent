@@ -97,9 +97,12 @@ are retained, both worker groups stopped, and no submission occurred. Correction
 and a newly registered comparison are required; this is not a completed four-mode
 benchmark or a production release.
 
-The latest complete offline fast gate passes **5,176 tests in 209.65 s**,
-including the documentation audit; only browser and simulation tests are
-deselected. An earlier candidate passed 5,097 installed tests but exposed a real
+The combined offline fast gate passes **5,254 tests in 185.62 s**,
+including the documentation audit; 3,832 browser/simulation cases are deselected.
+A further independent review produced nine additional regressions; the corrected
+metric/duration scope passes **333 tests in 3.25 s**. The complete installed tier
+for that final source is still pending. These are correctness checks, not filling-speed
+measurements, and the first fast run may overlap Claude’s short focused checks. An earlier candidate passed 5,097 installed tests but exposed a real
 Cancel-during-save race in its process recovery check. Its failure is retained
 and that candidate is ineligible for live cohorts. The reviewed source fix keeps
 opening/account protection through canonical application saving and safely
@@ -117,6 +120,19 @@ checks; a fresh installed candidate and live retest are still required. No
 application-filling phase started and no
 application was submitted. The failed-quality cohort and its timings are retained;
 the other three modes were not started. This is not a completed speed comparison.
+The later `081dbeb` candidate passed 314 installed checks and used matching
+installed native code, but its registered Hybrid run also **failed content review**.
+It completed six preparations, four document pairs and one Zoox review (7/7
+required fields verified), then stopped because MongoDB’s packet turned future-hire
+milestones into past achievements, claimed implementation of the vendor’s own
+product, and omitted quantities from its estimate inventory. No application was
+submitted; the remaining three arms never started. Normal Cancel released both
+worker groups and all 276 permits. The failed sample is retained. Corrections now
+separate onboarding milestones, check narrow role-duration contradictions, protect
+vendor-product attribution, and reconcile noun/unit-bound estimates. Old accepted
+packets must be regenerated; deploying code does not rewrite their manifests.
+The clean 40-attempt comparison is still pending; production is unchanged.
+
 Worker ownership leases do not prove progress or provide a
 whole-phase timeout. The [execution guide](docs/execution.md) records recovery
 limits and commands.
