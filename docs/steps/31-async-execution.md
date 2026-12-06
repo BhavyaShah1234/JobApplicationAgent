@@ -209,8 +209,14 @@ wall time is not called quiet because Claude’s short focused tests may overlap
 The affected browser scope passed 90 in 10.55 s (16.49 s wall). Independent review then
 caught terminal-number/decimal omissions and overly broad duration inference;
 eight regressions reproduce on the first fix, and final focused scope passes
-**333 tests in 3.25 s**. The complete installed tier for the final follow-up remains
-pending. These scopes are not the full browser/simulation release suite.
+**333 tests in 3.25 s**. The final `f710bbe` private image then passed the **complete installed fast tier:
+5,263 passed / 3,832 deselected in 194.76 s** (200.08 s wall) in a quiet slot.
+All 717 source/test and 208 runtime files match its committed archive; no host
+application or test code was mounted. All 181 frozen auxiliary inputs remained
+unchanged. Its offline native installation matches the same 208 runtime files.
+The parser/product, metric/duration and documentation commits are separate;
+subsequent evidence-only documentation does not change that runtime revision.
+These scopes are not the full browser/simulation release suite.
 
 The current image was a code-only layer on a verified unchanged dependency/base
 image after retained Debian-mirror full-build stalls. A clean full Dockerfile

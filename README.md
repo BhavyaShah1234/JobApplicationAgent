@@ -97,12 +97,16 @@ are retained, both worker groups stopped, and no submission occurred. Correction
 and a newly registered comparison are required; this is not a completed four-mode
 benchmark or a production release.
 
-The combined offline fast gate passes **5,254 tests in 185.62 s**,
-including the documentation audit; 3,832 browser/simulation cases are deselected.
-A further independent review produced nine additional regressions; the corrected
-metric/duration scope passes **333 tests in 3.25 s**. The complete installed tier
-for that final source is still pending. These are correctness checks, not filling-speed
-measurements, and the first fast run may overlap Claude’s short focused checks. An earlier candidate passed 5,097 installed tests but exposed a real
+The private `f710bbe` image passes **5,263 installed fast tests in 194.76 s**
+(200.08 s wall), including the documentation audit; 3,832 browser/simulation
+cases are deselected. Its 717 source/test files and 208 runtime files match the
+committed archive, with no host source/test mounts and all 181 auxiliary inputs
+unchanged. The affected browser scope passed 90 checks. Earlier source/focused
+checks and all failed reproductions are retained, including eight independent
+counterexamples plus one passing control added during follow-up review. These
+are correctness checks, not filling-speed measurements or a full release suite.
+Fresh live artifact validation and the clean four-mode comparison remain pending.
+An earlier candidate passed 5,097 installed tests but exposed a real
 Cancel-during-save race in its process recovery check. Its failure is retained
 and that candidate is ineligible for live cohorts. The reviewed source fix keeps
 opening/account protection through canonical application saving and safely
