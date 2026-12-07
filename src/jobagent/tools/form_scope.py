@@ -33,8 +33,41 @@ FORM_OWNER_JS = r'''element => {
 UTILITY_CONTROL_JS = r'''(() => {
   const cache = new WeakMap();
   const formOwner=(__FORM_OWNER__);
+  // A site-wide locale picker in the page footer (Samsara: SELECT "Select region" in FOOTER#site-footer, options such as
+  // "English (CA)", "Deutsch (DE,AT,CH)") navigates the site; it is not an applicant answer. Judged ONLY by structure and
+  // option evidence: a plain select with no form owner and no required state, inside a contentinfo landmark (FOOTER or
+  // role=contentinfo), whose every real option is a language, optionally qualified by region codes. Never by employer
+  // class/id and never by caption alone. A form-owned control, a required one, a multi-select, a select whose own
+  // question is about the applicant (preferred language, proficiency...) and any select with a non-language option stay
+  // application controls.
+  const languageOption = /^[\p{L}\p{M}][\p{L}\p{M} .'’-]*(?:\s*\(\s*[A-Za-z]{2,3}(?:\s*[,\/]\s*[A-Za-z]{2,3})*\s*\))?$|^[a-z]{2,3}(?:[-_][A-Za-z]{2,4})?$/u;
+  const nativeLanguages = new Set(['english','deutsch','español','français','italiano','português','nederlands','日本語','한국어','中文','简体中文','繁體中文','german','french','spanish','italian','portuguese','dutch','japanese','korean','chinese']);
+  // Unknown language names/codes remain fields; country/city names plus region codes are not language evidence.
+  const localeLanguageCodes = new Set(['en','de','es','fr','it','pt','nl','ja','ko','zh']);
+  const recognizedLanguageOption = text => {
+    const code = text.match(/^([a-z]{2,3})[-_](?:[A-Z]{2}|[0-9]{3})$/);
+    if (code) return localeLanguageCodes.has(code[1]);
+    const name = text.replace(/\s*\([^)]*\)\s*$/, '').trim().normalize('NFC').toLowerCase();
+    return nativeLanguages.has(name);
+  };
+  const footerLocale = element => {
+    if (element.tagName !== 'SELECT' || element.multiple || element.required || element.getAttribute('aria-required') === 'true') return false;
+    if (formOwner(element)) return false;
+    if (!Element.prototype.closest.call(element, 'footer,[role=contentinfo]')) return false;
+    const ids = (element.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+      .map(id => element.getRootNode().getElementById?.(id)?.textContent || '');
+    const own = [element.getAttribute('aria-label'), ...[...(element.labels || [])].map(l => l.textContent), ...ids].join(' ');
+    if (/preferred|proficien|speak|native|fluent|correspondence|communication|fluency|spoken|written/i.test(own)) return false;
+    const options = [...element.options].map(o => (o.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+    if (new Set(options).size < 3) return false;
+    // The two or more region/locale-qualified options carry the structural evidence; a bare list needs known language names.
+    const evidence = options.filter(t => /\(\s*[A-Za-z]{2,3}(?:\s*[,\/]\s*[A-Za-z]{2,3})*\s*\)$/.test(t) || /^[a-z]{2,3}[-_][A-Za-z]{2,4}$/.test(t));
+    const named = options.filter(t => nativeLanguages.has(t.toLowerCase()));
+    return options.every(t => languageOption.test(t) && recognizedLanguageOption(t)) && (evidence.length >= 2 || named.length >= 3);
+  };
   return element => {
     if (element.matches?.('input[type=password],input[type=file]')) return false;
+    if (footerLocale(element)) return true;
     const form = formOwner(element);
     // Posting pages can expose their own URL in a read-only copy/share box.
     // This is not a candidate answer, and must not prevent the real Apply

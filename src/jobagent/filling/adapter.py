@@ -431,7 +431,7 @@ def fill_page(page,ctx,files,model,log,record,page_no,env,known=None,errors=()):
         row={'page':page_no,'section':f.section,'label':f.label,'kind':f.kind,'required':f.required,
              'identity':f.identity,'field_key':key(f),'fact_id':entry.get('fact_id',''),
              'options':f.options[:60],'before':entry.get('before',f.value),'answer':value,'why':'experimental source-backed plan',
-             'source':entry.get('source','none'),'flag':'' if success else 'not verified by experimental filler' if f.required else '',
+             'source':entry.get('source','none'),'flag':A.withheld_flag(entry,f,known_blank) if success else 'not verified by experimental filler' if f.required else '',
              'filled':files.get(value,'') if f.kind=='file' and success else entry.get('chosen','') if success else '',
              'error':entry.get('error',''),'answered':success,'frame':f.frame,'slot':f.slot,'clear':known_blank,
              'readback':f.value,'verified':success,'held_file_sha256':entry.get('held_file_sha256'),

@@ -885,6 +885,13 @@ class PlannedFiller:
                             attempted.add(key(f))
                             _t0=time.monotonic()
                             value=d.value
+                            if isinstance(value,str) and forms.unexpected_controls(value):
+                                from jobagent.steps.apply import recover_letter_text
+                                recovered=recover_letter_text(f,value,self.narrative_sources.get('cover_letter',''))
+                                if recovered!=value:
+                                    self.events.append({'event':'cover_letter_control_characters_recovered','label':f.label})
+                                    value=recovered
+                                # otherwise fill_field refuses the text and the field is recorded failed, never verified
                             held_sha=None
                             proof=None
                             if f.kind=='file':

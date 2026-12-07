@@ -31,6 +31,85 @@ def test_similar_or_unspecified_captions_do_not_become_nondisclosure(caption):
     assert forms.match_option('Prefer not to say', [caption])[0] is None
 
 
+LONG_VETERAN = ['I am not a protected veteran',
+                'I identify as one or more of the classifications of protected veteran',
+                'I decline to self-identify for protected veteran status']
+
+
+@pytest.mark.parametrize('suffix', ['', '.'])
+@pytest.mark.parametrize('kind', ['radio', 'select'])
+def test_exact_long_protected_veteran_refusal_is_selected(kind, suffix):
+    options = LONG_VETERAN[:2] + [LONG_VETERAN[2] + suffix]
+    field = forms.Field(0, kind, 'Protected Veteran Status', options=options, required=False)
+    assert choice(field, ['Prefer not to say']) == options[2]
+    assert forms.disclosure_refusal_option('Prefer not to say', options) == options[2]
+
+
+@pytest.mark.parametrize('caption', [
+    'I decline to self-identify for protected veteran status, but I am a protected veteran',
+    'I decline to say. I am a protected veteran',
+    'I decline to self-identify as a protected veteran',
+    'I am not a protected veteran',
+    'I identify as one or more of the classifications of protected veteran',
+    'I decline to self-identify for protected veteran status or disability status',
+    'I decline to self-identify for veteran status, I do have a disability',
+    'Decline the job offer for disability status',
+    'I decline to self-identify for military status',
+])
+def test_long_wording_with_a_trait_statement_or_other_subject_is_not_refusal(caption):
+    assert not forms.is_disclosure_refusal(caption)
+    assert forms.match_option('Prefer not to say', [caption])[0] is None
+
+
+@pytest.mark.parametrize('phrase,label', [
+    ('I do not wish to answer for disability status', 'Disability Status'),
+    ("I don't wish to self-identify for gender identity", 'Gender'),
+    ('I prefer not to say regarding my ethnicity information', 'Ethnicity'),
+])
+def test_long_refusal_stems_cover_other_families(phrase, label):
+    field = forms.Field(0, 'radio', label, options=['Yes', 'No', phrase])
+    assert forms.is_disclosure_refusal(phrase)
+    assert choice(field, ['Prefer not to say']) == phrase
+
+
+@pytest.mark.parametrize('label,foreign', [
+    ('Protected Veteran Status', 'I decline to self-identify for gender identity'),
+    ('Please indicate your gender', 'I decline to self-identify for protected veteran status'),
+    ('Disability Status', 'I do not wish to answer for race information'),
+    ('Race / Ethnicity', 'I decline to self-identify for disability status'),
+])
+@pytest.mark.parametrize('required', [False, True])
+def test_long_refusal_naming_another_subject_is_never_chosen(label, foreign, required):
+    field = forms.Field(0, 'radio', label, options=['Yes', 'No', foreign], required=required)
+    assert forms.is_disclosure_refusal(foreign)                       # a refusal in general...
+    assert not forms.refusal_matches_question(foreign, label)         # ...but not of THIS question
+    assert forms.disclosure_refusal_option('Prefer not to say', field.options, label) is None
+    assert choice(field, ['Prefer not to say']) is None               # asked, never blank, never the foreign refusal
+
+
+def test_long_refusal_with_matching_or_no_subject_still_binds_to_the_question():
+    assert forms.refusal_matches_question('I decline to self-identify for protected veteran status', 'Veteran Status')
+    assert forms.refusal_matches_question('I decline to self-identify for protected veteran status', 'Tell us about yourself')
+    assert forms.refusal_matches_question('Decline', 'Protected Veteran Status')
+    field = forms.Field(0, 'radio', 'Veteran Status', options=['Yes', 'No', 'Decline', 'I decline to self-identify for gender identity'])
+    assert choice(field, ['Prefer not to say']) == 'Decline'
+    # unbound callers (no label) keep the earlier behaviour
+    assert forms.disclosure_refusal_option('Prefer not to say', ['I decline to self-identify for gender identity'])
+
+
+def test_optional_blank_stays_blank_without_any_decline_looking_option():
+    field = forms.Field(0, 'radio', 'Protected Veteran Status', options=LONG_VETERAN[:2], required=False)
+    assert choice(field, ['Prefer not to say']) == ''
+
+
+def test_unrecognised_decline_looking_option_is_asked_not_silently_blank():
+    field = forms.Field(0, 'radio', 'Protected Veteran Status', required=False,
+                        options=['Yes', 'No', 'I would rather not state my service history'])
+    assert choice(field, ['Prefer not to say']) is None
+    field.required = True
+    assert choice(field, ['Prefer not to say']) is None
+
+
 class DisclosureModel(SourceModel):
     def with_structured_output(self, schema, **kwargs):
         if any(name.startswith('field_') for name in schema.model_fields):

@@ -367,8 +367,35 @@ def cover_letter_text(job_dir: Path) -> str:
     pdf = job_dir / "cover_letter.pdf"
     if not pdf.exists():
         return "(none)"
-    text = subprocess.run(["pdftotext", str(pdf), "-"], capture_output=True, text=True).stdout
+    text = subprocess.run(["pdftotext", "-enc", "UTF-8", str(pdf), "-"], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace").stdout
     return re.sub(r"\n{3,}", "\n\n", text).strip()[:4000]
+
+
+def source_bound_copy(value: str, source: str) -> str | None:
+    """The current letter verbatim when `value` is that letter with only characters damaged (a control character where
+    punctuation was); None when it differs in any word, so a different or edited text is never silently replaced."""
+    if not source or source == "(none)" or forms.unexpected_controls(source):
+        return None
+    # Ignore damaged punctuation, but retain word boundaries: "a broad" and
+    # "abroad" must not compare equal merely because their letters match.
+    words = lambda s: ' '.join(re.sub(r"[^\w\s]|_", "", s).split())
+    return source if words(value) == words(source) and len(source) <= 4000 else None
+
+
+def recover_letter_text(f, value: str, source: str) -> str:
+    """The text to type for `f`: `value`, unless it carries control characters, `f` is an explicit "Cover letter" text box
+    and `value` is the current letter damaged only in punctuation; then the current letter verbatim. The field's own length limit
+    is kept (a letter that does not fit is never truncated or recovered), and the caller types and records the returned text.
+    Shared by the original and the default (planned/adaptive) fillers."""
+    if not forms.unexpected_controls(value):
+        return value
+    if getattr(f, 'kind', '') != 'textarea' or not re.fullmatch(r'(?i)\s*(?:your\s+)?cover\s+letter\s*[*:]?\s*', getattr(f, 'label', '') or ''):
+        return value
+    copy = source_bound_copy(value, source)
+    if not copy or (getattr(f, 'maxlength', None) and len(copy) > f.maxlength):
+        return value
+    return copy
 
 
 def match_entries(fields: list[forms.Field], company: str = "", data: dict | None = None) -> dict[int, tuple]:
@@ -1289,6 +1316,27 @@ def _email_gate(page: Page, env: dict, log, posting_url: str) -> bool:
     return opened
 
 
+WITHHELD_FLAG = ("withheld: a self-identification question was left blank because no explicit nondisclosure option was offered; "
+                 "this is not an answer of No")
+
+
+def withheld_flag(entry: dict, f, known_blank: bool) -> str:
+    """The review flag for an intentional blank on a self-identification choice question, else ''.
+
+    Args:
+        entry: The filler's record for the field (its `source` names the owner fact).
+        f: The page field.
+        known_blank: The field was left empty on purpose and verified empty.
+
+    Returns:
+        WITHHELD_FLAG when a choice question about gender/race/veteran/disability/orientation is blank by policy, so the reviewer
+        sees it was withheld rather than answered; the outcome vocabulary and readiness are unchanged.
+    """
+    if not known_blank or getattr(f, 'kind', '') not in ('radio', 'select', 'combobox', 'checkboxes', 'buttons'):
+        return ''
+    return WITHHELD_FLAG if 'self_identification' in str(entry.get('source', '')) else ''
+
+
 def outcome_of(e: dict, f) -> str:
     """What happened to one field, as the page shows it now (`f`, None if it is gone): verified | mismatch | failed |
     gone | unplanned | unplanned (optional) | unanswered (required) | left empty (optional)."""
@@ -1504,6 +1552,13 @@ def fill_page(page: Page, ctx: dict, files: dict, model, log, record: list, page
 
             entry["clear"] = clear_line2
             done[_key(f)] = entry
+
+            if a and forms.unexpected_controls(a.value):
+                copy = recover_letter_text(f, a.value, ctx.get('COVER_LETTER', ''))
+                if copy != a.value:
+                    log(f"  [{f.kind}] {f.label[:60]!r}: control characters in the planned text; used the current letter verbatim")
+                    a = a.model_copy(update={'value': copy})
+                # otherwise fill_field refuses the text (FillError) and the field is reported failed, never verified
 
             if not a or (not a.value and not clear_line2) or (f.value and forms.already_shows(a.value, f.value, f.kind)):
                 continue

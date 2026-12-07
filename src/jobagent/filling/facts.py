@@ -152,12 +152,15 @@ def choice(f, values):
     if f.options:
         f = replace(f, options=[o for o in f.options if not forms._NO_OPTIONS.fullmatch(o.strip())])
     if forms.is_disclosure_refusal(values[0]):
-        hit = forms.disclosure_refusal_option(values[0], f.options)
+        hit = forms.disclosure_refusal_option(values[0], f.options, f.label)
         if hit is not None:
             return hit
         # Non-disclosure is already satisfied by a genuinely empty optional
         # control. Retain no trait; a stale nonempty selection still needs repair.
-        if not f.required and not forms.has_value(f):
+        # An unrecognised option that still reads as declining is never silently replaced by a blank: ask instead.
+        looks_declining = any(re.search(
+            r"(?i)\b(?:decline|prefer not|(?:do not|don'?t) (?:wish|want)|choose not|rather not)\b", o) for o in f.options)
+        if not f.required and not forms.has_value(f) and not looks_declining:
             return ''
         # A lazy picker may search the saved wording. A complete catalogue
         # without a refusal requires clarification, never a demographic guess.

@@ -105,3 +105,128 @@ def test_fieldless_public_application_chooser_keeps_client_navigation_state(page
     view = apply._start(page, source, lambda url: None, log=lambda message: None)
     assert len(view.fields) == 3 and page.url == target
     assert requests == [source, target]  # no direct navigation to a menu's inert fallback
+
+
+# --- S31-L01 (actual DOM): a footer locale selector is site navigation, not an application question -----------------------
+# Captured 2026-12-07 from the public Samsara role page (public-dom-host-02/job-4-controls.json): SELECT aria-label "Select region"
+# inside DIV.footer-locale-selector under FOOTER#site-footer, NO form owner, language (region codes) options. The earlier
+# speculative "privacy/consent widget" shortcut did not match this page (no consent marker) and could hide real consent
+# controls, so it was DROPPED together with its widget fixtures (they asserted a consent-named wrapper hides a select);
+# those wrappers are now application controls again and are covered by the negatives below.
+LOCALE_OPTIONS = ['English (CA)', 'Français (CA)', 'Deutsch (DE,AT,CH)', 'Français (FR)', 'Español (MX)',
+                  'Nederlands (NL,BE,LU)', 'English (UK)', 'English (US)']
+
+
+def locale_select(options=LOCALE_OPTIONS, attrs='aria-label="Select region"'):
+    return f'<select id="v-0-0-0-0-68" {attrs}>' + ''.join(f'<option>{o}</option>' for o in options) + '</select>'
+
+
+SAMSARA_FOOTER = ('<main><div><h1>Software Engineer II - Remote - US</h1><button onclick="window.opened=1">Apply Now</button></div>'
+                  '<footer id="site-footer" class="footer-redesign"><div class="footer-mobile"><div class="footer-mobile__meta">'
+                  '<div class="btn btn--select btn--dark footer-locale-selector">' + locale_select() + '</div></div></div></footer></main>')
+
+
+def test_actual_samsara_footer_locale_select_is_not_a_field_and_apply_opens(page):
+    page.set_content(SAMSARA_FOOTER)
+    view = forms.read_page(page)
+    assert view.fields == []
+    assert forms.click_open_application(page, view, apply.START[1]) == 'Apply Now'
+    assert page.evaluate('window.opened') == 1
+    assert page.evaluate(discovery.INVENTORY) == []
+
+
+def test_footer_locale_exclusion_is_structural_not_class_or_caption_based(page):
+    # no employer class/id, a different caption, role=contentinfo instead of FOOTER, locale-code options
+    page.set_content('<h1>Posting</h1><button onclick="window.opened=1">Apply Now</button><div role=contentinfo>'
+                     + locale_select(['en-US', 'fr-CA', 'de-DE', 'ja-JP'], 'aria-label="Choose your market"') + '</div>')
+    view = forms.read_page(page)
+    assert view.fields == []
+    assert forms.click_open_application(page, view, apply.START[1]) == 'Apply Now'
+
+
+def test_a_caption_that_merely_says_region_or_language_is_not_enough(page):
+    page.set_content('<footer>' + locale_select(['Remote', 'Hybrid', 'On-site'], 'aria-label="Select region"') + '</footer>'
+                     '<footer>' + locale_select(['Yes', 'No', 'Maybe'], 'aria-label="Language"') + '</footer>')
+    assert len(forms.read_page(page).fields) == 2
+
+
+def test_the_same_locale_select_outside_a_footer_is_not_hidden(page):
+    page.set_content('<main>' + locale_select() + '</main>')
+    assert [f.kind for f in forms.read_page(page).fields] == ['select']
+
+
+def test_required_or_form_owned_footer_locale_control_stays_a_field(page):
+    page.set_content('<footer>' + locale_select(attrs='aria-label="Region" required') + '</footer>')
+    assert [f.label for f in forms.read_page(page).fields] == ['Region']
+    page.set_content('<footer><form>' + locale_select(attrs='aria-label="Office region"') + '</form></footer>')
+    assert [f.label for f in forms.read_page(page).fields] == ['Office region']
+    page.set_content('<form id=apply></form><footer>' + locale_select(attrs='aria-label="Office region" form=apply') + '</footer>')
+    assert [f.label for f in forms.read_page(page).fields] == ['Office region']
+    page.set_content('<footer>' + locale_select(attrs='aria-label="Region" aria-required="true"') + '</footer>')
+    assert [f.label for f in forms.read_page(page).fields] == ['Region']
+
+
+def test_applicant_preferred_language_select_in_a_footer_stays_a_field(page):
+    page.set_content('<footer><label>Preferred language<select><option>English (US)</option><option>Español (MX)</option>'
+                     '<option>Français (FR)</option></select></label></footer>')
+    assert [f.label for f in forms.read_page(page).fields] == ['Preferred language']
+
+
+def test_footer_application_control_with_non_language_options_stays_a_field(page):
+    page.set_content('<footer><label>Office<select><option>Phoenix</option><option>Austin</option><option>Remote</option></select></label></footer>')
+    assert [f.label for f in forms.read_page(page).fields] == ['Office']
+
+
+def test_real_application_form_beside_a_footer_locale_select_keeps_only_the_real_fields(page):
+    page.set_content('<form><label>First name<input required></label><button>Submit Application</button></form>'
+                     '<footer>' + locale_select() + '</footer>')
+    assert [f.label for f in forms.read_page(page).fields] == ['First name']
+
+
+def test_genuine_one_field_application_never_has_its_final_apply_clicked(page):
+    page.set_content('<form onsubmit="window.sent=1;return false"><label>Preferred office<select required><option>A</option>'
+                     '<option>B</option></select></label><button>Apply</button></form><footer>' + locale_select() + '</footer>')
+    view = forms.read_page(page)
+    assert [f.label for f in view.fields] == ['Preferred office']
+    assert forms.click_open_application(page, view, apply.START[2]) is None
+    assert page.evaluate('window.sent') is None
+
+
+def test_page_wide_form_owning_a_footer_locale_select_keeps_it_as_a_field(page):
+    # Previously asserted the select was dropped under the dropped consent shortcut. A form owner is application scope and is
+    # preserved by design; an unowned footer locale picker (above) is the case being excluded.
+    page.set_content('<form id=aspnetForm><h1>Software Engineer II</h1><label>First name<input required></label><button>Submit Application</button>'
+                     '<footer>' + locale_select() + '</footer></form>')
+    assert [f.label for f in forms.read_page(page).fields] == ['First name', 'Select region'] or sorted(f.label for f in forms.read_page(page).fields) == ['First name', 'Select region']
+
+
+# --- consent controls are never hidden merely because of a class/id containing "consent" --------------------------------
+CONSENT_FORMS = [
+    '<form><div class="consent"><label><input type=checkbox required> I consent to Example processing my data</label></div>'
+    '<label>First name<input required></label><button>Submit Application</button></form>',
+    '<form><div id="gdpr-consent"><div role=checkbox aria-required=true aria-checked=false tabindex=0>I consent to the privacy notice</div></div>'
+    '<label>First name<input required></label><button>Submit Application</button></form>',
+    '<form><fieldset class="privacy-consent"><legend>Privacy notice *</legend><label><input type=checkbox> I have read the notice</label></fieldset>'
+    '<label>First name<input required></label><button>Submit Application</button></form>',
+]
+
+
+@pytest.mark.parametrize('html', CONSENT_FORMS)
+def test_a_consent_acknowledgement_inside_the_application_form_stays_a_field(page, html):
+    page.set_content(html)
+    fields = forms.read_page(page).fields
+    assert any(f.kind in ('checkbox', 'radio', 'checkboxes') for f in fields) or any(
+        'consent' in (f.label or '').lower() or 'notice' in (f.label or '').lower() for f in fields)
+
+
+@pytest.mark.parametrize('wrapper', ['<div id="consent-manager">%s</div>', '<div class="cookie-consent-wrap">%s</div>',
+                                     '<div role=dialog aria-label="Privacy preferences">%s</div>'])
+def test_consent_named_wrapper_around_a_select_is_not_hidden_by_name(page, wrapper):
+    page.set_content(wrapper % locale_select(['Choose', 'EU', 'US']))
+    assert any(f.kind == 'select' for f in forms.read_page(page).fields)
+
+
+def test_required_select_in_a_consent_wrapper_stays_a_field(page):
+    page.set_content('<form><div class="cookie-consent-wrap"><label>Region<select required><option>EU</option><option>US</option></select></label></div>'
+                     '<button>Submit Application</button></form>')
+    assert [f.label for f in forms.read_page(page).fields] == ['Region']

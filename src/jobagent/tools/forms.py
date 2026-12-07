@@ -436,7 +436,12 @@ FIELDS_JS = r"""(start) => {
     const own=field && field.querySelector(':scope > label, :scope > legend, :scope > fieldset > legend, label');
     if(own && (star(caption(own)) || star(getComputedStyle(own,'::after').content.replace(/["']/g,''))))return true;
     const box=e.closest('[data-field-path],[data-field-entry-id],fieldset,[class*=fieldEntry i]') || e.parentElement;
-    const labels=[...(e.labels||[]),...(box ? box.querySelectorAll('legend,label') : [])];
+    // A caption that belongs to an OPTION (a label wrapping/for another radio or checkbox, or inside a role=radio/option host)
+    // is that option's text: its star ("Other*") says nothing about whether the whole group is required.
+    const optionCaption=l=>!l.contains(e) && !(e.labels && [...e.labels].includes(l)) &&
+      (!!l.closest('[role=radio],[role=checkbox],[role=option]') || !!l.querySelector('input[type=radio],input[type=checkbox],[role=radio],[role=checkbox]') ||
+       !!(l.control && /^(?:radio|checkbox)$/.test(l.control.type) && l.control!==e));
+    const labels=[...(e.labels||[]),...(box ? [...box.querySelectorAll('legend,label')].filter(l=>!optionCaption(l)) : [])];
     return labels.some(l=>{
       const target=l.htmlFor && l.getRootNode().getElementById(l.htmlFor);
       const bare=s=>clean(s).replace(/[*✱∗＊⁎]\s*$/,'').trim();
@@ -448,6 +453,52 @@ FIELDS_JS = r"""(start) => {
       }
       return false;
     });
+  };
+  // A custom radio/checkbox group can carry its required marker on the GROUP (a marker element beside the question title,
+  // not on the inputs or the text of an option). Only a marker inside the group's own single-question block counts: the
+  // block must hold nothing but this group's controls, the marker must not sit in an option's label, and a group
+  // titled optional never reads as required.
+  const groupRequired = (boxes, q) => {
+    if (!boxes.length) return false;
+    // EXPLICIT metadata is the page's own statement and outranks every caption heuristic below (and an "(optional)" title):
+    // a member (or the native input it wraps) marked required / aria-required=true, or the group element itself. Workable's
+    // DIV[role=radio][aria-required] > INPUT[aria-hidden][required] carries it with no visible star at all. Only this group's
+    // own members and its own radiogroup/fieldset are read, never a neighbouring question's markers.
+    const flagged = x => !!x && (x.required === true || x.getAttribute?.('aria-required') === 'true');
+    const nativeOf = b => b.matches?.('input,select,textarea') ? [] : [...b.querySelectorAll('input[type=radio],input[type=checkbox]')];
+    if ([...boxes].some(b => flagged(b) || nativeOf(b).some(flagged))) return true;
+    if (flagged(boxes[0].closest('[role=radiogroup],fieldset'))) return true;
+    if (/\(\s*optional\s*\)|\boptional\s*$/i.test(q || '')) return false;
+    const first = boxes[0];
+    const own = new Set(boxes);
+    let block = first.closest('fieldset,[role=radiogroup],[role=group],[data-field-path],[data-field-entry-id],.application-question');
+    if (!block) {
+      // No semantic wrapper (a styled YES/NO toggle pair): the largest ancestor that holds this group's controls and no other question's.
+      const foreign = e => [...e.querySelectorAll('input:not([type=hidden]),select,textarea,[role=combobox]')].some(x => !own.has(x));
+      let a = first.parentElement;
+      while (a && a.parentElement && !['BODY','HTML','FORM','MAIN'].includes(a.parentElement.tagName) && !foreign(a.parentElement)) a = a.parentElement;
+      block = a;
+    }
+    if (!block) return false;
+    const marker = /^(?:required|is-required|asterisk|required-?(?:mark|marker|indicator|star|label)|[\w-]*__required)$/i;
+    // the group's own block, then (for a bare radiogroup whose title sits beside it) its parent, while that holds only this group
+    for (const scope of [block, block.matches('[role=radiogroup],[role=group]') ? block.parentElement : null]) {
+      if (!scope) continue;
+      if ([...scope.querySelectorAll('input:not([type=hidden]),select,textarea,[role=combobox]')].some(x => !own.has(x))) continue;
+      if (scope.querySelectorAll('[role=radiogroup]').length > 1) continue;
+      for (const m of scope.querySelectorAll('abbr[title],span,i,sup,strong,em,div,[aria-label],[data-required]')) {
+        const label = m.closest('label');
+        if (label && label.querySelector('input')) continue;                              // an option's own caption
+        if ([...boxes].some(b => b.contains && b.contains(m))) continue;                  // inside a custom option
+        if (m.querySelector('input,select,textarea,label,legend,[role=radio]')) continue; // a container, not a marker
+        const text = clean(m.textContent || '');
+        const tagged = m.getAttribute('data-required') === 'true' || /^required$/i.test(m.getAttribute('title') || '') ||
+          /^required$/i.test(m.getAttribute('aria-label') || '') || [...m.classList].some(t => marker.test(t));
+        if (/^[*✱∗＊⁎]$/.test(text) || /^\(\s*required\s*\)$/i.test(text) || (tagged && (!text || /^required$/i.test(text) || text.length <= 2)))
+          return true;
+      }
+    }
+    return false;
   };
   // Capture identity in the same DOM snapshot as the question and value.
   // Extra per-field browser round trips make remote desktop filling costly.
@@ -553,7 +604,7 @@ FIELDS_JS = r"""(start) => {
     if (!radios.length || descendants.some(e=>e.matches('input[type=radio]')) || !shown(g)) continue;
     const q = byIds(g.getAttribute('aria-labelledby'), g) || clean(g.getAttribute('aria-label')) || question(g);
     const opts = radios.map(e => (__JOBAGENT_ARIA_RADIO_LABEL__)(e,caption));
-    add(g, {kind:'radio',label:q,required:required(g,q),options:opts,
+    add(g, {kind:'radio',label:q,required:required(g,q) || groupRequired(radios,q),options:opts,
       value:opts.filter((o,k) => radios[k].getAttribute('aria-checked') === 'true').join('; ')});
     radios.forEach((e,k) => {e.setAttribute('data-jf',String(n-1));e.setAttribute('data-jf-opt',String(k));});
   }
@@ -579,15 +630,8 @@ FIELDS_JS = r"""(start) => {
     }
     if(ownedRadioImplementation)continue;
     const t = (e.getAttribute('type') || '').toLowerCase();
-    // Site locale menus can navigate away from an embedded application. They
-    // are not the applicant's spoken-language answer. Keep actual form fields.
-    if (e.tagName === 'SELECT' && !e.required && e.getAttribute('aria-required') !== 'true' &&
-        !e.closest('form') && e.closest('footer,nav,[role=contentinfo],[role=navigation],[class*=footer i]')) {
-      const locale = /language|locale/i.test([e.id,e.name,e.getAttribute('aria-label'),e.title].join(' '));
-      const names = new Set(['english','deutsch','español','français','italiano','português','日本語','한국어','中文']);
-      const applicantQuestion = /preferred|proficiency|speak|native|fluent|correspondence|communication/i.test(question(e));
-      if (!applicantQuestion && (locale || [...e.options].filter(o=>names.has(clean(o.text).toLowerCase())).length >= 3)) continue;
-    }
+    // Site locale menus in a footer are excluded structurally by the shared utility() predicate (form_scope.footerLocale),
+    // never by a caption such as "language" alone.
     if (t === 'hidden' || t === 'submit' || t === 'image' || t === 'reset' || e.disabled) continue;
     if (e.getAttribute('aria-disabled') === 'true' || e.closest('.select2-container--disabled')) continue;
     if (e.matches('select.select2-hidden-accessible')) continue;
@@ -695,7 +739,7 @@ FIELDS_JS = r"""(start) => {
         return l || clean(b.getAttribute('aria-label')) || b.value; });
       const q = groupQuestion(e, e.name);
       boxes.forEach((b, k) => b.setAttribute('data-jf-opt', String(k)));
-      add(e, {kind: t === 'radio' ? 'radio' : 'checkboxes', label: q, required: boxes.some(b => b.required) || required(e, q),
+      add(e, {kind: t === 'radio' ? 'radio' : 'checkboxes', label: q, required: boxes.some(b => b.required) || required(e, q) || groupRequired(boxes, q),
               options: opts, value: opts.filter((o, k) => boxes[k].checked).join('; ')});
       boxes.forEach(b => b.setAttribute('data-jf', String(n - 1)));
       continue; }
@@ -1418,6 +1462,30 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s+.]", " ", s.lower())).strip()
 
 
+LONG_REFUSAL = re.compile(
+    r"(?:i )?(?:decline|do not wish|don t wish|do not want|don t want|prefer not|choose not|would rather not) to "
+    r"(?:say|answer|disclose|state|self identify|identify|respond|provide (?:this )?information)"
+    r"(?: (?:for|regarding|about|on|of|my|the|this|your))+ "
+    r"(?P<subject>(?:protected )?veteran|disability|gender identity|gender|race|ethnicity|ethnic origin|sexual orientation)"
+    r"(?: status| identity| information)")
+_FAMILIES = {'veteran': 'veteran', 'protected veteran': 'veteran', 'disability': 'disability', 'gender': 'gender',
+             'gender identity': 'gender', 'race': 'race', 'ethnicity': 'race', 'ethnic origin': 'race',
+             'sexual orientation': 'orientation'}
+
+
+def _label_families(label: str) -> set[str]:
+    text = _norm(label or '')
+    return {fam for word, fam in _FAMILIES.items() if re.search(rf'\b{word}\b', text)}
+
+
+def refusal_matches_question(option: str, label: str) -> bool:
+    """A long refusal that NAMES a subject belongs only to a question about that subject. Wordings without a subject
+    ("Decline", "Prefer not to say") and questions with no recognisable subject are unaffected."""
+    m = LONG_REFUSAL.fullmatch(_norm(option.strip().rstrip('.')).rstrip('.').strip())
+    wanted = _label_families(label)
+    return not (m and wanted) or _FAMILIES[m['subject']] in wanted
+
+
 def is_disclosure_refusal(value: str) -> bool:
     """Recognize explicit nondisclosure, including neutral country captions.
 
@@ -1426,7 +1494,12 @@ def is_disclosure_refusal(value: str) -> bool:
     """
     value = value.strip().rstrip('.').strip()
     value = re.sub(r'\s*\((?:United States(?: of America)?|U\.?S\.?(?:A\.?)?|Canada|United Kingdom|UK|Australia|New Zealand)\)\s*$', '', value, flags=re.I)
-    return _norm(value).rstrip('.').strip() in {
+    normal = _norm(value).rstrip('.').strip()
+    # A long form wording: a refusal stem plus ONLY the question's own subject ("I decline to self-identify for protected
+    # veteran status"). Full match: any added statement of the trait, a contrast or another clause never qualifies.
+    if LONG_REFUSAL.fullmatch(normal):
+        return True
+    return normal in {
         'prefer not to say', 'prefer not to answer', 'prefer not to disclose',
         'i prefer not to say', 'i prefer not to answer', 'i prefer not to disclose',
         'decline', 'decline to state', 'i decline to state',
@@ -1445,11 +1518,13 @@ def is_disclosure_refusal(value: str) -> bool:
     }
 
 
-def disclosure_refusal_option(answer: str, options: list[str]) -> str | None:
-    """Return an offered refusal wording, with an exact wording preferred."""
+def disclosure_refusal_option(answer: str, options: list[str], label: str = '') -> str | None:
+    """Return an offered refusal wording, with an exact wording preferred. When the question's `label` is given, a long
+    wording naming a different subject (a gender refusal on a veteran question) is not offered; callers that pass no label
+    keep the unbound behaviour."""
     if not is_disclosure_refusal(answer):
         return None
-    hits = [o for o in options if is_disclosure_refusal(o)]
+    hits = [o for o in options if is_disclosure_refusal(o) and refusal_matches_question(o, label)]
     return next((o for o in hits if _norm(o) == _norm(answer)), hits[0] if hits else None)
 
 
@@ -2596,6 +2671,16 @@ def checkbox_boxes(view: PageView) -> dict:
     return found
 
 
+_CONTROL_CHARS = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
+
+
+def unexpected_controls(text) -> list[str]:
+    """Code points (as U+XXXX) of control characters in `text`; ordinary tab, line feed and carriage return are allowed."""
+    if not isinstance(text, str):
+        return []
+    return sorted({f'U+{ord(c):04X}' for c in _CONTROL_CHARS.findall(text)})
+
+
 def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[str, str], tie_break=None,
                strict: bool = False, close: bool = False, before_upload=None, upload_confirmation=None, alternatives=(),
                option_resolver=None, prepare_upload=None) -> str:
@@ -2608,6 +2693,10 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
     from jobagent.tools import challenge
     if f.kind == 'checkbox' and answer is None:
         raise FillError('checkbox left untouched: no answer was given')
+    if bad := unexpected_controls(answer):
+        # A control character (e.g. U+0019 where a right quote U+2019 was meant) is a corrupted answer; an exact
+        # read-back of what was typed must never certify it, so nothing is typed.
+        raise FillError(f'answer contains unexpected control character(s) {bad}; nothing was typed')
     if challenge.guard(page):
         view = read_page(page)
         matches = [g for g in view.fields if g.label == f.label and g.kind == f.kind]
