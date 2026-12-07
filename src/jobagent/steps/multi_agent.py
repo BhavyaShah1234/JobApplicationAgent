@@ -29,7 +29,7 @@ from typing import Annotated, Literal, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field, create_model, model_validator
 
 from jobagent import llm
 from jobagent.clock import with_today
@@ -76,7 +76,25 @@ class CompactFillBullet(T.FillBullet):
     """
     text: str = Field(max_length=T.BULLET_MAX,
                       description=f'Complete sentence ending in a period, past tense; aim for {T.BULLET_TARGET} characters including spaces, never over {T.BULLET_MAX}')
-    duties: list[Annotated[int, Field(strict=True, ge=0)]] = Field(min_length=1,max_length=T.ITEMS_PER_BULLET)
+    duties: list[Annotated[int, Field(strict=True, ge=0)]] = Field(max_length=T.ITEMS_PER_BULLET,
+        description='JD item IDs this NEW bullet covers (1-3); [] only for a bullet that reuses a template original')
+
+
+def _new_bullet_needs_duty(model, name):
+    """Add the one rule a per-field minimum cannot express: `duties` may be empty only for a reused original.
+
+    `original` is checked with `is None`, so original index 0 counts as a reuse. Whether a tagged original really IS the template
+    bullet is not decided here: `T.normalize_originals` strips the tag from changed or foreign text at merge, which turns it into a
+    new bullet that covers nothing, and `T.fill_checks` then counts only `original is None` bullets as coverage.
+    """
+    @model_validator(mode='after')
+    def new_bullet_needs_duty(self):
+        """Require a duty reference for generated text while allowing tagged template reuse."""
+        if self.original is None and not self.duties:
+            raise ValueError(f'A NEW bullet (`original` null) needs 1-{T.ITEMS_PER_BULLET} JD item IDs in `duties`; only a bullet '
+                             'that reuses a template original (set `original` to its index, 0 included) may use [].')
+        return self
+    return create_model(name, __base__=model, __validators__={'new_bullet_needs_duty': new_bullet_needs_duty})
 
 
 def _posting_bullet_schema(base, jd, name):
@@ -96,6 +114,10 @@ def _posting_bullet_schema(base, jd, name):
         return create_model(name, __base__=base, duties=(list[int], Field(default_factory=list, max_length=0,
             description='No numbered duties were supplied; use an empty list, never invent an index')))
     index=Annotated[int,Field(strict=True,ge=0,lt=count)]
+    if 'original' in base.model_fields:          # draft bullets: [] is for a reused original; a patch fix has no original, so keeps min 1
+        return _new_bullet_needs_duty(create_model(name,__base__=base,duties=(list[index],Field(
+            max_length=T.ITEMS_PER_BULLET,
+            description=f'JD item IDs only: 0 through {count-1}; not role or original-bullet indices. [] only for a reused original'))),name)
     return create_model(name,__base__=base,duties=(list[index],Field(
         min_length=1,max_length=T.ITEMS_PER_BULLET,
         description=f'JD item IDs only: 0 through {count-1}; not role or original-bullet indices')))
@@ -114,6 +136,7 @@ def experience_schema(r: T.Resume, *, compact: bool = False, jd=None) -> type[Ba
     """
     bullet_type = CompactFillBullet if compact else T.FillBullet
     if compact and jd is not None:bullet_type=_posting_bullet_schema(bullet_type,jd,'PostingDraftBullet')
+    elif compact:bullet_type=_new_bullet_needs_duty(bullet_type,'CompactFillBullet')    # no posting context: keep the new-bullet minimum
     fields = {f"role_{i}": (list[bullet_type], Field(min_length=T.MIN_BULLETS, max_length=T.MAX_BULLETS,
                                                       description=f"Use {T.MIN_BULLETS}-{T.MAX_BULLETS} bullets for {role.title} at {role.company}; do not omit this role"))
               for i, role in enumerate(r.roles)}
@@ -128,7 +151,7 @@ class SkillsOut(BaseModel):
 
 class SummaryOut(BaseModel):
     """The summary agent's answer: the Summary as plain text, within the length limits."""
-    summary: str = Field(max_length=T.SUMMARY_MAX, description=f"Plain text, 2-3 complete sentences, at most {T.SUMMARY_TARGET} characters")
+    summary: str = Field(max_length=T.SUMMARY_MAX, description=f"Plain text, 2-3 complete sentences (never more than 3), aim for at most {T.SUMMARY_TARGET} characters; hard maximum {T.SUMMARY_MAX}")
 
 
 class IncrementalSummaryOut(SummaryOut):
@@ -390,6 +413,10 @@ uptime or reliability) is an error unless it openly describes a trade-off, a tes
 Return an empty list if the resume is sound."""
 REVIEW_PROMPT += "\nFor the Projects section: " + P.SOURCE_POLICY
 REVIEW_PROMPT += "\nProduct attribution policy: " + T.PRODUCT_ATTRIBUTION_POLICY
+REVIEW_PROMPT += ("\nA bullet that already states what changed (even without an amount, baseline or measurement) is complete: a missing number "
+                 "is at most a suggestion, never an error, because the owner policy makes numbers optional and forbids inventing them. "
+                 "A Summary sentence of interest, enthusiasm or commitment to the company's mission or values is aspiration, not a claim of "
+                 "employment or affiliation; only a stated factual claim about the candidate can be an error.")
 REVIEW_PROMPT += ("\nOwner-template role titles, employers and dates are immutable inputs. "
                  "Concurrent or overlapping source roles alone are not a generated-content contradiction. "
                  "Do not ask the writer to change those headers or repeat them inside bullets. "
@@ -648,6 +675,16 @@ def _run_agent(ctx: dict, agent: str, f: T.Filled | None, tasks: list[str], last
                                          'findings with an actual correction; preserve supported facts and remove '
                                          'unsupported claims rather than repeating them.')
                 guards['validator']=changed_summary
+            if agent == 'summary':
+                inner_guard = guards.get('validator')
+
+                def summary_guard(draft):
+                    """Correct a four-sentence or over-length Summary inside the bounded call, not in a later whole-resume round."""
+                    if shape_error := summary_shape_issue(draft.summary):
+                        raise ValueError(shape_error)
+                    if inner_guard is not None:
+                        inner_guard(draft)
+                guards['validator'] = summary_guard
             out = _invoke(ctx, agent, model, schema, _section_messages(ctx, agent, f, tasks, last), log=log,**guards,
                           **({'first':'json_mode'} if agent=='experience' or
                              (ctx.get('incremental') and agent=='summary') else {}))
@@ -1294,18 +1331,49 @@ def _write_json(path: Path, data: dict) -> None:
 SUMMARY_MAX = T.SUMMARY_MAX          # one definition (tools/tailor.py) for the schema, the prompts and this check (F18)
 
 
+# A period after these ends no sentence: "e.g. Kafka", "vs. batch", "U.S. customers". Company suffixes (Inc., Co.) are left out
+# because they can end a sentence, so a real extra sentence is never hidden by an ambiguous abbreviation.
+_NON_TERMINAL_ABBREVIATIONS = frozenset({"sr", "jr", "dr", "mr", "ms", "mrs", "vs", "e.g", "i.e", "u.s", "u.k", "approx"})
+
+
+def summary_sentences(summary: str) -> list[str]:
+    """The Summary's sentences, without counting an opening seniority abbreviation or a mid-sentence abbreviation as one."""
+    import re
+    # An opening seniority abbreviation belongs to the target title, rather than forming a one-word sentence of its own.
+    counted = re.sub(r"^(\s*(?:Sr|Jr))\.(?=\s+\w)", r"\1", summary, flags=re.I)
+    sentences: list[str] = []
+    for part in (x for x in re.split(r"(?<=[.!?])\s+", counted.strip()) if x):
+        abbreviation = sentences[-1].split()[-1][:-1].lower() if sentences and sentences[-1].endswith(".") else ''
+        # Country abbreviations can also end real sentences. Join a lowercase
+        # continuation ("U.S. customers"), never hide "U.S. Built ...".
+        if abbreviation in _NON_TERMINAL_ABBREVIATIONS and (abbreviation not in {'u.s', 'u.k'} or part[0].islower()):
+            sentences[-1] += " " + part
+        else:
+            sentences.append(part)
+    return sentences
+
+
+def summary_shape_issue(summary: str) -> str | None:
+    """The Summary's hard shape rule: at most 3 sentences and never over SUMMARY_MAX characters (SUMMARY_TARGET is only the aim).
+
+    Names the limit that was actually broken, so a 450-character four-sentence draft is not told its length is the problem."""
+    sentences = summary_sentences(summary)
+    broken = ([f"{len(sentences)} sentences (write 2-3)"] if len(sentences) > 3 else []) + (
+        [f"{len(summary)} characters (never over {SUMMARY_MAX}; aim for {T.SUMMARY_TARGET})"] if len(summary) > SUMMARY_MAX else [])
+    if not broken:
+        return None
+    return (f"The Summary is {len(summary)} characters / {len(sentences)} sentences: rewrite it in 2-3 "
+            f"sentences, at most {T.SUMMARY_TARGET} characters (never over {SUMMARY_MAX}). Broken limit: {' and '.join(broken)}. "
+            "Condense by merging clauses and keeping the most job-relevant supported facts; end on a complete sentence.")
+
+
 def summary_issues(summary: str, overflow: bool) -> list[str]:
     """The Summary's own rules: short (it shares the page), 2-3 sentences, no claims beyond the candidate's declared
     facts (years above the declared total, internships), no copied qualification list."""
     import re
     out = []
-    # An opening seniority abbreviation belongs to the target title, rather
-    # than forming a one-word sentence of its own. Keep the printed text.
-    counted = re.sub(r"^(\s*(?:Sr|Jr))\.(?=\s+\w)", r"\1", summary, flags=re.I)
-    sentences = [x for x in re.split(r"(?<=[.!?])\s+", counted.strip()) if x]
-    if len(summary) > SUMMARY_MAX or len(sentences) > 3:
-        out.append(f"The Summary is {len(summary)} characters / {len(sentences)} sentences: rewrite it in 2-3 "
-                   f"sentences, at most {T.SUMMARY_TARGET} characters (never over {SUMMARY_MAX}).")
+    if shape := summary_shape_issue(summary):
+        out.append(shape)
     elif overflow and len(summary) > T.SUMMARY_TIGHT + 30:
         out.append(f"The page overflows: shorten the Summary to at most {T.SUMMARY_TIGHT} characters.")
     years = T.declared_claims().get("years_experience")

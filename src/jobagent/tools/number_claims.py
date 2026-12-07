@@ -55,6 +55,12 @@ COMPACT_TIME = re.compile(rf"(?<![\w.$])({_NUM})(s|secs?|mins?|hrs?|h|(?-i:w)|wk
 COMPACT_SIZE = re.compile(rf"(?<![\w.$])({_NUM})(GB|TB|MB|PB)\b", re.I)
 _DECADE_BEFORE = re.compile(r"(?i)(?:\b(?:the|early|late|mid)\s+|['\u2019])$")
 _VERSIONED_BEFORE = re.compile(r"(?i)(?:version|v|python|java|node|react|angular|vue|spring|django|ios|android|ubuntu|windows|iso|iec|wcag|soc|section|rfc|top|tls|http|ipv|cuda|c\+\+|ros|gpt|llama)[ /-]*$")
+# A worded magnitude of counted things: "millions of events per day", "thousands of requests". It is as much a claimed quantity as "2M events".
+# Only counted nouns qualify, so "millions of people worldwide" (a company's audience) and "dozens of ideas" are not figures.
+WORDED_SCALE = re.compile(
+    rf"(?<![\w.$])(?P<scale>tens of thousands|hundreds of thousands|hundreds of millions|millions|billions|thousands|hundreds|dozens)\s+of\s+"
+    rf"(?P<modifiers>(?:(?!(?:{_COUNTED}){_COUNT_END}){_COUNT_MODIFIER}\s+){{0,2}})(?P<nouns>(?:{_COUNTED}){_COUNT_END}(?:\s+(?:{_COUNTED}){_COUNT_END})*)"
+    rf"(?:(?:\s*/\s*|\s+per\s+|\s+(?:a|an|each)\s+)(?P<rate>day|hour|minute|second|week|month|sprint|release)s?\b|\s+(?P<frequency>daily|hourly|weekly|monthly|yearly|annually)\b)?", re.I)
 QUANTITY = re.compile(
     rf"(?<![\w.$])(?P<number>{_NUM}\s?[kKmMbB]?\+?(?:\s(?:hundred|thousand|million))?|(?:{'|'.join(sorted(set(_ONES[1:] + _TENS), key=len, reverse=True))})(?:[- ](?:{'|'.join(_ONES[:9])}))?(?:\s(?:hundred|thousand|million))?)"
     rf"\s+(?P<modifiers>(?:(?!(?:{_COUNTED}){_COUNT_END}){_COUNT_MODIFIER}\s+){{0,2}})(?P<nouns>(?:{_COUNTED}){_COUNT_END}(?:\s+(?:{_COUNTED}){_COUNT_END})*)"
@@ -161,6 +167,10 @@ def _quantity_matches(text: str):
         if _VERSIONED_BEFORE.search(text[max(0, m.start() - 14):m.start()]):
             continue
         yield m.start(), m.end(), m[1].replace(',', '') + _stem(m[2]), m[0]
+    for m in WORDED_SCALE.finditer(text or ""):
+        noun = m['nouns'].lower().split()[-1]
+        basis = _quantity_basis(noun, m['modifiers'], m['rate'], m['frequency'])
+        yield m.start(), m.end(), m['scale'].lower().replace(' ', '') + _stem(noun) + basis, m.group(0).strip()
     for m in ZERO_OUTCOME.finditer(text or ""):
         if _NONZERO_BEFORE.search(text[max(0, m.start() - 12):m.start()]):
             continue

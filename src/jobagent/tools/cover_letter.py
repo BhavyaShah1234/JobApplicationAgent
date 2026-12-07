@@ -27,6 +27,18 @@ from jobagent.tools import bundle, target_claims
 SLOTS = ("<<RECIPIENT>>", "<<SUBJECT>>", "<<SALUTATION>>", "<<BODY>>", "<<CLOSING>>")
 # Words TOOLISH matches that aren't technologies (letter boilerplate, degrees, places).
 _NOT_TOOLS = {"I", "MS", "BS", "USA", "US", "MI", "OH", "IL", "AZ", "CA", "NY", "TX", "AI", "ML", "RE"}
+# A closed set of plain descriptor suffixes: "AI-driven" restates "AI" (grounded in the sources) and adds no new technology,
+# credential or figure. Anything else after the hyphen ("AWS-certified") or an ungrounded base ("Kubernetes-native" when no
+# source names Kubernetes) still goes through the normal unknown-name check.
+_DESCRIPTOR_SUFFIXES = frozenset({"driven", "powered", "based", "enabled", "native", "first", "centric", "focused",
+                                  "assisted", "augmented"})
+
+
+def _grounded_descriptor(name: str, low: str) -> bool:
+    """True for BASE-suffix compounds whose BASE appears as a whole word in the sources and whose suffix is a plain descriptor."""
+    base, sep, suffix = name.partition("-")
+    return bool(sep) and suffix.lower() in _DESCRIPTOR_SUFFIXES and bool(base) and \
+        re.search(rf"(?<![a-z0-9]){re.escape(base.lower())}(?![a-z0-9])", low) is not None
 
 
 def template_path() -> Path:
@@ -202,7 +214,7 @@ def consistency(letter: Letter, resume: str, jd: JobDescription, company_md: str
         issues += [f'paragraph {k}: {why}' for why in target_claims.letter_issues(p.text, jd, to_plain(owner_source))]
         tool_text = NC.without_quantity_magnitude_suffixes(p.text)
         for name in sorted((set(TOOLISH.findall(tool_text)) | proper_nouns(tool_text)) - _NOT_TOOLS):
-            if name.lower() not in low:
+            if name.lower() not in low and not _grounded_descriptor(name, low):
                 issues.append(f"paragraph {k}: {name!r} is not in the resume, posting or company profile")
         if dashes := len(DASH.findall(p.text)):
             issues.append(f"paragraph {k}: {dashes} dash(es) used as punctuation; rewrite with commas, semicolons, "

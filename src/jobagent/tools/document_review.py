@@ -106,6 +106,53 @@ def draft_estimate_inventory(finding, filled):
     return matches
 
 
+# Only these closed, preference-only requests can bypass adjudication. Compound or unfamiliar complaints stay errors.
+_PURE_AMOUNT_REQUEST = re.compile(
+    r"(?i)(?:(?:the bullet|it) )?does not specify the amount(?: of the cut| by which (?:iteration|processing|deployment|onboarding|review|response) time was (?:cut|reduced))?[.!]?"
+    r"|it lacks a measurable outcome: fails to quantify the improvement or give a baseline[.!]?")
+# a complaint that also alleges any of these is a real defect and keeps its severity
+_HARD = re.compile(
+    r"(?i)\b(?:contradict\w*|invent\w*|fabricat\w*|false|wrong|incorrect|worse|duration|dates?|months?|years?|"
+    r"employer|employed|employment|degree|credential|certif\w*|clearance|citizen\w*|proprietary|own (?:product|team)|"
+    r"internal|owns?|ownership|implemented|repository|unsupported (?:feature|claim))\b")
+
+
+def _norm_quote(text):
+    """Whitespace- and case-insensitive form of a quoted claim."""
+    return ' '.join(str(text or '').casefold().split())
+
+
+def _bound_bullets(filled, quote):
+    """The generated bullets whose WHOLE text equals the quote."""
+    return [b.text for role in getattr(filled, 'roles', []) for b in role.bullets if _norm_quote(b.text) == _norm_quote(quote)]
+
+
+def demote_preferences(findings, filled):
+    """Turn one preference into a suggestion, only when the exact artifact proves it: a request for an amount on a bullet that already
+    states its result.
+
+    Args:
+        findings: The first reader's findings.
+        filled: The exact visible version they judge.
+
+    Returns:
+        The same findings, in order. An Experience error becomes a suggestion (text unchanged) only when its complaint asks for an amount
+        and its quote is, in full and exactly once, a generated bullet that states a result. A finding that also alleges a contradiction,
+        invention, wrong direction, date/duration, employer, credential, ownership or source conflict, a quote that is not found, partial,
+        duplicated or in another section stays an error. Summary findings are never changed here: a mission or enthusiasm sentence
+        is handled by the reviewer instructions and the independent adjudication, because a sentence can mix aspiration with a factual
+        affiliation claim that no word list reliably separates.
+    """
+    out = []
+    for finding in findings:
+        if finding.severity == 'error' and finding.agent == 'experience' and not _HARD.search(finding.issue) and _PURE_AMOUNT_REQUEST.fullmatch(finding.issue.strip()):
+            bound = _bound_bullets(filled, finding.claim_quote or '')
+            if len(bound) == 1 and T.has_result(bound[0]):
+                finding = finding.model_copy(update={'severity': 'suggestion'})
+        out.append(finding)
+    return out
+
+
 def adjudicate(ctx, filled, findings):
     """Keep actual correctness errors without trusting a critic's unsupported assertion.
 
@@ -124,6 +171,7 @@ def adjudicate(ctx, filled, findings):
     from jobagent.steps import multi_agent as M
     from jobagent.tools import metric_direction as MD
     from .incremental_documents import _bound_schema, _review_method, review_model
+    findings = demote_preferences(findings, filled)
     errors = [finding for finding in findings if finding.severity == 'error']
     if not errors:
         return findings
@@ -308,6 +356,8 @@ def adjudicate(ctx, filled, findings):
         'A generated bullet that presents a worse metric as its achievement (increasing latency, response time, error rate, downtime or cost; '
         'reducing throughput, uptime or reliability) is a genuine correctness error: the owner policy permits estimates, never a wrong-direction '
         'result, and a closing period does not change that. code_verified.metric_direction lists such wording found in code. '
+        'A bullet that already states its result without an amount is complete; asking for a number is a stylistic preference to reject, never confirm. '
+        'A Summary sentence of interest, enthusiasm or commitment to the company\'s mission is aspiration, not an affiliation claim: reject it unless it states a factual claim. '
         'A broad accurate skills heading is allowed. Apply the owner policy for duties, impact estimates and '
         'overall/domain tenure. A draft work-impact estimate MAY appear in the printed Experience bullet when it '
         'is ALSO listed in that same bullet\'s draft_impact_estimates metadata. Metadata is the review trail, '

@@ -1272,6 +1272,8 @@ def quality(r: Resume, jd: JobDescription, f: Filled) -> list[str]:
                 from jobagent.tools import role_duration
                 own_dates = getattr(r.roles[e.role], 'dates', '') if 0 <= e.role < len(r.roles) else ''
                 out += [f'{where} {why}' for why in role_duration.contradictions(b.text, own_dates)]
+                from jobagent.tools import bullet_tense
+                out += [f'{where} {why}' for why in bullet_tense.contradictions(b.text, own_dates)]
                 for why in MD.contradictions(b.text):
                     out.append(f"{where} has a metric-direction contradiction: {why}. Rewrite the bullet so the result moves the right way "
                                "(an estimate is not an excuse); do not just swap one word")
