@@ -18,7 +18,52 @@ are recorded below.
 Multi-container, Multi-phase and Hybrid are **not released or accepted for production**.
 Do not infer readiness from the diagram or planned flags below.
 
-### Latest checkpoint: 6 December UTC / 5 December Phoenix
+### Latest checkpoint: 7 December 2026 (Phoenix)
+
+The machine restarted after the owner-requested shutdown. No benchmark actor was
+automatically resumed; old process identities and the interrupted Single clock
+are historical, not an active or uninterrupted run. Production is unchanged.
+
+| Original `f710bbe` arm | Saved outcomes | Qualification |
+| --- | --- | --- |
+| Hybrid | 10 document pairs; 8 mechanical reviews, 2 filling blocks | Three reviewed forms have known privacy/text defects; not a clean quality pass. Formal makespan 3,653.52 s includes native recovery and assistance. |
+| Multi-container | 7 mechanical reviews, 3 failed attempts | Ordinary HITL supervision lapsed, including two 1,800-second question timeouts. Invalid for a fair speed comparison; retain all waits and failures. |
+| Multi-phase | 8 document pairs, 2 document failures; 6 reviews, 2 filling blocks | Observed partial outcomes, not proof that the mode reliably fills every application. |
+| Actual legacy Single | 2 reviews; third opening interrupted during documents; 7 queued | Owner shutdown interrupted the trial. No complete-arm timing or fair four-mode ratio. |
+
+A mechanical review is not a correctness or factual-ownership certification.
+Earlier West Pharmaceutical document approval does not approve the new benchmark
+claims. No application was submitted, and old uncertainty/account holds remain.
+
+Corrections are committed separately: `7f73438` for form reading/nondisclosure
+and `8f02653` for document validation. Actual public DOM captures reproduce
+Samsara's footer locale selector and Workable's required radio metadata;
+regressions fail on the old reader. The candidate keeps form-owned/applicant
+language questions, detects explicit required state, matches long nondisclosure
+options to their question, and refuses damaged control characters before typing.
+Letter recovery is limited to the current source letter and preserves word
+boundaries. Conditional duty references now agree with the writer's reuse rule;
+summary shape is checked inside the bounded request, and grounded generic
+descriptors avoid the observed false rejection. Substantive critic findings and
+unknown qualifications are not silently demoted.
+
+The final affected source gate passes **512 tests in 107.89 s** (113.67 s wall),
+including the documentation audit. The preceding source-mounted complete fast tier had **5,372
+passes / 1 failure** in 215.47 s: a new nested validator lacked a docstring. That
+docstring is corrected without changing the audit baseline; the failed proof is
+retained. The clean full Dockerfile build subsequently succeeded in **201.37 s**.
+That installed image passes **5,373 fast tests in 204.87 s** (233.23 s container
+wall; 3,921 browser/simulation cases deselected), plus **512 affected tests in
+114.02 s** (120.41 s wall). No application source or tests were overlaid;
+all **209 runtime / 728 source-test files** match, and frozen auxiliary fixtures
+remained unchanged. The separately installed native release matches all 209
+runtime files as well. Fresh native control proofs, live regressions and a valid
+completed comparison still precede acceptance. The full browser/simulation
+release suite and production deployment remain separate. These fixes have no
+measured application-performance benefit yet.
+Private evidence: `outputs/verification/queue-hierarchy-20261205/restart-validation-20261207/`.
+
+### Earlier checkpoint: 6 December UTC / 5 December Phoenix
 
 This checkpoint supersedes older pending statements in the chronological record
 below. The renewed private Voyager key works; production credentials are unchanged.
