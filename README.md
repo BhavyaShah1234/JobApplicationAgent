@@ -45,13 +45,29 @@ retained for audit; rejected observations are not thousands of queued applicatio
 DoorDash discovery remains blocked and Pure Storage resolution exhausted its
 budget; neither company is marked as a completed catalog.
 
-**Current private candidate — 7 December 2026:** `8f02653` was built through the
-committed Dockerfile and passes **5,373 installed fast tests** (204.87 s; 3,921
-browser/simulation cases deselected) and **512 installed affected tests**,
-including browser regressions. No source/test overlays: 209 runtime and 728 total
-source/test files match; the native installation also matches all 209 runtime
-files. Fresh native control proofs and live regressions remain in progress;
-production has not been replaced. The original ten-opening comparison has
+**Current private candidate — 7 December 2026 (Phoenix):** `3414ac2` was built
+through the committed Dockerfile and passes **5,431 installed fast tests**
+(198.61 s; 3,921 browser/simulation cases deselected). All 209 runtime and 730
+source/test files match, with no source/test overlays; the native installation
+also matches all 209 runtime files. Its predecessor `8f02653` passed 512 installed
+affected tests, including browser regressions. Fresh native control proofs pass
+41 and 18 checks; their 25 control files are unchanged in `3414ac2`, so that is
+explicitly reused evidence, not another fresh control run.
+
+Live document checks remain in progress. Zoox generated a one-page resume and
+letter in 391 s and passed manual PDF review with style/metric advisories. An
+earlier Quantic draft was rejected despite native VALID: it changed the source's
+“300% faster” into an impossible “300% reduction” in computation time. `3414ac2`
+adds a duration-claim guard; the unchanged bad packet now fails quality checks,
+while the Zoox packet remains clear of that defect. Corrected Quantic generation completed in 861.63 s with passing native checks
+and final manual PDF inspection; the new B-Star duration defect is absent. The
+extra repair time is retained and is not a speed improvement. Unsubmitted form regressions on the installed `3414ac2` image (8 December UTC) then
+reached the review screen with required fields read back for Quantic, Samsara, both
+Coram postings and Multi Media (a first Samsara attempt failed on a test-harness
+profile-copy defect, retained). These were run by Claude during the Codex credit
+handoff and await independent Codex validation. No application was submitted.
+New claims and estimates have not received owner approval. Production has not
+been replaced. The original ten-opening comparison has
 partial/failed outcomes and an owner-interrupted Single arm, so it does not yet
 support a completed fair four-mode speed comparison. See the
 [latest checkpoint and retained failures](docs/steps/31-async-execution.md).

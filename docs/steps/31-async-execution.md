@@ -57,8 +57,37 @@ wall; 3,921 browser/simulation cases deselected), plus **512 affected tests in
 114.02 s** (120.41 s wall). No application source or tests were overlaid;
 all **209 runtime / 728 source-test files** match, and frozen auxiliary fixtures
 remained unchanged. The separately installed native release matches all 209
-runtime files as well. Fresh native control proofs, live regressions and a valid
-completed comparison still precede acceptance. The full browser/simulation
+runtime files as well. Subsequent native P1/P2 controls pass **41/41** and
+**18/18** checks, including the real cancellation/publication race window and
+same-run recovery. These use fictional callbacks, not live portals.
+
+The later `3414ac2` candidate adds an impossible-duration-reduction guard. Parent
+review rejected a newly generated Quantic packet that changed the source's
+“300% faster” into a “300%” computation-time reduction, although the earlier
+native validator called it VALID. The unchanged rejected packet now fails the
+actual quality function; valid speedups, percent-of-reference states and
+reductions of at most 100% retain separate tests. The guard covers tested English
+wordings, not every mathematical claim. Its build passes **5,431 installed fast
+tests in 198.61 s** (205.21 s wall), with all **209 runtime / 730 source-test
+files** matching. An independent source gate passes **419 tests**. The 25 native
+control files are unchanged from the P1/P2 proof above; reuse is labelled rather
+than counted as fresh execution. A helper's discarded early test log is disclosed;
+acceptance uses the retained revised proofs and independent parent/installed gates.
+
+Zoox's normal CLI generation completed in **391.41 s**, with one page per PDF
+and independent manual PDF inspection. Its percentage-heavy bullets and project
+wording remain advisories; new claims/estimates are not owner-approved. The first
+Quantic attempt completed in **342.69 s** but is quality-rejected for the duration
+claim. Both attempts retain an unavailable optional model layout review; manual
+review does not become a successful native vision call. Corrected Quantic
+regeneration completed normally in **861.63 s**, with both final PDFs manually
+inspected and the actual current quality checks passing. The impossible-duration
+claim is absent. Eight figures and new work statements remain owner-unconfirmed;
+a tense/style issue and the awkward required phrase fragment remain advisories.
+This retry is slower, not a speed improvement. No form regression is accepted
+from these document-only runs, and no ATS scans or applications were submitted.
+
+Unsubmitted installed-CLI form regressions (normal `jobagent apply --no-submit --documents-from`, private containers, ordinary HITL answered natively with sources logged) reached review with required fields read back: Quantic 15/15, Samsara 27/28 with 21/21 required (attempt 1 failed on a harness defect that copied a stale company profile; retained), Coram embedded and full-stack 11/13 each with own-subject "Decline" options, Multi Media 20/20 including both saved degrees. Exit 5 with the borrowed-documents blocker is expected. These were run by Claude and await independent Codex validation; evidence in `form-regressions/RESULTS-20261208.md`. A valid completed four-mode comparison still precedes acceptance. The full browser/simulation
 release suite and production deployment remain separate. These fixes have no
 measured application-performance benefit yet.
 Private evidence: `outputs/verification/queue-hierarchy-20261205/restart-validation-20261207/`.
