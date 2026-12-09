@@ -1000,3 +1000,17 @@ Rollback disables/drains new modes while preserving additive data and
 checkpoints; never restore an old database over new activity. A later explicit
 submit command reacquires job/account/browser ownership and validates the exact
 reviewed artifact version.
+
+## Fresh same-ten comparison and full release suite on `3414ac2` (9 December 2026, Claude lead; Codex validation pending)
+
+Unsubmitted, attended arms on one registration (`formal-live-3414ac2-01`), same image and settings, ordinary HITL answered with saved facts or private test values:
+
+| Arm | Filled / 10 | Wall time | Notes |
+|---|---|---|---|
+| Hybrid (2 replicas) | 9 | 4,526 s | Zoox documents failed a tense-mixing check |
+| Multi-container (2), first run | 5 | invalid | the attending session lapsed about 2.5 h; retained, not retried |
+| Multi-container (2), rerun (`-02`) | 10 | 4,737 s | new root, same remote servers, ran last |
+| Multi-phase (1) | 7 | last success at 5,676 s | Quantic prepare, MongoDB documents, Intel apply held |
+| Legacy Single (actual queue) | 8 | 7,369 s | MongoDB and NVIDIA failed |
+
+One run per arm with unequal outcomes, persisted remote drafts/accounts, LLM nondeterminism and different Single concurrency/instrumentation: no speedup, ATS or interview claim. The first full browser/simulation suite on `3414ac2` had 12 failures (9,340 passed): seven stale tests, one real zero-size consent-card regression, fixed in `7e5fc69`, whose full installed run passes **9,352 tests in 6,355 s** (`--network none`, no source/test mounts). Production is unchanged.
