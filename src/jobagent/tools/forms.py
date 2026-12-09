@@ -1198,6 +1198,12 @@ class Field:
     month_year: bool = False     # a typeable date component that holds a month and a year only
 
     def brief(self) -> str:
+        """Render the field as one line for a prompt: id, kind, REQUIRED marker, caption, section, options (first 40), current value, length and format limits
+        and help text.
+
+        Returns:
+            The one-line description.
+        """
         opts = ""
         if self.options:
             shown = self.options if len(self.options) <= 40 else self.options[:40] + [f"... {len(self.options)} total"]
@@ -1224,9 +1230,15 @@ class Coverage:
 
     @property
     def complete(self) -> bool:
+        """Return True when the whole page could be read: no unreadable frame, no opaque region and no collapsed section."""
         return not self.unreadable and not self.opaque and not self.collapsed
 
     def problems(self) -> list[str]:
+        """List, in words, what stopped the page from being read completely (unreadable frames, regions inside custom elements, collapsed sections).
+
+        Returns:
+            A list of messages; empty when coverage is complete.
+        """
         out = [f"a frame could not be read ({u['url']}: {u['reason']})" for u in self.unreadable]
         out += [f"a region the reader cannot see into (custom element <{tag}>): any controls inside need a person or an adapter"
                 for tag in self.opaque]
@@ -1234,6 +1246,7 @@ class Coverage:
         return out
 
     def summary(self) -> dict:
+        """Return the coverage as a JSON-friendly dict (completeness, frames read, problems, challenge frames, shadow-root counts and collapsed sections)."""
         return {"complete": self.complete, "frames_read": self.frames_read, "problems": self.problems(),
                 "challenge_frames": self.challenge_frames, "shadow_roots": self.shadow_roots, "shadow_fields": self.shadow_fields,
                 "collapsed_sections": self.collapsed}
@@ -1241,6 +1254,9 @@ class Coverage:
 
 @dataclass
 class PageView:
+    """Everything read from one page: its fields, button labels, validation errors, headings, frames, ADD buttons, read coverage and the inline or SDK
+    record collections it contains. `native_invalid` counts concealed controls the browser's own validation rejects (not read coverage).
+    """
     fields: list[Field]
     buttons: list[str]
     errors: list[str]
@@ -1292,6 +1308,14 @@ def classify_frames(page: Page) -> tuple[list[Frame], list[Frame]]:
 
 
 def frames_of(page: Page) -> list[Frame]:
+    """Return the readable frames of a page (the first part of `classify_frames`).
+
+    Args:
+        page: The Playwright page.
+
+    Returns:
+        The frames the reader can use.
+    """
     return classify_frames(page)[0]
 
 
@@ -1606,6 +1630,11 @@ APPROVED_ALIASES: dict[str, list[str]] = {}
 
 
 def set_approved_aliases(mapping: dict[str, list[str]] | None) -> None:
+    """Replace the approved aliases used when matching option text, keyed by normalised name.
+
+    Args:
+        mapping: Name -> list of alternative spellings; falsy entries are dropped. None or empty clears the table.
+    """
     APPROVED_ALIASES.clear()
     for name, forms_ in (mapping or {}).items():
         APPROVED_ALIASES[_norm(name)] = [x for x in forms_ if x]
@@ -1748,6 +1777,14 @@ def phone_code_option(answer: str, options: list[str]) -> str | None:
     the same phone record can distinguish United States (+1) from Canada (+1).
     """
     def parts(value):
+        """Split a phone-country option into (country name, dialling code), accepting a bare code, a leading flag plus code, or a trailing '(+1)'.
+
+        Args:
+            value: The option text or value.
+
+        Returns:
+            A tuple of the country text ('' for a bare code) and the code without '+' ('' when none).
+        """
         value = value.strip()
         if re.fullmatch(r"\+?\d{1,4}", value):
             return "", value.lstrip("+")
@@ -2081,6 +2118,18 @@ def fill_custom_value(page: Page, view: PageView, f: Field, loc, answer: str) ->
 
 
 def locate(view: PageView, f: Field):
+    """Find the browser element for a field.
+
+    Args:
+        view: The PageView the field was read from.
+        f: The field; its `data-jf-ref` locator is used when present, otherwise its `data-jf` id.
+
+    Returns:
+        The Playwright locator.
+
+    Raises:
+        FillError: A captured locator no longer matches exactly one control.
+    """
     selector=f'[data-jf-ref={json.dumps(f.locator_ref)}]' if f.locator_ref else f'[data-jf="{f.id}"]'
     loc=field_element(view.frames[f.frame],selector)
     if f.locator_ref and hasattr(loc,'count') and loc.count()!=1:
@@ -2102,13 +2151,21 @@ def _choice_label(control):
     """The native choice's own visible label, including a wrapping label without `for`."""
     handle = control.evaluate_handle('''e=>{
       if(!e.matches('input[type=checkbox],input[type=radio]'))return null;
-      const shown=l=>{const r=l.getBoundingClientRect(),s=getComputedStyle(l);
-        return l.control===e && r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'&&
+      const usable=l=>{const s=getComputedStyle(l);
+        return l.control===e && s.visibility!=='hidden'&&s.display!=='none'&&
           !l.closest('[hidden],[aria-hidden=true],[inert]');};
+      const shown=l=>{const r=l.getBoundingClientRect();return usable(l) && r.width>0&&r.height>0;};
       const wrapping=e.closest('label');
       if(wrapping && shown(wrapping))return wrapping;
       const labels=[...(e.labels||[])].filter(shown);
-      return labels.length===1?labels[0]:null;
+      if(labels.length===1)return labels[0];
+      if(labels.length)return null;
+      // A card whose zero-size label only overflows (its text sits in a visible child): the one
+      // associated label that has a visible descendant is the choice's label; click that child.
+      const cards=[...(e.labels||[])].filter(usable).map(l=>[...l.querySelectorAll('*')].find(c=>{
+        const r=c.getBoundingClientRect(),s=getComputedStyle(c);
+        return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'&&(c.textContent||'').trim();})).filter(Boolean);
+      return cards.length===1?cards[0]:null;
     }''')
     label = handle.as_element()
     if label is None:
@@ -2401,6 +2458,7 @@ def _expand_categories(page: Page, frame: Frame, loc, top: list[str], *, require
 # --- filling -------------------------------------------------------------------------------------------------------
 
 class FillError(RuntimeError):
+    """A field could not be filled or verified; the message says why."""
     pass
 
 
@@ -2488,6 +2546,11 @@ class _NetTrace:
                                                        "text": m.text[:140]}) if m.type in ("error", "warning") else None)
 
     def since(self, t):
+        """Return the recorded network rows at or after time `t`.
+
+        Args:
+            t: A timestamp in the trace's own clock.
+        """
         return [r for r in self.rows if r["t"] >= t]
 
 
@@ -2972,6 +3035,11 @@ def fill_field(page: Page, view: PageView, f: Field, answer: str, files: dict[st
         want = intent_here.checked
         intent = terms_checkbox.begin(loc, f.label, want)
         def finish_terms():
+            """Complete the terms-and-conditions checkbox flow for the located control.
+
+            Raises:
+                FillError: The terms flow failed (the TermsError message is carried over).
+            """
             try:
                 return terms_checkbox.finish(loc, intent)
             except terms_checkbox.TermsError as exc:
@@ -3462,12 +3530,23 @@ def upload_inventory_records(page: Page, records: list[dict]) -> list[dict]:
     proofs = getattr(page, '_jobagent_upload_proofs', [])
 
     def same_widget(a, b):
+        """Return True when two element handles refer to the same connected DOM element; any browser error counts as not the same.
+
+        Args:
+            a: First element handle.
+            b: Second element handle.
+        """
         try:
             return bool(a and b and a.evaluate('(a,b)=>a.isConnected && b.isConnected && a===b', b))
         except Exception:
             return False
 
     def widget(record):
+        """Return the upload widget of a verified file record when all matching upload proofs agree on it, else None.
+
+        Args:
+            record: One inventory record.
+        """
         if record.get('kind') != 'file' or not record.get('verified'):
             return None
         frame = (record.get('field_key') or [None])[0]
@@ -3480,6 +3559,11 @@ def upload_inventory_records(page: Page, records: list[dict]) -> list[dict]:
         return first if all(same_widget(first, getattr(p, 'widget', None)) for p in matched) else None
 
     def role(label):
+        """Return 'resume', 'cover' or 'transcript' when the label names exactly one of them, else None.
+
+        Args:
+            label: The upload control's caption.
+        """
         roles = [name for name, pattern in (
             ('resume', r'\b(?:resume|cv|curriculum\s+vitae)\b'),
             ('cover', r'\bcover[\s_-]*letter\b'), ('transcript', r'\btranscript\b'),

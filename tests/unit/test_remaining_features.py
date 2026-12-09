@@ -65,6 +65,20 @@ def test_pipeline_invokes_the_same_callbacks_in_process_and_closes_context(monke
     assert seen == [(os.getpid(), ["Acme"], 5), "closed"]
 
 
+def _write_valid_acme_profile(directory):
+    """Write the auditable Acme company profile that the current research gate accepts."""
+    from datetime import UTC, datetime
+    from jobagent.tools import research
+    profile = research.CompanyProfile(name='Acme', website='https://acme.example',
+        what_they_do=[research.Claim(text='Builds reliable developer tools', sources=[1])],
+        sources={1: {'kind': 'official', 'url': 'https://acme.example/about'}},
+        researched_at=datetime.now(UTC).isoformat())
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'acme.json').write_text(profile.model_dump_json())
+    (directory / 'acme.md').write_text(research.render_md(profile))
+
+
+
 @pytest.mark.parametrize('resolver_upgrade',[False,True])
 def test_pipeline_resumes_scrape_and_research_without_spawning_processes(tmp_path,monkeypatch,resolver_upgrade):
     from jobagent.tools.pipeline import Pipeline
@@ -89,13 +103,13 @@ def test_pipeline_resumes_scrape_and_research_without_spawning_processes(tmp_pat
             c.execute("INSERT INTO jobs(url,company,job_id,status) VALUES(?,'Acme','1','scraped')", (url,))
             c.commit()
         elif stage == "research":
-            p = s.state_dir / "companies"; p.mkdir(parents=True)
-            for ext in (".json", ".md"):
-                (p / ("acme" + ext)).write_text('{"name":"Acme"}' if ext == ".json" else "profile")
+            _write_valid_acme_profile(s.state_dir / "companies")
         elif stage == "apply":
             p = d / "application"; p.mkdir(exist_ok=True)
             (p / "application.json").write_text(json.dumps({"state": "review", "ready_to_submit": True}))
         return 0
+    from jobagent.tools import research
+    monkeypatch.setattr(research, 'get_settings', lambda: SimpleNamespace(state_dir=s.state_dir))
     pipeline = Pipeline(c, s, log=lambda _: None, invoke=invoke)
     assert pipeline.run(url).state == "filled"
     if resolver_upgrade:
@@ -111,7 +125,7 @@ def test_pipeline_resumes_scrape_and_research_without_spawning_processes(tmp_pat
     assert pipeline.run(url).state == "failed"  # an earlier ready form cannot override a current pre-fill failure
 
 
-def test_refreshed_posting_content_still_invalidates_company_research(tmp_path):
+def test_refreshed_posting_content_still_invalidates_company_research(tmp_path,monkeypatch):
     """Ignoring derived location metadata must not hide a changed source posting."""
     from jobagent.tools.pipeline import Pipeline
     url='https://acme.test/jobs/1'
@@ -130,13 +144,13 @@ def test_refreshed_posting_content_still_invalidates_company_research(tmp_path):
                 conn.execute("INSERT INTO jobs(url,company,job_id,status) VALUES(?,'Acme','1','scraped') "
                              "ON CONFLICT(url) DO UPDATE SET status='scraped'",(url,))
         elif stage=='research':
-            directory=settings.state_dir/'companies';directory.mkdir(parents=True,exist_ok=True)
-            (directory/'acme.json').write_text(json.dumps({'name':'Acme'}))
-            (directory/'acme.md').write_text('Profile for '+posting['title'])
+            _write_valid_acme_profile(settings.state_dir/'companies')
         elif stage=='apply':
             (job/'application').mkdir(exist_ok=True)
             (job/'application/application.json').write_text(json.dumps({'state':'review','ready_to_submit':True}))
         return 0
+    from jobagent.tools import research
+    monkeypatch.setattr(research,'get_settings',lambda:SimpleNamespace(state_dir=settings.state_dir))
     pipeline=Pipeline(conn,settings,log=lambda _:None,invoke=invoke)
     try:
         assert pipeline.run(url).state=='filled'

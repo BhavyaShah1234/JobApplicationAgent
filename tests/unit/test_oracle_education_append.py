@@ -143,7 +143,7 @@ def test_same_intent_cannot_add_a_second_time(run):
 
 
 def test_add_rebound_during_pointer_dispatch_is_refused(run):
-    hook = '''<script>window.addEventListener('pointerdown',e=>{const b=e.target.closest('.apply-flow-profile-item-tile__new-tile');if(b){b.setAttribute('data-bind','click: removeProfileItem');window.rebound=true}},true)</script>'''
+    hook = '''<script>['pointerdown','keydown'].forEach(t=>window.addEventListener(t,e=>{const b=e.target.closest('.apply-flow-profile-item-tile__new-tile');if(b){b.setAttribute('data-bind','click: removeProfileItem');window.rebound=true}},true))</script>'''
     result, page, path, counts = run(portal() + hook)
     assert page.evaluate("window.rebound") and path.exists()
     assert result["state"] == "add_refused" and counts["add"] == counts["save"] == 0, result
@@ -218,14 +218,15 @@ def test_accounting_for_old_validation_never_hides_an_unrelated_write(run, when)
     assert counts['add'] == (when == 'add') and path.exists() == (when == 'add')
 
 
-def test_unrelated_write_during_intent_reservation_refuses_add(run, monkeypatch):
+def test_unrelated_write_during_intent_reservation_refuses_add(run, monkeypatch, tmp_path):
     # Inject through the native Add lookup after the durable intent, before the new pre-press request check.
     from playwright.sync_api import Frame
     native = Frame.evaluate_handle
     injected = False
     def evaluate(frame, expression, arg=None):
         nonlocal injected
-        if expression == A._ADD_NODE and not injected:
+        # Only the Add lookup made AFTER the durable intent exists (earlier lookups precede the reservation).
+        if expression == A._ADD_NODE and not injected and (tmp_path / 'education-append-intent.json').exists():
             injected = True
             frame.evaluate("()=>{window.intentRace=true;fetch('/intent-race',{method:'POST'}).catch(()=>{});}")
         return native(frame, expression, arg)

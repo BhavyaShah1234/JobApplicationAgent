@@ -126,8 +126,8 @@ def test_a_different_add_is_never_pressed(run, change):
 
 
 def test_an_add_rebound_at_the_moment_of_the_press_is_refused(run):
-    swap = ("<script>document.addEventListener('mouseover',e=>{const b=e.target.closest('.apply-flow-profile-item-tile__new-tile');"
-            "if(b)b.setAttribute('data-bind','click: removeProfileItem')},true)</script>")
+    swap = ("<script>['mouseover','keydown'].forEach(t=>document.addEventListener(t,e=>{const b=e.target.closest('.apply-flow-profile-item-tile__new-tile');"
+            "if(b)b.setAttribute('data-bind','click: removeProfileItem')},true))</script>")
     result, page, path = run(portal() + swap)
     assert result["state"] in ("add_refused", "refused") and not page.evaluate("window.adds||0") and result["presses"]["save"] == 0
     assert path.exists()                                                                   # intended, so never retried blindly

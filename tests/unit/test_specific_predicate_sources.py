@@ -27,8 +27,12 @@ def test_valid_work_authorization_is_not_the_country_where_the_job_is_located(fi
     assert len(asked) == 1
     authorization = Fact('authorization', ['Are you legally authorized to work in the United States?'],
         'Yes', 'applicant/work_authorization')
-    decision = resolve_routed(field, [country, authorization])
-    assert decision.value == 'Yes' and decision.fact_id == authorization.id
+    # A question about the job's unnamed country takes no other wording's answer (jurisdiction binding)...
+    assert resolve_routed(field, [country, authorization]).value is None
+    # ...only the owner's declaration for this exact wording.
+    exact = Fact('authorization-exact', [field.label], 'Yes', 'applicant/work_authorization')
+    decision = resolve_routed(field, [country, authorization, exact])
+    assert decision.value == 'Yes' and decision.fact_id == exact.id
 
 
 @pytest.mark.parametrize('filler_type', [PlannedFiller, AdaptiveFiller])
@@ -87,7 +91,7 @@ def test_native_filler_uses_authorization_and_exact_experience_without_submittin
     facts = [
         Fact('country', ['Country'], 'United States', 'applicant/address'),
         Fact('agile', ['Experience developing software in an Agile environment'], 'No', 'applicant/experience'),
-        Fact('authorization', ['Are you legally authorized to work in the United States?'], 'Yes', 'applicant/work_authorization'),
+        Fact('authorization', [authorization], 'Yes', 'applicant/work_authorization'),
         Fact('java', [experience], 'Yes', 'learned:company:confirmed-experience'),
     ]
     with sync_playwright() as pw:

@@ -42,9 +42,10 @@ def test_blank_parent_with_an_actual_puzzle_still_requests_a_human(page):
 
 def test_hidden_provider_restriction_is_not_reported_as_a_visible_restriction(page):
     load(page, 'Access is temporarily restricted', hidden=True)
-    # Preserve the legacy conservative blank-parent fallback; do not report a
-    # hidden frame's text as a visible network-restriction finding.
-    assert challenge.detect(page).kind == 'datadome'
+    # A hidden provider frame under a blank parent is neither a visible provider puzzle nor a
+    # visible network-restriction finding: detection stays conservative as 'unknown' (see
+    # test_challenge_frame_visibility), never 'clear'.
+    assert challenge.detect(page).kind == 'unknown'
 
 
 def test_blank_puzzle_turning_into_restriction_interrupts_the_first_human_wait(page, tmp_path, monkeypatch):
